@@ -3,11 +3,11 @@ name: Build Debug APK
 # 蝶书 debug 打包工作流
 #
 # 目的：每次推送到 dieshu/dev 时，产出可直接安装的 debug APK（artifact），
-# 用来替代「本地 30~50 分钟编译」的慢反馈。
+# 替代「本地 30~50 分钟编译」的慢反馈。
 #
 # 为什么只做 debug：
 # - release 需要签名密钥。密钥已从仓库移除（曾误提交在 .github/workflows/legado.jks），
-#   不再使用仓库内的密钥文件；需要 release 时应通过 GitHub Secrets 注入。
+#   不再使用仓库内密钥文件；需要 release 时应通过 GitHub Secrets 注入。
 # - debug 用系统自动生成的 debug keystore，无需任何密钥配置。
 
 on:
@@ -86,7 +86,7 @@ jobs:
     name: Build Debug
     needs: preflight
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       PRODUCT: ${{ needs.preflight.outputs.product }}
     steps:
@@ -100,8 +100,37 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # 不用 android-actions/setup-android：
+      # 该 action 在「仓库无 local.properties 且未显式指定组件」时会尝试自动探测，
+      # 实测首次运行在 Set up Android SDK 步骤直接失败（run 46698417743）。
+      # 改为手动下载 commandline-tools 并显式安装组件，行为可预测。
+      - name: 安装 Android 命令行工具
+        run: |
+          set -eu
+          SDK_ROOT="$HOME/android-sdk"
+          mkdir -p "$SDK_ROOT/cmdline-tools"
+          cd /tmp
+          curl -fsSL -o cmdtools.zip \
+            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q cmdtools.zip -d "$SDK_ROOT/cmdline-tools"
+          mv "$SDK_ROOT/cmdline-tools/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+
+      - name: 安装 SDK 组件并接受许可
+        run: |
+          set -eu
+          yes | sdkmanager --licenses > /dev/null || true
+          COMPILE_SDK=$(grep -oE 'compileSdk[[:space:]]*=[[:space:]]*[0-9]+' app/build.gradle \
+                        | head -1 | grep -oE '[0-9]+$')
+          echo "compileSdk=$COMPILE_SDK"
+          sdkmanager --install "platform-tools" "platforms;android-$COMPILE_SDK"
+
+      - name: 生成 local.properties
+        run: |
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          cat local.properties
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -125,10 +154,12 @@ jobs:
             -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
 
       - name: 列出产物
+        if: always()
         run: |
-          find app/build/outputs/apk -name '*.apk' -exec ls -lh {} \; || true
+          find app/build/outputs/apk -name '*.apk' -exec ls -lh {} \; || echo "无 APK 产物"
 
       - name: 上传 APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: appMax-debug-apk
