@@ -667,6 +667,34 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.cacheReviewImages, value)
         }
 
+    /** 评论头像是否压缩后再内联（仅在开启抓取头像时生效）。 */
+    var compressReviewAvatars: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.compressReviewAvatars, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.compressReviewAvatars, value)
+        }
+
+    /** 评论表情图是否压缩后再内联（仅在开启抓取表情图时生效）。 */
+    var compressReviewImages: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.compressReviewImages, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.compressReviewImages, value)
+        }
+
+    /** 单个评论头像压缩后的字节上限，默认 8 KiB。 */
+    var reviewAvatarCompressionMaxBytes: Long
+        get() = appCtx.getPrefLong(PreferKey.reviewAvatarCompressionMaxBytes, 8L * 1024)
+        set(value) {
+            appCtx.putPrefLong(PreferKey.reviewAvatarCompressionMaxBytes, value)
+        }
+
+    /** 单张评论表情图压缩后的字节上限，默认 32 KiB。 */
+    var reviewImageCompressionMaxBytes: Long
+        get() = appCtx.getPrefLong(PreferKey.reviewImageCompressionMaxBytes, 32L * 1024)
+        set(value) {
+            appCtx.putPrefLong(PreferKey.reviewImageCompressionMaxBytes, value)
+        }
+
     var remoteServerId: Long
         get() = appCtx.getPrefLong(PreferKey.remoteServerId)
         set(value) {
