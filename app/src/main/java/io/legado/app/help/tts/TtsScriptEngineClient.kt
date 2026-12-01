@@ -53,7 +53,7 @@ object TtsScriptEngineClient {
         ) ?: return emptyList()
         return runCatching {
             GSON.fromJsonArray<TtsVoice>(raw).getOrThrow()
-        }.getOrElse { emptyList() }
+        }.getOrElse { emptyList<TtsVoice>() }
     }
 
     /** 引擎级可选项（形如 `[{key, name, values:[{name,value}]}]`）。当前 UI 未消费，留给后续。 */
