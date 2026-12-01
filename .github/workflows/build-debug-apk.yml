@@ -138,6 +138,20 @@ jobs:
         if: always()
         run: find app/build/outputs/apk -name '*.apk' -exec ls -lh {} \; || true
 
+      # 构建失败时必须拿到日志，否则无法定位。
+      # job log 与 artifact 都要认证才能读，但 annotations 可公开读取，
+      # 所以这里把关键错误行以 ::error:: 形式输出。
+      - name: 汇报关键错误
+        if: failure()
+        run: |
+          echo '===== 关键错误行 ====='
+          grep -nE '^e: |error:|FAILURE:|Caused by:|What went wrong|^\* What went wrong|Execution failed|Could not (resolve|find|determine)|Unresolved reference|A problem occurred' build.log \
+            | head -40 | while IFS= read -r line; do
+                echo "::error::$line"
+              done
+          echo '===== 日志末尾 80 行 ====='
+          tail -80 build.log || true
+
       # 构建失败时必须拿到日志，否则无法定位。artifact 比 job log 更可靠。
       - name: 上传构建日志
         if: always()
