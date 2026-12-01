@@ -2408,4 +2408,19 @@
     <string name="tts_cast_clear_confirm_title">清空角色名冊</string>
     <string name="tts_cast_clear_confirm_message">會刪除已辨識的全部角色與音色，並關閉分角色朗讀。後備音色保留。</string>
     <string name="tts_cast_footer_hint">音色寫法取決於朗讀引擎：HTTP TTS 填朗讀規則裡 {{speakVoice}} 對應的值，系統 TTS 填語音包名稱。填錯只會回落預設音色，不影響播放。</string>
+    <string name="review_download_data_concurrency">段評資料並發數</string>
+    <string name="review_download_reply_concurrency">樓中樓並發數</string>
+    <string name="review_download_resource_concurrency">資源並發數</string>
+    <string name="review_download_page_concurrency">分頁並發數</string>
+    <string name="review_download_heavy_concurrency">重任務並發數</string>
+    <string name="review_download_page_size">每頁段評條數</string>
+    <string name="review_download_reply_size">每頁樓中樓條數</string>
+    <string name="review_download_stable_interval">滾動穩定判定間隔（毫秒）</string>
+    <string name="review_download_stable_rounds">滾動穩定判定輪數</string>
+    <string name="review_download_page_timeout">頁面載入逾時（毫秒）</string>
+    <string name="review_download_data_timeout">資料請求逾時（毫秒）</string>
+    <string name="review_download_resource_timeout">資源下載逾時（毫秒）</string>
+    <string name="review_download_retries">失敗重試次數</string>
+    <string name="review_download_retry_interval">重試間隔（毫秒）</string>
+    <string name="tts_cast_enable">啟用多角色聽書</string>
 </resources>

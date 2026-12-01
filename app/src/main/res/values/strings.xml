@@ -2977,4 +2977,19 @@ Night: %5$s / %6$s / %7$s / %8$s</string>
     <string name="tts_cast_clear_confirm_title">Clear character list</string>
     <string name="tts_cast_clear_confirm_message">All detected characters and their voices will be removed and multi-voice will be turned off. Fallback voices are kept.</string>
     <string name="tts_cast_footer_hint">The voice value depends on the engine: for HTTP TTS use whatever your rule consumes through speakVoice, for system TTS use the voice package name. A wrong value only falls back to the default voice and never breaks playback.</string>
+    <string name="review_download_data_concurrency">Paragraph review data concurrency</string>
+    <string name="review_download_reply_concurrency">Reply concurrency</string>
+    <string name="review_download_resource_concurrency">Resource concurrency</string>
+    <string name="review_download_page_concurrency">Page concurrency</string>
+    <string name="review_download_heavy_concurrency">Heavy task concurrency</string>
+    <string name="review_download_page_size">Paragraph reviews per page</string>
+    <string name="review_download_reply_size">Replies per page</string>
+    <string name="review_download_stable_interval">Scroll stable interval (ms)</string>
+    <string name="review_download_stable_rounds">Scroll stable rounds</string>
+    <string name="review_download_page_timeout">Page load timeout (ms)</string>
+    <string name="review_download_data_timeout">Data request timeout (ms)</string>
+    <string name="review_download_resource_timeout">Resource timeout (ms)</string>
+    <string name="review_download_retries">Retries on failure</string>
+    <string name="review_download_retry_interval">Retry interval (ms)</string>
+    <string name="tts_cast_enable">Enable multi-role read-aloud</string>
 </resources>
