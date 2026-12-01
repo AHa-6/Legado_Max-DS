@@ -356,7 +356,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         downloadTask?.cancel()
         downloadTask = execute {
             downloadTaskActiveLock.withLock {
-                ensureActive()
+                currentCoroutineContext().ensureActive()
                 // 内置脚本引擎启用时不需要 httpTTS：它的请求描述由脚本给出。
                 // 只有走 httpTts 路径的地方才要求非空，见下方各自的 `httpTts!!`。
                 val httpTts = ReadAloud.httpTTS
@@ -376,7 +376,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     return@withLock
                 }
                 contentList.forEachIndexed { index, content ->
-                    ensureActive()
+                    currentCoroutineContext().ensureActive()
                     if (index < nowSpeak) return@forEachIndexed
                     var text = content
                     if (paragraphStartPos > 0 && index == nowSpeak) {
@@ -405,7 +405,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     }
                     val file = getSpeakFileAsMd5(fileName)
                     val mediaItem = MediaItem.fromUri(Uri.fromFile(file))
-                    launch(Main) {
+                    Coroutine.async {
                         exoPlayer.addMediaItem(mediaItem)
                     }
                 }
@@ -433,7 +433,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 // 只有走 httpTts 路径的地方才要求非空，见下方各自的 `httpTts!!`。
                 val httpTts = ReadAloud.httpTTS
         units.forEach { unit ->
-            ensureActive()
+            currentCoroutineContext().ensureActive()
             // 续读：跳过当前段落起点之前已经念过的块
             if (unit.paragraphIndex == nowSpeak && paragraphStartPos > 0) {
                 val unitEnd = unit.charStartInParagraph + unit.textLength
@@ -471,7 +471,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                 .setUri(Uri.fromFile(file))
                 .setMediaId(unit.mediaId)
                 .build()
-            launch(Main) {
+            Coroutine.async {
                 exoPlayer.addMediaItem(mediaItem)
             }
         }
@@ -507,7 +507,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         downloaderChannel: Channel<Downloader>,
     ) {
         units.forEach { unit ->
-            ensureActive()
+            currentCoroutineContext().ensureActive()
             if (unit.paragraphIndex == nowSpeak && paragraphStartPos > 0) {
                 val unitEnd = unit.charStartInParagraph + unit.textLength
                 if (unitEnd <= paragraphStartPos) return@forEach
@@ -529,7 +529,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             val downloader = createDownloader(dataSourceFactory, fileName)
             downloaderChannel.send(downloader)
             val mediaSource = createMediaSource(dataSourceFactory, fileName, unit.mediaId)
-            launch(Main) {
+            Coroutine.async {
                 exoPlayer.addMediaSource(mediaSource)
             }
         }
@@ -571,7 +571,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         downloadTask?.cancel()
         downloadTask = execute {
             downloadTaskActiveLock.withLock {
-                ensureActive()
+                currentCoroutineContext().ensureActive()
                 // 内置脚本引擎启用时不需要 httpTTS：它的请求描述由脚本给出。
                 // 只有走 httpTts 路径的地方才要求非空，见下方各自的 `httpTts!!`。
                 val httpTts = ReadAloud.httpTTS
@@ -594,7 +594,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     return@withLock
                 }
                 contentList.forEachIndexed { index, content ->
-                    ensureActive()
+                    currentCoroutineContext().ensureActive()
                     if (index < nowSpeak) return@forEachIndexed
                     var text = content
                     if (paragraphStartPos > 0 && index == nowSpeak) {
@@ -609,7 +609,7 @@ class HttpReadAloudService : BaseReadAloudService(),
                     val downloader = createDownloader(dataSourceFactory, fileName)
                     downloaderChannel.send(downloader)
                     val mediaSource = createMediaSource(dataSourceFactory, fileName)
-                    launch(Main) {
+                    Coroutine.async {
                         exoPlayer.addMediaSource(mediaSource)
                     }
                 }
