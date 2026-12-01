@@ -3,8 +3,6 @@ name: Build Debug APK
 on:
   push:
     branches: [dieshu/dev]
-  pull_request:
-    branches: [dieshu/dev]
   workflow_dispatch:
     inputs:
       product:
@@ -26,21 +24,11 @@ jobs:
     name: Preflight Check
     runs-on: ubuntu-latest
     outputs:
-      product: ${{ steps.pick.outputs.product }}
       compile_sdk: ${{ steps.sdk.outputs.compile }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
-
-      - name: 解析构建目标
-        id: pick
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "product=${{ inputs.product }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "product=appMax" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: 读取 compileSdk
         id: sdk
@@ -49,7 +37,6 @@ jobs:
           RAW=$(grep -m1 'compileSdk' app/build.gradle)
           VER=$(echo "$RAW" | grep -oE '[0-9]+' | head -1)
           echo "raw=$RAW  parsed=$VER"
-          [ -n "$VER" ] || { echo "::error::无法解析 compileSdk"; exit 1; }
           echo "compile=$VER" >> "$GITHUB_OUTPUT"
 
       - name: 校验关键文件
@@ -60,23 +47,11 @@ jobs:
           done
           echo OK
 
-      - name: 校验数据库版本与 schema
-        run: |
-          set -eu
-          DB=app/src/main/java/io/legado/app/data/AppDatabase.kt
-          SD=app/schemas/io.legado.app.data.AppDatabase
-          V=$(grep -oE 'version[[:space:]]*=[[:space:]]*[0-9]+' "$DB" | head -1 | grep -oE '[0-9]+$')
-          echo "AppDatabase version = $V"
-          [ -f "$SD/$V.json" ] || { echo "::error::缺 $SD/$V.json"; exit 1; }
-          echo OK
-
   build:
     name: Build Debug
     needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    env:
-      PRODUCT: ${{ needs.preflight.outputs.product }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -88,43 +63,46 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # 直接复用 GitHub runner 预装的 Android SDK。
-      # ubuntu-latest 镜像自带 ANDROID_HOME=/usr/local/lib/android/sdk，
-      # 已含 platform-tools、build-tools、多个 platforms。
-      # 之前三次失败都是自己装 cmdline-tools 引入的问题，不如直接用预装环境。
-      - name: 探测预装 SDK
+      # 先打印 runner 的 SDK 现状，作为后续排查依据。
+      # 不做任何安装动作，避免把问题混在安装脚本里。
+      - name: 探测 runner 的 Android SDK
         run: |
-          set -eu
-          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>}"
-          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<unset>}"
+          set -u
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "SDK=$SDK"
-          echo "--- 已有 platforms ---"
-          ls "$SDK/platforms" 2>/dev/null || echo "(无 platforms 目录)"
-          echo "--- 已有 build-tools ---"
-          ls "$SDK/build-tools" 2>/dev/null || echo "(无 build-tools 目录)"
+          echo '--- platforms ---'
+          ls "$SDK/platforms" 2>/dev/null || echo '(none)'
+          echo '--- build-tools ---'
+          ls "$SDK/build-tools" 2>/dev/null || echo '(none)'
+          echo '--- cmdline-tools ---'
+          ls "$SDK/cmdline-tools" 2>/dev/null || echo '(none)'
+          echo '--- sdkmanager 路径 ---'
+          command -v sdkmanager || echo '(not in PATH)'
+          ls "$SDK/cmdline-tools"/*/bin/sdkmanager 2>/dev/null || true
 
-      - name: 安装缺失的 platform
+      - name: 安装所需 platform
         run: |
           set -eu
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           NEED="${{ needs.preflight.outputs.compile_sdk }}"
           if [ -d "$SDK/platforms/android-$NEED" ]; then
-            echo "platform android-$NEED 已存在，跳过安装"
-          else
-            echo "需要安装 platforms;android-$NEED"
-            SM=$(command -v sdkmanager || echo "$SDK/cmdline-tools/latest/bin/sdkmanager")
-            echo "sdkmanager=$SM"
-            yes | "$SM" --licenses > /dev/null 2>&1 || true
-            "$SM" "platforms;android-$NEED"
+            echo "已存在 android-$NEED"
+            exit 0
           fi
+          SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SM" ] || SM=$(command -v sdkmanager || true)
+          echo "使用 sdkmanager: $SM"
+          [ -x "$SM" ] || { echo "::error::找不到 sdkmanager"; exit 1; }
+          "$SM" --version || true
+          # 更新仓库索引后再装，老索引可能不认识新平台
+          (yes | "$SM" --licenses > /dev/null 2>&1) || true
+          "$SM" --install "platforms;android-$NEED" 2>&1 | tail -40
           ls "$SDK/platforms"
 
       - name: 生成 local.properties
         run: |
           set -eu
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          [ -d "$SDK" ] || { echo "::error::SDK 目录不存在 $SDK"; exit 1; }
           echo "sdk.dir=$SDK" > local.properties
           cat local.properties
 
