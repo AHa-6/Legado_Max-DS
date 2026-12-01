@@ -4,6 +4,8 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.utils.GSON
+import io.legado.app.help.http.newCallResponse
+import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.fromJsonObject
 import java.io.InputStream
 
