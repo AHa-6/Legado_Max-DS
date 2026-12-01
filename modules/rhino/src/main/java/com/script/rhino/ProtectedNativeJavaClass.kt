@@ -1,16 +1,13 @@
 package com.script.rhino
 
-import org.htmlunit.corejs.javascript.NativeJavaClass
-import org.htmlunit.corejs.javascript.Scriptable
-import org.htmlunit.corejs.javascript.VarScope
+import org.mozilla.javascript.NativeJavaClass
+import org.mozilla.javascript.Scriptable
 
 class ProtectedNativeJavaClass(
-    scope: VarScope,
+    scope: Scriptable,
     javaClass: Class<*>,
     private val protectedName: Set<String> = emptySet()
 ) : NativeJavaClass(scope, javaClass) {
-
-    private val methodCache = CatchableJavaMethodCache(this)
 
     override fun has(
         name: String,
@@ -26,9 +23,7 @@ class ProtectedNativeJavaClass(
         if (protectedName.contains(name)) {
             return NOT_FOUND
         }
-        return catchJavaInvocation {
-            methodCache.wrap(name, super.get(name, start))
-        }
+        return super.get(name, start)
     }
 
     override fun put(
@@ -39,9 +34,7 @@ class ProtectedNativeJavaClass(
         if (protectedName.contains(name)) {
             return
         }
-        catchJavaInvocation {
-            super.put(name, start, value)
-        }
+        super.put(name, start, value)
     }
 
     override fun unwrap(): Any? {
