@@ -131,7 +131,7 @@ requireContext().sendToClip(text)
                 ivMenuDelete.gone()
                 labelSys.visible()
                 labelSys.text = "内置"
-                cbName.text = getString(R.string.tts_builtin_microsoft)
+                cbName.setText(getString(R.string.tts_builtin_microsoft))
                 cbName.tag = TtsEngineStore.MICROSOFT_TRANSLATOR_ID
                 cbName.isChecked = TtsEngineStore.isBuiltinEnabled()
                 cbName.setOnClickListener {
