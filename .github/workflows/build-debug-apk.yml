@@ -144,13 +144,21 @@ jobs:
       - name: 汇报关键错误
         if: failure()
         run: |
-          echo '===== 关键错误行 ====='
-          grep -nE '^e: |error:|FAILURE:|Caused by:|What went wrong|^\* What went wrong|Execution failed|Could not (resolve|find|determine)|Unresolved reference|A problem occurred' build.log \
-            | head -40 | while IFS= read -r line; do
-                echo "::error::$line"
-              done
-          echo '===== 日志末尾 80 行 ====='
-          tail -80 build.log || true
+          echo '===== 定位 data binding 段落 ====='
+          LINE=$(grep -n 'Found data binding error' build.log 2>/dev/null | head -1 | cut -d: -f1 || true)
+          if [ -n "$LINE" ]; then
+            echo "命中行: $LINE"
+            START=$((LINE - 5))
+            [ "$START" -lt 1 ] && START=1
+            sed -n "${START},$((LINE + 40))p" build.log | while IFS= read -r l; do
+              echo "::error::$l"
+            done
+          else
+            echo '未找到 data binding 段落，输出末尾'
+            tail -60 build.log | while IFS= read -r l; do
+              echo "::error::$l"
+            done
+          fi
 
       # 构建失败时必须拿到日志，否则无法定位。artifact 比 job log 更可靠。
       - name: 上传构建日志
