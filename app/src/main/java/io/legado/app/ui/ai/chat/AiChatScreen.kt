@@ -45,7 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import io.legado.app.help.ai.AiModelRef
+import io.legado.app.data.entities.ai.AiModelRef
 import io.legado.app.help.ai.ChatEngine
 import io.legado.app.help.ai.ChatMessage
 import io.legado.app.help.ai.ChatModelPicker
