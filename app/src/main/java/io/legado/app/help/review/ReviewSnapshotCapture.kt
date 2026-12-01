@@ -1347,7 +1347,7 @@ object ReviewSnapshotCapture {
                         (roles.hasCommentImage && cacheCommentImages)
                 }
                 .map { roles ->
-                    val maximums = buildList {
+                    val maximums = buildList<Long> {
                         if (roles.hasAvatar && compressAvatars) add(avatarCompressionMaxBytes)
                         if (roles.hasCommentImage && compressCommentImages) {
                             add(imageCompressionMaxBytes)
