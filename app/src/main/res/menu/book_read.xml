@@ -102,10 +102,8 @@
         app:showAsAction="never" />
 
     <item
-        android:id="@+id/menu_enable_review"
-        android:checkable="true"
-        android:checked="false"
-        android:title="@string/review"
+        android:id="@+id/menu_review_cache"
+        android:title="@string/review_cache_manage"
         android:visible="false"
         app:showAsAction="never" />
 

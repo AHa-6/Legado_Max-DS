@@ -6,40 +6,73 @@
     android:layout_height="match_parent"
     android:orientation="vertical">
 
+    <!-- 模糊封面。高度固定 480dp（md3 `BookInfoBackdrop` 的 `height(480.dp)`），
+         不要写 match_parent：centerCrop 会把封面按整屏高度放大，可见区域只剩封面的
+         一小块放大图，模糊后往往塌成一两种颜色，完全看不出「封面弥散进页面」。
+         480dp 下缩放比接近「按宽度铺满」，能看到封面的色块构成，与 md3 观感一致。
+         高度够不够安全：内容区 ll_content_bg 从头部底边往下是不透明底色，
+         头部本身远低于 480dp，因此 480dp 之外不会被看到。 -->
     <ImageView
         android:id="@+id/bg_book"
         android:layout_width="match_parent"
-        android:layout_height="match_parent"
+        android:layout_height="480dp"
         android:contentDescription="@string/bg_image"
         android:scaleType="centerCrop"
         app:layout_constraintTop_toTopOf="parent" />
 
-    <LinearLayout
+    <!-- 整页蒙层改由 Activity 运行时绘制（BookInfoBackdropDrawable，md3 曲线渐变）。
+         这里必须留空：静态 drawable 有三个硬伤——① XML gradient 只有三个色标，画不出
+         md3 那条「先平后陡」的曲线，观感是均匀磨砂；② 没有 night 变体，深色主题下浅字压
+         浅底不可读；③ 基色无法跟随「整页跟随封面取色」实时变化。
+         渐变按 md3 的 `fillMaxSize()` 铺满整屏（2026-11-18 起不再收口到头部底边）。
+         蒙层必须盖住 bg_book，所以仍在 vw_bg 这一层，只是由代码上色。 -->
+    <androidx.coordinatorlayout.widget.CoordinatorLayout
         android:id="@+id/vw_bg"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#50000000"
+        android:background="@android:color/transparent"
         android:orientation="vertical">
-
-        <io.legado.app.ui.widget.TitleBar
-            android:id="@+id/title_bar"
+        <!-- 保留 TitleBar 的菜单宿主；折叠几何由详情页独立控制。 -->
+        <com.google.android.material.appbar.AppBarLayout
+            android:id="@+id/book_info_app_bar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            app:layout_constraintTop_toTopOf="parent"
-            app:themeMode="dark"
-            app:title="@string/book_info" />
+            android:background="@android:color/transparent"
+            android:stateListAnimator="@null"
+            app:elevation="0dp"
+            app:liftOnScroll="false">
+
+            <com.google.android.material.appbar.CollapsingToolbarLayout
+                android:id="@+id/book_info_collapsing_bar"
+                android:layout_width="match_parent"
+                android:layout_height="112dp"
+                android:minHeight="64dp"
+                android:background="@android:color/transparent"
+                app:layout_scrollFlags="scroll|exitUntilCollapsed|snap"
+                app:titleEnabled="false">
+
+                <io.legado.app.ui.widget.TitleBar
+                    android:id="@+id/title_bar"
+                    android:layout_width="match_parent"
+                    android:layout_height="64dp"
+                    android:layout_gravity="top"
+                    app:fitStatusBar="false"
+                    app:pillActionItems="true"
+                    app:skipTopBarConfig="true"
+                    app:layout_collapseMode="pin" />
+            </com.google.android.material.appbar.CollapsingToolbarLayout>
+        </com.google.android.material.appbar.AppBarLayout>
 
         <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
             android:id="@+id/refresh_layout"
             android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1">
+            android:layout_height="match_parent"
+            app:layout_behavior="@string/appbar_scrolling_view_behavior">
 
             <io.legado.app.ui.widget.NoChildScrollNestedScrollView
                 android:id="@+id/scroll_view"
                 android:layout_width="match_parent"
-                android:layout_height="0dp"
-                android:layout_weight="1.0"
+                android:layout_height="match_parent"
                 android:fillViewport="true"
                 android:fitsSystemWindows="false"
                 android:focusable="true"
@@ -56,37 +89,28 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp">
-
-                        <io.legado.app.ui.widget.image.ArcView
-                            android:id="@+id/arc_view"
+                        <!-- 头部改为 Compose（BookInfoHeader）：封面左置，右侧书名/作者，
+                             下面分类胶囊行。版式取自 md3 详情页，信息密度比「封面独占一行 +
+                             下面再堆文字」更高。
+                             必须留在 ll_content_bg 之外：那一层有不透明 @color/background，
+                             套进去会挡住 bg_book 的模糊封面。文字色因此固定走
+                             BookInfoOnBackdrop（浅色），与这层暗底匹配，不随主题翻深色。
+                             注意 layout-land 仍是旧版 View 头部，故本 id 只在竖屏存在，
+                             Activity 侧对 iv_cover_c/iv_cover/tv_name/lb_kind 一律用安全调用。 -->
+                        <androidx.compose.ui.platform.ComposeView
+                            android:id="@+id/compose_header"
                             android:layout_width="match_parent"
-                            android:layout_height="78dp"
-                            android:layout_marginTop="90dp"
-                            app:arcDirectionTop="true"
-                            app:arcHeight="36dp"
-                            app:bgColor="@color/background" />
-
-                        <androidx.cardview.widget.CardView
-                            android:id="@+id/iv_cover_c"
-                            android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_centerHorizontal="true"
-                            android:layout_margin="3dp"
-                            app:cardCornerRadius="5dp"
-                            app:cardElevation="8dp">
+                            android:layout_alignParentStart="true" />
 
-                            <io.legado.app.ui.widget.image.CoverImageView
-                                android:id="@+id/iv_cover"
-                                android:layout_width="110dp"
-                                android:layout_height="160dp"
-                                android:contentDescription="@string/img_cover"
-                                android:scaleType="centerCrop"
-                                android:src="@drawable/image_cover_default" />
-
-                        </androidx.cardview.widget.CardView>
-
+                        <!-- 弧形装饰已移除（用户反馈「弧形遮罩仍存在」）。
+                             弧是「拱形 + 下方实心块」，实心块本身就是一块不透明色，天生
+                             与渐变打架：它盖住渐变末段，拱顶又让过渡线与实际底色错位，
+                             看上去永远像多贴了一块色板。
+                             改用 md3 的纯渐变方案：渐变做在 Compose 头部内部
+                             （BookInfoHeaderWithBackdrop），从透明收到不透明内容底色，
+                             没有形状参与，也就不存在接缝和遮挡。 -->
                     </RelativeLayout>
-
                     <LinearLayout
                         android:id="@+id/ll_content_bg"
                         android:layout_width="match_parent"
@@ -94,455 +118,41 @@
                         android:background="@color/background"
                         android:orientation="vertical">
 
-                    <LinearLayout
-                        android:id="@+id/ll_info"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:paddingLeft="8dp"
-                        android:paddingRight="8dp"
-                        android:paddingBottom="8dp">
+                        <!-- 正文区已整体 Compose 化（2026-11-17 用户「先统一」）。
 
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="vertical"
-                            android:paddingLeft="10dp"
-                            android:paddingTop="8dp"
-                            android:paddingRight="10dp"
-                            android:paddingBottom="3dp">
+                             此前这里是 6 个并列的 View 子节点：compose_actions / ll_info
+                             （内含 compose_info_rows + tv_intro_container）/ ll_author_other_works
+                             / v_spacer_fab / v_spacer_bottom。四块 Compose 内容各占一个
+                             ComposeView，中间夹着三层 LinearLayout 壳，导致 MaterialTheme 只能
+                             覆盖单块、Activity 还要逐层 setBackgroundColor，而「整页跟随封面取色」
+                             也因此做不成（Compose 的 colorScheme 管不到 View）。
 
-                            <HorizontalScrollView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_gravity="center"
-                                android:layout_marginBottom="6dp"
-                                android:scrollbars="none">
+                             现在只剩一个 compose_body，由 BookInfoBody 用 Column 排出全部区块。
+                             简介（TextView / WebView 四分支）与「作者其他作品」（RecyclerView +
+                             SearchAdapter）的渲染逻辑一行没动，改用 AndroidView 作为叶子挂进来。
 
-                                <TextView
-                                    android:id="@+id/tv_name"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:includeFontPadding="false"
-                                    android:singleLine="true"
-                                    android:text="@string/book_name"
-                                    android:textColor="@color/primaryText"
-                                    android:textSize="18sp"
-                                    tools:ignore="RtlHardcoded" />
-                            </HorizontalScrollView>
-
-                            <HorizontalScrollView
-                                android:layout_width="wrap_content"
-                                android:layout_height="wrap_content"
-                                android:layout_gravity="center"
-                                android:layout_marginBottom="6dp"
-                                android:scrollbars="none">
-
-                                <io.legado.app.ui.widget.LabelsBar
-                                    android:id="@+id/lb_kind"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:visibility="gone" />
-                            </HorizontalScrollView>
-
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="vertical"
-                            android:paddingLeft="8dp"
-                            android:paddingRight="8dp"
-                            android:paddingBottom="8dp">
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:gravity="center_vertical"
-                                android:orientation="horizontal"
-                                android:paddingTop="3dp"
-                                android:paddingBottom="3dp"
-                                tools:ignore="UseCompoundDrawables">
-
-                                <ImageView
-                                    android:layout_width="18sp"
-                                    android:layout_height="18sp"
-                                    android:contentDescription="@string/author"
-                                    android:paddingRight="2dp"
-                                    android:src="@drawable/ic_author"
-                                    app:tint="@color/tv_text_summary"
-                                    tools:ignore="RtlHardcoded,RtlSymmetry" />
-
-                                <TextView
-                                    android:id="@+id/tv_author"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:ellipsize="end"
-                                    android:includeFontPadding="false"
-                                    android:paddingRight="6dp"
-                                    android:singleLine="true"
-                                    android:text="@string/author"
-                                    android:textColor="@color/tv_text_summary"
-                                    android:textSize="13sp"
-                                    tools:ignore="NestedWeights,RtlHardcoded,RtlSymmetry" />
-
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:gravity="center_vertical"
-                                android:orientation="horizontal"
-                                android:paddingTop="3dp"
-                                android:paddingBottom="3dp">
-
-                                <ImageView
-                                    android:id="@+id/iv_web"
-                                    android:layout_width="18sp"
-                                    android:layout_height="18sp"
-                                    android:contentDescription="@string/origin_format"
-                                    android:paddingRight="2dp"
-                                    android:src="@drawable/ic_web_outline"
-                                    app:tint="@color/tv_text_summary"
-                                    tools:ignore="RtlHardcoded,RtlSymmetry" />
-
-                                <TextView
-                                    android:id="@+id/tv_origin"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:ellipsize="end"
-                                    android:includeFontPadding="false"
-                                    android:paddingRight="6dp"
-                                    android:singleLine="true"
-                                    android:textColor="@color/tv_text_summary"
-                                    android:textSize="13sp"
-                                    tools:ignore="NestedWeights,RtlHardcoded,RtlSymmetry"
-                                    tools:text="@string/origin_format" />
-
-                                <io.legado.app.ui.widget.text.AccentBgTextView
-                                    android:id="@+id/tv_change_source"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginStart="8dp"
-                                    android:paddingLeft="5dp"
-                                    android:paddingRight="5dp"
-                                    android:text="@string/change_origin"
-                                    android:textSize="13sp"
-                                    app:radius="2dp" />
-
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:gravity="center_vertical"
-                                android:orientation="horizontal"
-                                android:paddingTop="3dp"
-                                android:paddingBottom="3dp"
-                                tools:ignore="UseCompoundDrawables">
-
-                                <ImageView
-                                    android:id="@+id/ic_book_last"
-                                    android:layout_width="18sp"
-                                    android:layout_height="18sp"
-                                    android:contentDescription="@string/read_dur_progress"
-                                    android:paddingRight="2dp"
-                                    android:src="@drawable/ic_book_last"
-                                    app:tint="@color/tv_text_summary"
-                                    tools:ignore="RtlHardcoded,RtlSymmetry" />
-
-                                <TextView
-                                    android:id="@+id/tv_lasted"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:ellipsize="end"
-                                    android:includeFontPadding="false"
-                                    android:paddingRight="6dp"
-                                    android:singleLine="true"
-                                    android:textColor="@color/tv_text_summary"
-                                    android:textSize="13sp"
-                                    tools:ignore="NestedWeights,RtlHardcoded,RtlSymmetry"
-                                    tools:text="@string/read_dur_progress" />
-
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:gravity="center_vertical"
-                                android:orientation="horizontal"
-                                android:paddingTop="3dp"
-                                android:paddingBottom="3dp">
-
-                                <ImageView
-                                    android:layout_width="18sp"
-                                    android:layout_height="18sp"
-                                    android:contentDescription="@string/read_dur_progress"
-                                    android:paddingRight="2dp"
-                                    android:src="@drawable/ic_groups"
-                                    app:tint="@color/tv_text_summary"
-                                    tools:ignore="RtlHardcoded,RtlSymmetry" />
-
-                                <TextView
-                                    android:id="@+id/tv_group"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:ellipsize="end"
-                                    android:includeFontPadding="false"
-                                    android:paddingRight="6dp"
-                                    android:singleLine="true"
-                                    android:textColor="@color/tv_text_summary"
-                                    android:textSize="13sp"
-                                    tools:ignore="NestedWeights,RtlHardcoded,RtlSymmetry"
-                                    tools:text="@string/group_s" />
-
-                                <io.legado.app.ui.widget.text.AccentBgTextView
-                                    android:id="@+id/tv_change_group"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginStart="8dp"
-                                    android:paddingLeft="5dp"
-                                    android:paddingRight="5dp"
-                                    android:text="@string/change_group"
-                                    android:textSize="13sp"
-                                    app:radius="2dp" />
-
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:id="@+id/ll_book_tag"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:gravity="center_vertical"
-                                android:orientation="horizontal"
-                                android:paddingTop="3dp"
-                                android:paddingBottom="3dp">
-
-                                <ImageView
-                                    android:layout_width="18sp"
-                                    android:layout_height="18sp"
-                                    android:contentDescription="@string/set_book_tag"
-                                    android:paddingRight="2dp"
-                                    android:src="@drawable/ic_label"
-                                    app:tint="@color/tv_text_summary"
-                                    tools:ignore="RtlHardcoded,RtlSymmetry" />
-
-                                <TextView
-                                    android:id="@+id/tv_tag"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:ellipsize="end"
-                                    android:includeFontPadding="false"
-                                    android:paddingRight="6dp"
-                                    android:singleLine="true"
-                                    android:textColor="@color/tv_text_summary"
-                                    android:textSize="13sp"
-                                    tools:ignore="NestedWeights,RtlHardcoded,RtlSymmetry"
-                                    tools:text="@string/book_tag_s" />
-
-                                <io.legado.app.ui.widget.text.AccentBgTextView
-                                    android:id="@+id/tv_set_tag"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginStart="8dp"
-                                    android:paddingLeft="5dp"
-                                    android:paddingRight="5dp"
-                                    android:text="@string/set_book_tag"
-                                    android:textSize="13sp"
-                                    app:radius="2dp" />
-
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:id="@+id/ll_toc"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:gravity="center_vertical"
-                                android:orientation="horizontal"
-                                android:paddingTop="3dp"
-                                android:paddingBottom="3dp">
-
-                                <ImageView
-                                    android:layout_width="18sp"
-                                    android:layout_height="18sp"
-                                    android:contentDescription="@string/read_dur_progress"
-                                    android:paddingRight="2dp"
-                                    android:src="@drawable/ic_folder_open"
-                                    app:tint="@color/tv_text_summary"
-                                    tools:ignore="RtlHardcoded,RtlSymmetry" />
-
-                                <TextView
-                                    android:id="@+id/tv_toc"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:ellipsize="end"
-                                    android:includeFontPadding="false"
-                                    android:paddingRight="6dp"
-                                    android:singleLine="true"
-                                    android:textColor="@color/tv_text_summary"
-                                    android:textSize="13sp"
-                                    tools:ignore="NestedWeights,RtlHardcoded,RtlSymmetry"
-                                    tools:text="@string/toc_s" />
-
-                                <io.legado.app.ui.widget.text.AccentBgTextView
-                                    android:id="@+id/tv_toc_view"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginStart="8dp"
-                                    android:paddingLeft="5dp"
-                                    android:paddingRight="5dp"
-                                    android:text="@string/view_toc"
-                                    android:textSize="13sp"
-                                    app:radius="2dp" />
-
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:id="@+id/ll_read_record"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:gravity="center_vertical"
-                                android:orientation="horizontal"
-                                android:paddingTop="3dp"
-                                android:paddingBottom="3dp"
-                                tools:ignore="UseCompoundDrawables">
-
-                                <ImageView
-                                    android:layout_width="18sp"
-                                    android:layout_height="18sp"
-                                    android:contentDescription="@string/book_read_record"
-                                    android:paddingRight="2dp"
-                                    android:src="@drawable/ic_history"
-                                    app:tint="@color/tv_text_summary"
-                                    tools:ignore="RtlHardcoded,RtlSymmetry" />
-
-                                <TextView
-                                    android:id="@+id/tv_read_record"
-                                    android:layout_width="0dp"
-                                    android:layout_height="wrap_content"
-                                    android:layout_weight="1"
-                                    android:ellipsize="end"
-                                    android:includeFontPadding="false"
-                                    android:paddingRight="6dp"
-                                    android:singleLine="true"
-                                    android:textColor="@color/tv_text_summary"
-                                    android:textSize="13sp"
-                                    tools:ignore="NestedWeights,RtlHardcoded,RtlSymmetry"
-                                    tools:text="累计阅读 10分钟 · 最近阅读 今天 12:00" />
-
-                                <io.legado.app.ui.widget.text.AccentBgTextView
-                                    android:id="@+id/tv_read_record_view"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginStart="8dp"
-                                    android:paddingLeft="5dp"
-                                    android:paddingRight="5dp"
-                                    android:text="@string/view_read_record"
-                                    android:textSize="13sp"
-                                    app:radius="2dp" />
-
-                            </LinearLayout>
-
-                            <LinearLayout
-                                android:id="@+id/ll_read_record_list"
-                                android:layout_width="match_parent"
-                                android:layout_height="wrap_content"
-                                android:orientation="vertical"
-                                android:paddingLeft="20dp"
-                                android:paddingRight="8dp"
-                                android:paddingBottom="6dp"
-                                android:visibility="gone"
-                                tools:ignore="RtlHardcoded"
-                                tools:visibility="visible" />
-
-                        </LinearLayout>
-
-                        <FrameLayout
-                            android:id="@+id/tv_intro_container"
+                             保留 ll_content_bg 这一层而不是连它一起删，有两个实际原因：
+                             ① `@color/background` 的不透明底色挂在这里，是页级渐变
+                                （BookInfoBackdropDrawable）之后的最终底色。渐变按 md3
+                                铺满整屏（2026-11-18 起不再「收口到头部底边」），
+                                这一层的底色由 BookInfoBody 运行时同步成同一个 surface，
+                                两者同源，交界处无色阶差；
+                             ② 下面那个 v_spacer_bottom（0dp + weight=1）负责「内容不满屏时把
+                                内容区撑满整屏」，这是 View 的权重语义，Compose 的 wrap_content
+                                里没有等价物。 -->
+                        <androidx.compose.ui.platform.ComposeView
+                            android:id="@+id/compose_body"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content" />
 
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:id="@+id/ll_author_other_works"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:background="@color/background"
-                        android:orientation="vertical"
-                        android:paddingLeft="8dp"
-                        android:paddingRight="8dp"
-                        android:paddingBottom="8dp"
-                        android:visibility="gone">
-
-                        <LinearLayout
+                        <!-- 内容不满屏时把 ll_content_bg 撑满整屏，避免下方露出 bg_book 的模糊封面。
+                             必须留在 View 层：Compose 里没有「吃掉剩余空间」的权重语义
+                             （fillMaxHeight 会把滚动内容也钉死）。 -->
+                        <View
+                            android:id="@+id/v_spacer_bottom"
                             android:layout_width="match_parent"
-                            android:layout_height="48dp"
-                            android:layout_marginTop="16dp"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal"
-                            android:paddingStart="8dp"
-                            android:paddingEnd="8dp">
-
-                            <TextView
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:includeFontPadding="false"
-                                android:text="@string/book_author_other_works"
-                                android:textColor="@color/primaryText"
-                                android:textSize="15sp"
-                                android:textStyle="bold" />
-
-                            <ImageButton
-                                android:id="@+id/iv_author_other_works_refresh"
-                                android:layout_width="32dp"
-                                android:layout_height="32dp"
-                                android:background="?attr/selectableItemBackgroundBorderless"
-                                android:contentDescription="@string/refresh"
-                                android:gravity="center"
-                                android:padding="5dp"
-                                android:src="@drawable/ic_refresh_black_24dp"
-                                app:tint="@color/tv_text_summary" />
-
-                        </LinearLayout>
-
-                        <TextView
-                            android:id="@+id/tv_author_other_works_state"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:includeFontPadding="false"
-                            android:layout_marginTop="8dp"
-                            android:paddingTop="6dp"
-                            android:paddingBottom="6dp"
-                            android:textColor="@color/tv_text_summary"
-                            android:textSize="13sp"
-                            android:visibility="gone" />
-
-                        <androidx.recyclerview.widget.RecyclerView
-                            android:id="@+id/rv_author_other_works"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:nestedScrollingEnabled="false"
-                            android:overScrollMode="never"
-                            android:visibility="gone"
-                            tools:itemCount="2"
-                            tools:listitem="@layout/item_search" />
-
-                    </LinearLayout>
-
-                    <View
-                        android:id="@+id/v_spacer_bottom"
-                        android:layout_width="match_parent"
-                        android:layout_height="0dp"
-                        android:layout_weight="1" />
+                            android:layout_height="0dp"
+                            android:layout_weight="1" />
 
                     </LinearLayout>
 
@@ -552,44 +162,34 @@
 
         </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="1px"
-            android:background="@color/bg_divider_line" />
+    </androidx.coordinatorlayout.widget.CoordinatorLayout>
 
-        <LinearLayout
-            android:id="@+id/fl_action"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@color/background_menu"
-            android:orientation="horizontal"
-            app:layout_constraintBottom_toBottomOf="parent">
+    <!-- 悬浮阅读按钮（md3 的 `ExtendedFloatingActionButton`，用户主清单第 2 条：
+         「md3 的阅读按钮为悬浮的」）。
 
-            <TextView
-                android:id="@+id/tv_shelf"
-                android:layout_width="0dp"
-                android:layout_height="50dp"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackground"
-                android:clickable="true"
-                android:focusable="true"
-                android:gravity="center"
-                android:includeFontPadding="false"
-                android:text="@string/remove_from_bookshelf"
-                android:textColor="@color/primaryText"
-                android:textSize="15sp" />
+         2026-11-17 从底部条改成真正的悬浮层：
+         - 位置：从 `vw_bg` 内移到这里，成为 `ConstraintLayout` 的直接子元素，
+           声明在 `vw_bg` 之后 → 绘制在上层，浮在滚动内容之上；
+         - 尺寸：`wrap_content` × `wrap_content` + 右下约束。**不能**再用
+           `match_parent` 宽：那样会在底部铺出一条不可滚动的触摸带，把页面滑动手势吃掉；
+         - 背景：透明。旧实现是 `@color/background_menu` 的整条底色 + 上方 1px 分隔线，
+           那是「底栏」而不是「悬浮」；分隔线一并删除，否则有悬浮按钮还压着一条栏线；
+         - 导航栏避让：Activity 里 `flAction.applyNavigationBarPadding(withInitialPadding = true)`
+           原样保留 —— 现在它给的是这颗按钮的 bottom padding，三键导航下按钮不会压到导航键。
+         横屏 layout-land 仍是旧的双按钮条，未受影响。 -->
+    <LinearLayout
+        android:id="@+id/fl_action"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:background="@android:color/transparent"
+        android:orientation="horizontal"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
 
-            <io.legado.app.ui.widget.text.AccentBgTextView
-                android:id="@+id/tv_read"
-                android:layout_width="0dp"
-                android:layout_height="50dp"
-                android:layout_weight="1"
-                android:gravity="center"
-                android:includeFontPadding="false"
-                android:text="@string/reading"
-                android:textSize="15sp" />
-
-        </LinearLayout>
+        <androidx.compose.ui.platform.ComposeView
+            android:id="@+id/compose_action_bar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content" />
 
     </LinearLayout>
 

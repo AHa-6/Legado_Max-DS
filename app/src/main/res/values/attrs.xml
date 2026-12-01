@@ -31,6 +31,25 @@
         <attr name="opaque" format="boolean" />
         <attr name="ignoreTopBarOpacity" format="boolean" />
         <attr name="skipTopBarConfig" format="boolean" />
+        <!--
+          紧凑形态：顶栏收成悬浮卡片（左右内缩、圆角、行高 52dp），对齐 Compose 侧
+          AppPageCompactTopBar。默认 false，47 个既有布局行为不变。
+          只改几何，不改配色：背景、壁纸、墨水屏、透明导航栏仍由 applyTopBarConfig 决定。
+        -->
+        <attr name="compact" format="boolean" />
+        <!--
+          action 按钮药丸底板（问题 #12：顶栏改 md3 悬浮按钮样式）。
+
+          md3 的 `TopBarActionButton` 是「每个操作一块独立圆角底板」，本仓 XML 顶栏的
+          右侧按钮由 ActionMenuView 生成，靠 `actionBarItemBackground` 主题属性着色。
+          但那是**全局**主题项：直接写进 Base.AppTheme 会把 47 个页面的顶栏一起改掉，
+          而这套药丸只该出现在压在封面上的透明顶栏（详情页）。
+
+          所以做成 TitleBar 的 opt-in 属性：为真时只对本 TitleBar 的
+          `toolbar.menu` 生成的 action item 挂底板（实现见 TitleBar 的
+          `applyActionItemBackground`）。默认 false，既有页面行为不变。
+        -->
+        <attr name="pillActionItems" format="boolean" />
         <attr name="navigationContentDescription" format="reference|string" />
         <attr name="navigationIconTint" format="color|reference" />
         <attr name="themeMode" />

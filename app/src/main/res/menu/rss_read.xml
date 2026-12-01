@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+    阅读订阅源页（ReadRssActivity）的动作清单。
+
+    2026-11-14 起这页顶栏已改为 Compose（ReadRssTopBar），菜单不再由 AppCompat
+    inflate 进 Toolbar——但**本文件必须保留**：`R.id.menu_*` 这些 id 常量仍由这里定义，
+    Compose 侧的 onAction 与 ReadRssActivity.onTopBarAction 的 when 共用同一套常量。
+    删掉本文件会导致 R.id.menu_rss_refresh 之类编译不过。
+-->
 <menu xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
     <item

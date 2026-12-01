@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  详情页「作者其他作品」区块（2026-11-17 从 activity_book_info.xml 抽出）。
+
+  为什么独立成文件：
+  详情页正文区已统一进一个 Compose 容器（`compose_body` → `BookInfoBody`），本区块因为
+  复用 `SearchAdapter` + 搜索结果卡片（`item_search`）暂时保留 View 实现，由 `AndroidView`
+  挂进 Compose。抽成独立布局后 Activity 直接 inflate 一份自己的 binding，不再依赖
+  `activity_book_info.xml` 里的 id；横屏 `layout-land`（旧 View 版，压根没有这一块）
+  因此完全不用改动，也不会因为「某个 id 只在一个布局里存在」而让 ViewBinding
+  生成可空字段、逼着全线加安全调用。
+
+  原来的 `android:background="@color/background"` 已去掉：整块现在落在 Compose 的
+  内容容器里，底色由 `ll_content_bg`（不透明 `@color/background`）统一提供，
+  这里再刷一层同色只会挡住将来要做的「整页跟随封面取色」。
+  根布局默认可见性由 Compose 侧 `state.showAuthorOtherWorks` 决定是否渲染，
+  因此这里不再写 `android:visibility="gone"`。
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingLeft="8dp"
+    android:paddingRight="8dp"
+    android:paddingBottom="8dp">
+
+    <!-- 标题行 48dp（§15.3 命中区下限）；刷新按钮只有 32dp 视觉尺寸，
+         靠父行的 48dp 高度 + selectableItemBackgroundBorderless 保证可点。 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:layout_marginTop="16dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp">
+
+        <TextView
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:includeFontPadding="false"
+            android:text="@string/book_author_other_works"
+            android:textColor="@color/primaryText"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+
+        <ImageButton
+            android:id="@+id/iv_author_other_works_refresh"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/refresh"
+            android:gravity="center"
+            android:padding="5dp"
+            android:src="@drawable/ic_refresh_black_24dp"
+            app:tint="@color/tv_text_summary" />
+
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tv_author_other_works_state"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:includeFontPadding="false"
+        android:layout_marginTop="8dp"
+        android:paddingTop="6dp"
+        android:paddingBottom="6dp"
+        android:textColor="@color/tv_text_summary"
+        android:textSize="13sp"
+        android:visibility="gone" />
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/rv_author_other_works"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:nestedScrollingEnabled="false"
+        android:overScrollMode="never"
+        android:visibility="gone"
+        tools:itemCount="2"
+        tools:listitem="@layout/item_search" />
+
+</LinearLayout>

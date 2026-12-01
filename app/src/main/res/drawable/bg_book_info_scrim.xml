@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 详情页整页浅色蒙层（md3 的 seedOverlay 等价物）。
+
+     为什么需要它：头部文字的配色取决于「文字压在什么底色上」。这里是全屏模糊封面（bg_book），
+     深浅完全由书封决定。原实现把文字硬编码成白色，就得给整页压一层 50% 黑（#50000000）
+     才敢用白字 —— 代价是浅色主题下整页发灰，且弧形装饰再叠一层，接缝永远对不上。
+
+     md3 的做法相反：先用浅色蒙层把底图整体抬亮，再用不透明 surface 渐变收尾，于是文字可以
+     直接用主题色 onBackground，深浅主题都成立，也不再需要任何形状参与过渡。
+
+     顶部 0.55 → 底部 0.92：上段留一点底图透气（详情页封面模糊底是既有观感），
+     下段接近不透明，保证信息行与正文区彻底落到干净底色上。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <gradient
+        android:angle="270"
+        android:startColor="#8CFFFFFF"
+        android:endColor="#EBFFFFFF" />
+</shape>

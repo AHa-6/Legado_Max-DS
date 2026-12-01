@@ -183,37 +183,129 @@
                 android:textSize="14sp"
                 tools:text="如今魏忠贤倒台，他反倒成了主持清算的内阁首辅，垂手站在前列，眼皮半垂，..." />
 
+            <!--
+              听书进度条（用户反馈：无听书时间条）。
+
+              原界面只有下面的 seek_timer 定时器（0~180 分钟），完全没有
+              「本书读到哪里 / 还要读多久」的信息。这里补一行进度：
+              左端是本章已播时长，右端是本章预计总时长，中间是细进度条。
+
+              时长由「已读字符数 ÷ 每秒读音数」估算，不是精确音频时长——
+              TTS 引擎不回报音频长度，只能按字符量与语速折算。
+              因此两端文案统一带「约」的语义（见 strings: read_aloud_time_estimate）。
+            -->
+            <LinearLayout
+                android:id="@+id/ll_read_aloud_progress"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/tv_read_aloud_time_current"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textSize="12sp"
+                        tools:text="03:24" />
+
+                    <Space
+                        android:layout_width="0dp"
+                        android:layout_height="1dp"
+                        android:layout_weight="1" />
+
+                    <TextView
+                        android:id="@+id/tv_read_aloud_time_total"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:textSize="12sp"
+                        tools:text="18:52" />
+                </LinearLayout>
+
+                <!--
+                  细进度条用 ProgressBar 而不是 SeekBar：
+                  听书进度只展示、不拖动（拖动传送已有单独通道），
+                  用 SeekBar 会让用户误以为能拖。
+                -->
+                <ProgressBar
+                    android:id="@+id/pb_read_aloud_progress"
+                    style="?android:attr/progressBarStyleHorizontal"
+                    android:layout_width="match_parent"
+                    android:layout_height="3dp"
+                    android:layout_marginTop="6dp"
+                    android:max="100"
+                    android:progress="0" />
+            </LinearLayout>
+
+            <!--
+              定时按钮（用户要求：替换掉原本常驻的定时时间条，改为点击后弹出）。
+
+              旧的常驻行是「定时 | SeekBar(0~180) | N分钟」，占掉一整行高度，
+              而绝大多数时候用户根本不动定时。改成一行小按钮：
+                未设定 → 「定时」
+                已设定 → 「定时 25 分钟」（带剩余量，一眼能看出还在不在计时）
+              点击后弹出 dialog_read_aloud 里的同一个 SeekBar 面板。
+
+              长按/清空由弹窗内的 SeekBar 拉到 0 完成，按钮本身不做长按语义，
+              避免和整页的折叠手势（下滑收起）打架。
+            -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="22dp"
+                android:layout_marginTop="10dp"
                 android:gravity="center_vertical"
                 android:orientation="horizontal">
 
                 <TextView
-                    android:id="@+id/tv_timer_label_left"
+                    android:id="@+id/tv_timer_button"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
+                    android:background="?attr/selectableItemBackground"
+                    android:clickable="true"
+                    android:contentDescription="@string/set_timer"
+                    android:drawablePadding="4dp"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:minHeight="40dp"
+                    android:paddingStart="2dp"
+                    android:paddingEnd="10dp"
                     android:text="@string/set_timer"
                     android:textSize="12sp" />
 
+                <!--
+                  保留三个旧 id 作为不可见锚点，避免 ViewBinding 找不到字段导致编译失败。
+                  旧代码里 seekTimer / tvTimer / tvTimerLabelRight / tvTimerLabelLeft
+                  仍被读写（初始化、拖动回调、READ_ALOUD_DS 事件、主题上色），
+                  一次性删干净会牵动过多逻辑；先让它们脱离布局、由弹窗托管。
+                -->
                 <SeekBar
                     android:id="@+id/seek_timer"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:layout_marginStart="8dp"
-                    android:layout_marginEnd="8dp"
-                    android:max="180"
-                    android:progress="0" />
+                    android:layout_height="1dp"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/tv_timer_label_left"
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:visibility="gone" />
 
                 <TextView
                     android:id="@+id/tv_timer_label_right"
-                    android:layout_width="52dp"
-                    android:layout_height="wrap_content"
-                    android:gravity="end"
-                    android:text="@string/timer_m"
-                    android:textSize="12sp" />
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/tv_timer"
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:visibility="gone" />
 
             </LinearLayout>
 

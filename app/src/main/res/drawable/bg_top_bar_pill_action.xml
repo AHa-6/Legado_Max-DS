@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  action 按钮底板（md3 详情页顶栏的「一个操作一块白色圆底」）。
+
+  2026-12-01 按用户第 3 条（「顶栏应模仿 md3 的那几个按钮」）改色：
+  旧值是 12% 白（#1FFFFFFF），它成立的唯一前提是顶栏背后压着 70% 黑色蒙层。
+  那个蒙层已按 md3 删除（展开态透明），12% 白在浅色封面上等于没画，
+  在深色封面上又只是一层灰 —— 两种情况都不像 md3。
+
+  md3 的 `TopBarActionButton` 是 `containerColor = controlContainerColor()`、
+  `shape = RoundedCornerShape(50)` 的实心胶囊，压在封面上始终是一个明确的白色按钮。
+  这里取 92% 白：视觉上就是实心白，同时留一点透明度，让封面透出极淡的一层色，
+  不会像纯白那样在页面上「贴膏药」。
+
+  形状仍是 22dp 圆角（44~48dp 高的按钮上已接近半高）：action item 宽度由 `ifRoom`
+  决定，圆角固定才不会随宽度从正圆变成方块。
+-->
+<ripple xmlns:android="http://schemas.android.com/apk/res/android"
+    android:color="#22000000">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#EBFFFFFF" />
+            <corners android:radius="22dp" />
+        </shape>
+    </item>
+</ripple>

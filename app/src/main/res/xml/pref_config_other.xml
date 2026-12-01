@@ -10,6 +10,7 @@
         app:entryValues="@array/language_value" />
 
     <io.legado.app.lib.prefs.PreferenceCategory
+        android:key="category_main"
         android:title="@string/main_activity"
         app:allowDividerAbove="false"
         app:allowDividerBelow="false"
@@ -67,6 +68,7 @@
 
     <!-- 增强功能：包含目录不完全加载、调试模式等高级功能 -->
     <io.legado.app.lib.prefs.PreferenceCategory
+        android:key="category_enhanced"
         android:title="@string/enhanced_features"
         app:allowDividerAbove="false"
         app:allowDividerBelow="false"
@@ -95,6 +97,17 @@
             app:iconSpaceReserved="false" />
 
         <!-- 调试日志悬浮球：开启后在应用内任何页面显示调试日志悬浮球 -->
+        <!-- 导出泄漏库到公共下载目录（debug 用）。
+             清单第 15 项要求泄漏库落在 /sdcard/Download/leakcanary-<pkg>/。
+             LeakCanary 2.14 的 Config 没有目录项，其内部会先试外部目录、
+             失败才退回 filesDir，而 Android 11+ 写公共目录需要「所有文件访问」权限。
+             因此这里提供显式导出入口，而不是启动时静默申请权限。 -->
+        <Preference
+            android:key="exportLeakCanaryDumps"
+            android:summary="@string/export_leak_dumps_summary"
+            android:title="@string/export_leak_dumps"
+            app:iconSpaceReserved="false" />
+
         <io.legado.app.lib.prefs.SwitchPreference
             android:defaultValue="false"
             android:key="debugLogFloatingBall"
@@ -146,6 +159,7 @@
     </io.legado.app.lib.prefs.PreferenceCategory>
 
     <io.legado.app.lib.prefs.PreferenceCategory
+        android:key="category_other"
         android:title="@string/other_setting"
         app:allowDividerBelow="false"
         app:iconSpaceReserved="false"
@@ -190,14 +204,6 @@
         <io.legado.app.lib.prefs.Preference
             android:key="sourceEditMaxLine"
             android:title="@string/source_edit_text_max_line" />
-
-        <!-- 书源编辑长代码截断：默认关闭直接显示全文，开启后超长字段只读截断预览 -->
-        <io.legado.app.lib.prefs.SwitchPreference
-            android:defaultValue="false"
-            android:key="sourceEditTruncateLongText"
-            android:summary="@string/source_edit_truncate_long_text_summary"
-            android:title="@string/source_edit_truncate_long_text"
-            app:iconSpaceReserved="false" />
 
         <io.legado.app.lib.prefs.Preference
             android:key="checkSource"

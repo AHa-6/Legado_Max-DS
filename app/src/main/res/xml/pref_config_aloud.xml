@@ -67,6 +67,52 @@
             android:key="sysTtsConfig"
             app:iconSpaceReserved="false" />
 
+        <!--分角色朗读：按 bookUrl 存配置，所以只对「当前正在读的书」生效-->
+        <io.legado.app.lib.prefs.Preference
+            android:title="@string/tts_cast_title"
+            android:summary="@string/tts_cast_entry_summary"
+            android:key="ttsCastConfig"
+            app:iconSpaceReserved="false" />
+
+    </io.legado.app.lib.prefs.PreferenceCategory>
+
+    <!--预缓存：批量合成朗读音频，供离线/弱网播放。放在朗读设置里，因为它只影响朗读-->
+    <io.legado.app.lib.prefs.PreferenceCategory
+        android:title="@string/tts_cache_category"
+        app:allowDividerAbove="true"
+        app:allowDividerBelow="false"
+        app:iconSpaceReserved="false">
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="ttsCacheKeySpeed"
+            android:summary="@string/tts_cache_key_speed_summary"
+            android:title="@string/tts_cache_key_speed_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="true"
+            android:key="ttsCacheKeyVoice"
+            android:summary="@string/tts_cache_key_voice_summary"
+            android:title="@string/tts_cache_key_voice_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SwitchPreference
+            android:defaultValue="false"
+            android:key="ttsCacheAutoPreload"
+            android:summary="@string/tts_cache_auto_preload_summary"
+            android:title="@string/tts_cache_auto_preload_title"
+            app:iconSpaceReserved="false" />
+
+        <io.legado.app.lib.prefs.SeekBarPreference
+            android:defaultValue="3"
+            android:dependency="ttsCacheAutoPreload"
+            android:key="ttsCachePreloadChapterCount"
+            android:title="@string/tts_cache_preload_count_title"
+            app:iconSpaceReserved="false"
+            app:MaxValue="20"
+            app:MinValue="1" />
+
     </io.legado.app.lib.prefs.PreferenceCategory>
 
 </androidx.preference.PreferenceScreen>

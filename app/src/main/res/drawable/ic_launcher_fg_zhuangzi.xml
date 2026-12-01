@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 庄周梦蝶 · 阅读APP 图标前景（书页=蝶翼 / 书脊=蝶身）
+     viewport 108 = Android 自适应图标画布
+     group scale=0.78 pivot=54,54：按实机观感把前景再收一档（0.86 → 0.78，
+     与图标设计目录 options_device_scale 里的 078 设备预览同参）。
+     旧图标用的 drawable-*/ic_launcher_foreground.png 仍是 86%，那条链只服务 launcher9，
+     不影响本图标；不要把两边的 scale 再强行对齐。 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:scaleX="0.78"
+        android:scaleY="0.78"
+        android:pivotX="54"
+        android:pivotY="54">
+        <path
+            android:pathData="M 53.70,46.50 C 46.50,41.20 35.50,34.00 24.00,37.80 C 21.80,44.00 22.60,53.50 27.20,60.80 C 33.60,66.00 45.60,66.60 53.70,64.20 Z M 54.30,46.50 C 61.50,41.20 72.50,34.00 84.00,37.80 C 86.20,44.00 85.40,53.50 80.80,60.80 C 74.40,66.00 62.40,66.60 54.30,64.20 Z"
+            android:fillColor="#FFFFFF"
+            android:fillAlpha="0.18" />
+        <path
+            android:pathData="M 53.70,46.50 C 46.50,41.20 35.50,34.00 24.00,37.80 C 21.80,44.00 22.60,53.50 27.20,60.80 C 33.60,66.00 45.60,66.60 53.70,64.20 Z M 54.30,46.50 C 61.50,41.20 72.50,34.00 84.00,37.80 C 86.20,44.00 85.40,53.50 80.80,60.80 C 74.40,66.00 62.40,66.60 54.30,64.20 Z"
+            android:strokeColor="#C44A80"
+            android:strokeWidth="2.0"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M 29.00,63.00 C 35.00,68.00 45.80,68.80 52.60,66.60 M 79.00,63.00 C 73.00,68.00 62.20,68.80 55.40,66.60 M 30.80,65.60 C 36.20,70.40 45.80,71.20 51.40,69.20 M 77.20,65.60 C 71.80,70.40 62.20,71.20 56.60,69.20"
+            android:strokeColor="#C44A80"
+            android:strokeWidth="1.16"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M 49.50,50.00 C 43.00,46.20 35.50,42.20 27.50,43.60 M 58.50,50.00 C 65.00,46.20 72.50,42.20 80.50,43.60 M 49.00,56.50 C 43.50,53.20 37.50,50.60 32.00,51.40 M 59.00,56.50 C 64.50,53.20 70.50,50.60 76.00,51.40"
+            android:strokeColor="#C44A80"
+            android:strokeWidth="0.96"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M 52.45,44.50 C 52.40,52.50 53.05,61.50 53.55,68.50 C 53.78,70.80 54.00,72.40 54.00,73.60 C 54.00,72.40 54.22,70.80 54.45,68.50 C 54.95,61.50 55.60,52.50 55.55,44.50 Z"
+            android:fillColor="#C44A80" />
+        <path
+            android:pathData="M 51.75,42.30 A 2.25,2.45 0 1,1 56.25,42.30 A 2.25,2.45 0 1,1 51.75,42.30 Z"
+            android:fillColor="#C44A80" />
+        <path
+            android:pathData="M 53.00,40.50 C 51.20,35.00 49.00,30.80 45.00,28.60 M 55.00,40.50 C 56.80,35.00 59.00,30.80 63.00,28.60"
+            android:strokeColor="#C44A80"
+            android:strokeWidth="0.72"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M 53.70,46.50 C 46.50,41.20 35.50,34.00 24.00,37.80 C 21.80,44.00 22.60,53.50 27.20,60.80 C 33.60,66.00 45.60,66.60 53.70,64.20 Z M 54.30,46.50 C 61.50,41.20 72.50,34.00 84.00,37.80 C 86.20,44.00 85.40,53.50 80.80,60.80 C 74.40,66.00 62.40,66.60 54.30,64.20 Z"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="1.0"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M 29.00,63.00 C 35.00,68.00 45.80,68.80 52.60,66.60 M 79.00,63.00 C 73.00,68.00 62.20,68.80 55.40,66.60 M 30.80,65.60 C 36.20,70.40 45.80,71.20 51.40,69.20 M 77.20,65.60 C 71.80,70.40 62.20,71.20 56.60,69.20"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="0.5"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeAlpha="0.92" />
+        <path
+            android:pathData="M 49.50,50.00 C 43.00,46.20 35.50,42.20 27.50,43.60 M 58.50,50.00 C 65.00,46.20 72.50,42.20 80.50,43.60 M 49.00,56.50 C 43.50,53.20 37.50,50.60 32.00,51.40 M 59.00,56.50 C 64.50,53.20 70.50,50.60 76.00,51.40"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="0.42"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeAlpha="0.94" />
+        <path
+            android:pathData="M 52.45,44.50 C 52.40,52.50 53.05,61.50 53.55,68.50 C 53.78,70.80 54.00,72.40 54.00,73.60 C 54.00,72.40 54.22,70.80 54.45,68.50 C 54.95,61.50 55.60,52.50 55.55,44.50 Z"
+            android:fillColor="#FFFFFF" />
+        <path
+            android:pathData="M 52.05,42.30 A 1.95,2.15 0 1,1 55.95,42.30 A 1.95,2.15 0 1,1 52.05,42.30 Z"
+            android:fillColor="#FFFFFF" />
+        <path
+            android:pathData="M 53.00,40.50 C 51.20,35.00 49.00,30.80 45.00,28.60 M 55.00,40.50 C 56.80,35.00 59.00,30.80 63.00,28.60"
+            android:strokeColor="#FFFFFF"
+            android:strokeWidth="0.4"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round" />
+        <path
+            android:pathData="M 44.22,28.60 A 0.78,0.78 0 1,1 45.78,28.60 A 0.78,0.78 0 1,1 44.22,28.60 Z M 62.22,28.60 A 0.78,0.78 0 1,1 63.78,28.60 A 0.78,0.78 0 1,1 62.22,28.60 Z"
+            android:fillColor="#FFFFFF" />
+    </group>
+</vector>

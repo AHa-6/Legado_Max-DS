@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?><!--
+   设置菜单（三级结构的中间层）的 Compose 宿主。
+   只放一个 ComposeView：这一页没有 View 侧控件，标题栏仍在 ConfigActivity 的 XML 里。
+-->
+<androidx.compose.ui.platform.ComposeView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/compose_view"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent" />

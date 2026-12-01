@@ -24,5 +24,6 @@
     <item name="explore_content_signature" type="id" />
     <item name="ui_title_typeface_role" type="id" />
     <item name="bubble_preview_key" type="id" />
-
+    <!-- TitleBar 药丸底板的幂等标志位（见 TitleBar.applyPillActionItems，问题 #12） -->
+    <item name="tag_pill_action_item" type="id" />
 </resources>

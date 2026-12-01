@@ -12,6 +12,45 @@
     android:paddingRight="16dp"
     android:paddingBottom="6dp">
 
+    <TextView
+        android:id="@+id/tv_tts_cast_mode_label"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="12dp"
+        android:layout_marginTop="8dp"
+        android:text="@string/tts_cast_mode"
+        android:textColor="@color/primaryText"
+        android:textSize="12sp" />
+
+    <RadioGroup
+        android:id="@+id/rg_tts_cast_mode"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:paddingStart="8dp"
+        android:paddingEnd="8dp">
+
+        <RadioButton
+            android:id="@+id/rb_tts_cast_single"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:buttonTint="@color/primaryText"
+            android:text="@string/tts_cast_single_mode"
+            android:textColor="@color/primaryText"
+            android:textSize="13sp" />
+
+        <RadioButton
+            android:id="@+id/rb_tts_cast_multi"
+            android:layout_width="0dp"
+            android:layout_height="48dp"
+            android:layout_weight="1"
+            android:buttonTint="@color/primaryText"
+            android:text="@string/tts_cast_multi_mode"
+            android:textColor="@color/primaryText"
+            android:textSize="13sp" />
+    </RadioGroup>
+
     <LinearLayout
         android:id="@+id/ll_speak_engine"
         android:layout_width="match_parent"
@@ -154,6 +193,46 @@
             android:textColor="@color/primaryText"
             android:textSize="14sp"
             tools:ignore="TouchTargetSizeCheck" />
+
+    </LinearLayout>
+
+    <!-- 朗读进度条：引擎发布位置快照，拖动即传送 -->
+    <LinearLayout
+        android:id="@+id/panel_progress"
+        android:layout_width="match_parent"
+        android:layout_height="42dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp">
+
+        <TextView
+            android:id="@+id/tv_dur_time"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/primaryText"
+            android:textSize="12sp"
+            tools:text="00:00" />
+
+        <io.legado.app.lib.theme.view.ThemeSeekBar
+            android:id="@+id/seek_read_progress"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_marginEnd="8dp"
+            android:layout_weight="1"
+            android:max="100"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp"
+            tools:ignore="TouchTargetSizeCheck" />
+
+        <TextView
+            android:id="@+id/tv_all_time"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:textColor="@color/primaryText"
+            android:textSize="12sp"
+            tools:text="00:00" />
 
     </LinearLayout>
 
@@ -406,6 +485,44 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
+        <View
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="2" />
+        <!--预缓存按钮-->
+        <LinearLayout
+            android:id="@+id/ll_cache"
+            android:layout_width="60dp"
+            android:layout_height="wrap_content"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:clickable="true"
+            android:contentDescription="@string/tts_cache_title"
+            android:focusable="true"
+            android:orientation="vertical"
+            android:paddingBottom="7dp">
+            <androidx.appcompat.widget.AppCompatImageView
+                android:id="@+id/iv_cache"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:adjustViewBounds="true"
+                android:contentDescription="@string/tts_cache_title"
+                android:maxHeight="20dp"
+                android:src="@drawable/ic_download"
+                app:tint="@color/primaryText"
+                tools:ignore="NestedWeights" />
+            <TextView
+                android:id="@+id/tv_cache"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="3dp"
+                android:ellipsize="middle"
+                android:singleLine="true"
+                android:text="@string/tts_cache_title"
+                android:textColor="@color/primaryText"
+                android:textSize="12sp" />
+        </LinearLayout>
         <View
             android:layout_width="0dp"
             android:layout_height="match_parent"
