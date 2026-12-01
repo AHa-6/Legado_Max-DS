@@ -27,6 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       product: ${{ steps.pick.outputs.product }}
+      compile_sdk: ${{ steps.sdk.outputs.compile }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,6 +41,16 @@ jobs:
           else
             echo "product=appMax" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: 读取 compileSdk
+        id: sdk
+        run: |
+          set -eu
+          RAW=$(grep -m1 'compileSdk' app/build.gradle)
+          VER=$(echo "$RAW" | grep -oE '[0-9]+' | head -1)
+          echo "raw=$RAW  parsed=$VER"
+          [ -n "$VER" ] || { echo "::error::无法解析 compileSdk"; exit 1; }
+          echo "compile=$VER" >> "$GITHUB_OUTPUT"
 
       - name: 校验关键文件
         run: |
@@ -77,49 +88,29 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: 读取 compileSdk
-        id: sdk
+      # 用 setup-android 并显式传入 packages。
+      # 之前的失败模式：手动装 cmdline-tools 后，sdkmanager 在下一步找不到
+      # （GITHUB_PATH 写入的目录要到后续步骤才生效，且 set -x 下的 which 直接失败）。
+      # setup-android 会一次性装好 cmdline-tools 并把 sdkmanager 放进 PATH。
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: 安装 SDK 平台
         run: |
           set -eu
-          RAW=$(grep -m1 'compileSdk' app/build.gradle)
-          VER=$(echo "$RAW" | grep -oE '[0-9]+' | head -1)
-          echo "raw=$RAW"
-          echo "compile=$VER"
-          if [ -z "$VER" ]; then
-            echo "::error::无法解析 compileSdk"; exit 1
-          fi
-          echo "compile=$VER" >> "$GITHUB_OUTPUT"
-
-      - name: 安装 Android 命令行工具
-        run: |
-          set -eu
-          SDK_ROOT="$HOME/android-sdk"
-          mkdir -p "$SDK_ROOT/cmdline-tools"
-          cd /tmp
-          curl -fsSL -o cmdtools.zip \
-            https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-          unzip -q cmdtools.zip -d "$SDK_ROOT/cmdline-tools"
-          mv "$SDK_ROOT/cmdline-tools/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-
-      - name: 安装 SDK 组件
-        run: |
-          set -eux
-          which sdkmanager
-          sdkmanager --version
-          printf 'y\n%.0s' {1..50} | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platform-tools" "platforms;android-${{ steps.sdk.outputs.compile }}"
-          ls "$SDK_ROOT/platforms"
+          echo "ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-${{ needs.preflight.outputs.compile_sdk }}"
+          echo "--- platforms ---"
+          ls "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/platforms" || true
 
       - name: 生成 local.properties
         run: |
           set -eu
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          [ -d "$SDK" ] || { echo "::error::SDK 目录不存在 $SDK"; exit 1; }
+          echo "sdk.dir=$SDK" > local.properties
           cat local.properties
-          ls "$ANDROID_HOME"
 
       - name: Cache Gradle
         uses: actions/cache@v4
