@@ -302,7 +302,7 @@
                     android:visibility="gone" />
 
                 <TextView
-                    android:id="@+id/tv_timer"
+                    android:id="@+id/tv_timer_spacer"
                     android:layout_width="0dp"
                     android:layout_height="1dp"
                     android:visibility="gone" />
