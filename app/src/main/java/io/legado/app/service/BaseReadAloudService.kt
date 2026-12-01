@@ -106,6 +106,18 @@ abstract class BaseReadAloudService : BaseService(),
         var chapterCount: Int = 0
             private set
 
+        /**
+         * 供子类同步暂停标记。
+         *
+         * `pause` 的 setter 是 private（只允许基类内部改），
+         * 但 http 听书在「续读后再次暂停」时需要把它置回 true，
+         * 因此开放一个语义明确的方法，而不是放宽 setter 可见性。
+         */
+        @JvmStatic
+        fun setPaused(paused: Boolean) {
+            pause = paused
+        }
+
         @Volatile
         @JvmStatic
         var lastTtsProgress: Int = 0
