@@ -14,6 +14,8 @@ import androidx.appcompat.widget.SearchView
 import androidx.core.view.MenuProvider
 import androidx.core.view.postDelayed
 import androidx.fragment.app.activityViewModels
+import androidx.lifecycle.lifecycleScope
+import io.legado.app.utils.toastOnUi
 import androidx.preference.ListPreference
 import androidx.preference.Preference
 import com.jeremyliao.liveeventbus.LiveEventBus
