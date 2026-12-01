@@ -34,7 +34,7 @@ import io.legado.app.data.entities.HttpTTS
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
-import io.legado.app.help.ai.TtsCastConfig
+import io.legado.app.data.entities.ai.TtsCastConfig
 import io.legado.app.help.ai.TtsCastPlayPlan
 import io.legado.app.help.ai.TtsCastPlayUnit
 import io.legado.app.help.ai.TtsCastPlaybackPlanner
@@ -43,6 +43,7 @@ import io.legado.app.help.tts.TtsSynthesisParams
 import io.legado.app.help.tts.TtsScriptEngineClient
 import io.legado.app.help.tts.TtsEngineStore
 import io.legado.app.help.ai.TtsCastStore
+import io.legado.app.utils.postEvent
 import io.legado.app.help.exoplayer.InputStreamDataSource
 import io.legado.app.help.http.okHttpClient
 import io.legado.app.model.ReadAloud
@@ -341,7 +342,7 @@ class HttpReadAloudService : BaseReadAloudService(),
         // 断掉用户正在用的前台服务状态。
         play()
         if (wasPaused) {
-            pause = true
+            BaseReadAloudService.setPaused(true)
             // 不需要（也不能）在这里刷新通知：`upReadAloudNotification()` 是基类的
             // private 方法。暂停态下 `play()` 已经把通知刷成「播放中」，
             // 这里补一次 `ALOUD_STATE = PAUSE` 即可让通知与媒体会话状态回位 ——
