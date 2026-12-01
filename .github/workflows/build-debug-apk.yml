@@ -1,33 +1,18 @@
 name: Build Debug APK
 
-# 蝶书 debug 打包工作流
-#
-# 目的：每次推送到 dieshu/dev 时，产出可直接安装的 debug APK（artifact），
-# 替代「本地 30~50 分钟编译」的慢反馈。
-#
-# 为什么只做 debug：
-# - release 需要签名密钥。密钥已从仓库移除（曾误提交在 .github/workflows/legado.jks），
-#   不再使用仓库内密钥文件；需要 release 时应通过 GitHub Secrets 注入。
-# - debug 用系统自动生成的 debug keystore，无需任何密钥配置。
-
 on:
   push:
-    branches:
-      - dieshu/dev
+    branches: [dieshu/dev]
   pull_request:
-    branches:
-      - dieshu/dev
+    branches: [dieshu/dev]
   workflow_dispatch:
     inputs:
       product:
-        description: '要构建的 product flavor'
+        description: 'product flavor'
         required: false
         default: 'appMax'
         type: choice
-        options:
-          - appMax
-          - appLegacy
-          - appS
+        options: [appMax, appLegacy, appS]
 
 permissions:
   contents: read
@@ -56,31 +41,23 @@ jobs:
             echo "product=appMax" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: 校验关键文件存在
+      - name: 校验关键文件
         run: |
           set -eu
-          for f in gradlew settings.gradle app/build.gradle \
-                   app/src/main/AndroidManifest.xml; do
-            if [ ! -f "$f" ]; then
-              echo "::error::缺少关键文件 $f"
-              exit 1
-            fi
+          for f in gradlew settings.gradle app/build.gradle app/src/main/AndroidManifest.xml; do
+            [ -f "$f" ] || { echo "::error::缺少 $f"; exit 1; }
           done
-          echo "关键文件齐全"
+          echo OK
 
-      - name: 校验数据库版本与 schema 一致
+      - name: 校验数据库版本与 schema
         run: |
           set -eu
-          DB_FILE="app/src/main/java/io/legado/app/data/AppDatabase.kt"
-          SCHEMA_DIR="app/schemas/io.legado.app.data.AppDatabase"
-          VERSION=$(grep -oE 'version[[:space:]]*=[[:space:]]*[0-9]+' "$DB_FILE" \
-                    | head -1 | grep -oE '[0-9]+$')
-          echo "AppDatabase version = $VERSION"
-          if [ ! -f "$SCHEMA_DIR/$VERSION.json" ]; then
-            echo "::error::$SCHEMA_DIR/$VERSION.json 不存在"
-            exit 1
-          fi
-          echo "schema $VERSION.json 存在"
+          DB=app/src/main/java/io/legado/app/data/AppDatabase.kt
+          SD=app/schemas/io.legado.app.data.AppDatabase
+          V=$(grep -oE 'version[[:space:]]*=[[:space:]]*[0-9]+' "$DB" | head -1 | grep -oE '[0-9]+$')
+          echo "AppDatabase version = $V"
+          [ -f "$SD/$V.json" ] || { echo "::error::缺 $SD/$V.json"; exit 1; }
+          echo OK
 
   build:
     name: Build Debug
@@ -100,10 +77,19 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # 不用 android-actions/setup-android：
-      # 该 action 在「仓库无 local.properties 且未显式指定组件」时会尝试自动探测，
-      # 实测首次运行在 Set up Android SDK 步骤直接失败（run 46698417743）。
-      # 改为手动下载 commandline-tools 并显式安装组件，行为可预测。
+      - name: 读取 compileSdk
+        id: sdk
+        run: |
+          set -eu
+          RAW=$(grep -m1 'compileSdk' app/build.gradle)
+          VER=$(echo "$RAW" | grep -oE '[0-9]+' | head -1)
+          echo "raw=$RAW"
+          echo "compile=$VER"
+          if [ -z "$VER" ]; then
+            echo "::error::无法解析 compileSdk"; exit 1
+          fi
+          echo "compile=$VER" >> "$GITHUB_OUTPUT"
+
       - name: 安装 Android 命令行工具
         run: |
           set -eu
@@ -117,20 +103,23 @@ jobs:
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "$SDK_ROOT/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-      - name: 安装 SDK 组件并接受许可
+      - name: 安装 SDK 组件
         run: |
-          set -eu
-          yes | sdkmanager --licenses > /dev/null || true
-          COMPILE_SDK=$(grep -oE 'compileSdk[[:space:]]*=[[:space:]]*[0-9]+' app/build.gradle \
-                        | head -1 | grep -oE '[0-9]+$')
-          echo "compileSdk=$COMPILE_SDK"
-          sdkmanager --install "platform-tools" "platforms;android-$COMPILE_SDK"
+          set -eux
+          which sdkmanager
+          sdkmanager --version
+          printf 'y\n%.0s' {1..50} | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platform-tools" "platforms;android-${{ steps.sdk.outputs.compile }}"
+          ls "$SDK_ROOT/platforms"
 
       - name: 生成 local.properties
         run: |
+          set -eu
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           cat local.properties
+          ls "$ANDROID_HOME"
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -139,8 +128,7 @@ jobs:
             ~/.gradle/caches
             ~/.gradle/wrapper
           key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle', '**/*.gradle.kts', '**/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
-          restore-keys: |
-            gradle-${{ runner.os }}-
+          restore-keys: gradle-${{ runner.os }}-
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -148,15 +136,12 @@ jobs:
       - name: 构建 debug APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleAppMaxDebug \
-            --stacktrace \
-            --no-daemon \
+          ./gradlew assembleAppMaxDebug --stacktrace --no-daemon \
             -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
 
       - name: 列出产物
         if: always()
-        run: |
-          find app/build/outputs/apk -name '*.apk' -exec ls -lh {} \; || echo "无 APK 产物"
+        run: find app/build/outputs/apk -name '*.apk' -exec ls -lh {} \; || true
 
       - name: 上传 APK
         if: success()
