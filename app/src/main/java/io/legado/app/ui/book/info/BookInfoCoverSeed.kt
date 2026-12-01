@@ -387,7 +387,14 @@ private fun readableOn(background: Color): Color {
  * @param base 当前主题色板
  * @param seed 封面主色，null 时返回 null（调用方据此关闭叠加，退回纯底色）
  */
-fun bookInfoSeedOverlay(base: ColorScheme, seed: Color?): Color? {
-    if (seed == null) return null
-    return lerp(base.secondaryContainer, seed, w(0.42f))
+fun bookInfoSeedOverlay(
+    base: ColorScheme,
+    seed: Color?,
+    weight: Float = 1f,
+): Color? {
+    if (seed == null || weight <= 0f) return null
+    // 与 buildLegadoColorSchemeInternal 里的 w() 同义：把混合比例整体按取色进度缩放，
+    // 避免用 Color.Transparent 插值导致首帧偏黑。
+    val fraction = (0.42f * weight).coerceIn(0f, 1f)
+    return lerp(base.secondaryContainer, seed, fraction)
 }
