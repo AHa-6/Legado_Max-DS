@@ -210,6 +210,20 @@ object WebViewPool {
      */
     // 释放WebView回池
     @Synchronized
+    /**
+     * 丢弃一个 WebView：不归还空闲池，直接销毁。
+     * 用于快照会话异常结束等「状态已不可信」的场景，避免污染后续复用。
+     */
+    fun discard(pooledWebView: PooledWebView) {
+        inUsePool.remove(pooledWebView.id)
+        runCatching {
+            val real = pooledWebView.realWebView
+            (real.parent as? ViewGroup)?.removeView(real)
+            real.stopLoading()
+            real.destroy()
+        }
+    }
+
     fun release(pooledWebView: PooledWebView) {
         if (inUsePool.remove(pooledWebView.id) == null) {
             // 不在使用池中，直接销毁
