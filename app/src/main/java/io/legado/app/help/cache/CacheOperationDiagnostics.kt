@@ -152,6 +152,59 @@ object CacheOperationDiagnostics {
             if (force) AppLog.put(text) else AppLog.putDebug(text)
         }
 
+        /**
+         * 开始一个命名阶段。`startAlways` 为 true 时即使非调试构建也记录，
+         * 用于诊断里的关键路径（资源下载、净化等）。
+         */
+        fun stageStart(
+            stage: String,
+            metrics: Metrics = Metrics(),
+            startAlways: Boolean = false,
+        ) {
+            val cost = System.currentTimeMillis() - startAt
+            val text = buildString {
+                append("[review-cache] ")
+                append(this@Operation.stage)
+                append(" >> ")
+                append(stage)
+                append(" @")
+                append(cost)
+                append("ms")
+                appendIdentity(context)
+                appendMetrics("in", metrics)
+            }
+            if (startAlways) AppLog.put(text) else AppLog.putDebug(text)
+        }
+
+        /** 结束一个命名阶段。 */
+        fun stageDone(stage: String, metrics: Metrics = Metrics()) {
+            val cost = System.currentTimeMillis() - startAt
+            AppLog.putDebug(
+                buildString {
+                    append("[review-cache] ")
+                    append(this@Operation.stage)
+                    append(" << ")
+                    append(stage)
+                    append(" done @")
+                    append(cost)
+                    append("ms")
+                    appendIdentity(context)
+                    appendMetrics("out", metrics)
+                }
+            )
+        }
+
+        /** 某个命名阶段失败（不改变整体 finished 状态，由调用方决定是否 fail）。 */
+        fun stageFail(stage: String, error: Throwable? = null) {
+            val cost = System.currentTimeMillis() - startAt
+            AppLog.put(
+                "[review-cache] ${this@Operation.stage} !! $stage failed @${cost}ms" +
+                    identityText(context) +
+                    (error?.let { " ${it.javaClass.simpleName}: ${it.message}" } ?: ""),
+                error,
+            )
+        }
+
         /** 记录一次可恢复告警（不算失败，不改变 `finished`）。 */
         fun warn(tag: String, error: Throwable? = null) {
             val cost = System.currentTimeMillis() - startAt
