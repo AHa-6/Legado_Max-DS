@@ -102,6 +102,10 @@ object PreferKey {
     const val cacheReviewReplies = "cacheReviewReplies"
     const val cacheReviewAvatars = "cacheReviewAvatars"
     const val cacheReviewImages = "cacheReviewImages"
+    const val compressReviewAvatars = "compressReviewAvatars"
+    const val compressReviewImages = "compressReviewImages"
+    const val reviewAvatarCompressionMaxBytes = "reviewAvatarCompressionMaxBytes"
+    const val reviewImageCompressionMaxBytes = "reviewImageCompressionMaxBytes"
     const val verboseUpdateLog = "verboseUpdateLog" // 详细更新日志开关
     const val webPort = "webPort"
     const val keepLight = "keep_light"
