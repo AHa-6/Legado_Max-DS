@@ -643,6 +643,30 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.verboseUpdateLog, value)
         }
 
+    /**
+     * 评论快照是否抓取楼中楼（replies）。
+     * 关闭后只保留主楼，可显著减少请求数与快照体积。
+     */
+    var cacheReviewReplies: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.cacheReviewReplies, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.cacheReviewReplies, value)
+        }
+
+    /** 评论快照是否内联用户头像图片。 */
+    var cacheReviewAvatars: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.cacheReviewAvatars, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.cacheReviewAvatars, value)
+        }
+
+    /** 评论快照是否内联评论中的表情图片。 */
+    var cacheReviewImages: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.cacheReviewImages, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.cacheReviewImages, value)
+        }
+
     var remoteServerId: Long
         get() = appCtx.getPrefLong(PreferKey.remoteServerId)
         set(value) {

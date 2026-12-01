@@ -129,6 +129,40 @@ object CacheOperationDiagnostics {
             )
         }
 
+        /**
+         * 记录一个阶段标记。用于多阶段抓取的中途埋点，
+         * 不影响 `finished` 状态，可与 `done` / `fail` 共存。
+         *
+         * @param force 为 true 时即使非调试构建也写入（用于诊断关键节点）
+         */
+        fun mark(tag: String, metrics: Metrics = Metrics(), force: Boolean = false) {
+            val cost = System.currentTimeMillis() - startAt
+            val text = buildString {
+                append("[review-cache] ")
+                append(stage)
+                append(" mark ")
+                append(tag)
+                append(" @")
+                append(cost)
+                append("ms")
+                appendIdentity(context)
+                appendMetrics("in", startMetrics)
+                appendMetrics("out", metrics)
+            }
+            if (force) AppLog.put(text) else AppLog.putDebug(text)
+        }
+
+        /** 记录一次可恢复告警（不算失败，不改变 `finished`）。 */
+        fun warn(tag: String, error: Throwable? = null) {
+            val cost = System.currentTimeMillis() - startAt
+            AppLog.put(
+                "[review-cache] $stage warn $tag @" + cost + "ms" +
+                    identityText(context) +
+                    (error?.let { " ${it.javaClass.simpleName}: ${it.message}" } ?: ""),
+                error,
+            )
+        }
+
         private fun StringBuilder.appendIdentity(ctx: Context) {
             append(identityText(ctx))
         }

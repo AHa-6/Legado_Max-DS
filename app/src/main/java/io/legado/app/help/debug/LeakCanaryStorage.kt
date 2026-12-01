@@ -60,7 +60,7 @@ object LeakCanaryStorage {
      */
     fun externalDir(): File? {
         if (!hasWriteAccess()) return null
-        val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOAD)
+        val base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         val dir = File(base, DIR_NAME)
         return runCatching {
             if (!dir.exists() && !dir.mkdirs()) return null

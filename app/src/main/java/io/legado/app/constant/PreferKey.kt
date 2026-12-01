@@ -98,6 +98,10 @@ object PreferKey {
     const val restoreShowSelector = "restoreShowSelector"
     const val threadCount = "threadCount"
     const val cacheConcurrentRate = "cacheConcurrentRate"
+    // 评论快照抓取开关（楼中楼 / 头像 / 表情图）
+    const val cacheReviewReplies = "cacheReviewReplies"
+    const val cacheReviewAvatars = "cacheReviewAvatars"
+    const val cacheReviewImages = "cacheReviewImages"
     const val verboseUpdateLog = "verboseUpdateLog" // 详细更新日志开关
     const val webPort = "webPort"
     const val keepLight = "keep_light"

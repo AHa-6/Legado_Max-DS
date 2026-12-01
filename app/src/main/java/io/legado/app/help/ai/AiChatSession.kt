@@ -282,7 +282,7 @@ object ChatEngine {
 object ChatModelPicker {
 
     fun resolve(): AiModelRef {
-        val providers = AiConfigStore.providers
+        val providers = AiConfigStore.all()
         // 1) 用户显式指定的对话模型
         val boundJson = appCtx.getPrefString(PREF_CHAT_MODEL)
         if (!boundJson.isNullOrBlank()) {
