@@ -1,8 +1,8 @@
 # js变量和函数
 
-> 阅读使用[HtmlUnit Rhino 分支（htmlunit-core-js 5.3.0-legado.4）](https://github.com/mgx0227/htmlunit-rhino-fork) 作为JavaScript引擎以便于[调用Java类和方法](https://m.jb51.net/article/92138.htm)，查看[ECMAScript兼容性表格](https://mozilla.github.io/rhino/compat/engines.html)　
+> 阅读使用[Rhino v1.8.1](https://github.com/mozilla/rhino) 作为JavaScript引擎以便于[调用Java类和方法](https://m.jb51.net/article/92138.htm)，查看[ECMAScript兼容性表格](https://mozilla.github.io/rhino/compat/engines.html)　
 
-> [Rhino运行时](https://github.com/mozilla/rhino/blob/master/rhino/src/main/java/org/mozilla/javascript/ScriptRuntime.java)懒加载导入的Java类和方法（本分支引擎包名为 `org.htmlunit.corejs.javascript`，下表及链接沿用上游 `org/mozilla/javascript` 的类名）
+> [Rhino运行时](https://github.com/mozilla/rhino/blob/master/rhino/src/main/java/org/mozilla/javascript/ScriptRuntime.java)懒加载导入的Java类和方法
 
 | 构造函数         | 函数                        | 对象                      | 调用类                                                                                                                                       | 简要说明                  |
 | ------------ | ------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------- |
@@ -681,121 +681,4 @@ java.openUrl(url: String, mimeType: String = null)
 * @param isFloat 是否悬浮窗打开
 java.openVideoPlayer(url: String, title: String, isFloat: Boolean = false)
 ```
-
-## 单文件 JS 书源（mainJs）
-
-书源可以不再写规则，而是用一份 JavaScript 脚本实现全部抓取流程：脚本保存在书源的 `mainJs` 字段，
-该字段非空时优先走脚本抓取，不再解析规则字段。
-
-导入方式：书源管理 → 右上角菜单 → 网络导入 / 本地导入 / 二维码导入，地址可以返回 JSON 合集，
-也可以直接是 `.js` 脚本；也可以粘贴纯 JS 文本导入。
-
-新建与编辑：书源管理 → 右上角菜单 → 「新建 JS 书源」打开带模板的代码编辑页；
-列表里点击 JS 书源条目会**直接进入代码编辑页**（普通书源仍进规则编辑页），
-保存时会重新执行脚本提取 `config`，提取失败会留在编辑页并提示原因。
-
-脚本必须提供顶层 `config` 对象（兼容旧版 `source`），并按书源类型导出下列函数：
-
-| 函数 | 必填 | 返回 |
-| --- | --- | --- |
-| `search(key, page)` | 文本源必填 | 书籍数组（`name`/`author`/`bookUrl`/`kind`/`intro`…） |
-| `explore(url, page)` | 声明了 `exploreUrl` 时必填 | 同 `search` |
-| `getBookInfo(book)` | 文件源必填（文本源可选） | 书籍字段对象，未定义时沿用搜索阶段字段 |
-| `getChapters(book)` | 文本源必填 | 章节目录数组（`title`/`url`） |
-| `getContent(chapter, book, nextChapterUrl)` | 文本源必填 | 正文字符串 |
-
-```js
-var config = {
-    bookSourceUrl: "https://example.com/js",
-    bookSourceName: "示例JS源",
-    bookSourceGroup: "JS",
-    bookSourceType: 0,
-    enabled: true
-};
-
-function search(key, page = 1) {
-    const body = java.ajax("https://example.com/search?q=" + encodeURIComponent(key));
-    // 解析 body 后返回数组
-    return [{ name: key, author: "作者", bookUrl: "https://example.com/book/1" }];
-}
-
-function getChapters(book) {
-    return [{ title: "第一章", url: "https://example.com/c/1" }];
-}
-
-function getContent(chapter, book) {
-    return java.ajax(chapter.url);
-}
-```
-
-脚本作用域内可用：`java`（当前执行器）、`source`/`sourceApi`（书源对象）、`baseUrl`（书源 URL）、
-`cookie`（CookieStore）、`cache`（CacheManager），以及**内置 CryptoJS**（无需自行引入）：
-
-```js
-CryptoJS.MD5("abc").toString();     // 900150983cd24fb0d6963f7d28e17f72
-CryptoJS.SHA256("abc").toString();
-CryptoJS.AES.encrypt("text", key, { mode: CryptoJS.mode.ECB }).toString();
-```
-
-`CryptoJS.lib.WordArray.random` 已接到宿主的 `SecureRandom`，可直接用于随机数。
-
-> **CryptoJS 的可用范围**：单文件 JS 书源（本节）的脚本、书源/订阅源 `登录URL` 里的 JS **始终内置**，无需引入；
-> 声明式书源/订阅源的规则 JS（`@js:`、`<js></js>`、URL/POST 里的 JS）只有在该源填写了 `jsLib`（内容非空即可）时才有内置 CryptoJS——`jsLib` 共享作用域构建时会自动装入，不填 `jsLib` 的源规则里没有；
-> `<useweb>` 网页只注入 `java`/`source`/`cache` 和 `jsLib` 脚本本身，**不含 CryptoJS**，需要时请把 cryptojs 代码并入 `jsLib` 自行带上。
-
-需要大量 64 位 / BigInt 运算（例如协议签名）时，可以把纯 JS 函数丢进沙箱单独执行：
-
-```js
-var out = java.getQuickJsSandbox().evalString("(function(){ return (BigInt(1) << BigInt(64)).toString(16); })()");
-```
-
-沙箱每次都是一个全新的空作用域：看不到 `java`/`source`/`cache`，也不会污染或读取书源主脚本的全局变量，
-只按字符串返回结果（对象会转成 JSON），适合放签名、加密这类纯计算逻辑。
-
-### 目录与详情字段
-
-`getChapters` 返回目录后，引擎会自动回填这些 Book 字段（与声明式书源一致）：
-
-* `totalChapterNum`：章节总数；
-* `durChapterTitle`：当前阅读进度对应章节标题，详情页「目录」一行显示的就是它；
-* `latestChapterTitle`：最后一章标题。
-
-标题会按书源的替换规则/简繁设置处理。`getBookInfo` 也可以直接给出
-`latestChapterTitle`、`durChapterTitle`、`totalChapterNum`，脚本给了就优先用脚本的值。
-
-### 登录界面（loginUi v2）
-
-单文件 JS 书源可以不给 `loginUrl`/`loginUi` 数据，改为在脚本里声明两个函数，由阅读负责渲染登录对话框：
-
-```js
-function loginUi(state) {
-  // state 是上一次 loginAction 返回的 state（首次为 {}）
-  return { rows: [
-    { name: "刷新设备", type: "button", action: "refreshDevice" },
-    { name: (state.reviewEnabled ? "✓ " : "") + "开启段评", type: "button", action: "enableReview" },
-    { name: (!state.reviewEnabled ? "✓ " : "") + "关闭段评", type: "button", action: "disableReview" }
-  ]}
-}
-function loginAction(action, state, form) {
-  if (action === "disableReview") {
-    source.put("fq_paracomment", "off")
-    return { state: { reviewEnabled: false } }
-  }
-  return { state: { reviewEnabled: true } }
-}
-```
-
-* `rows` 元素沿用登录界面行结构：`name` 显示名、`type` 取 `text`/`password`/`select`/`toggle`/`button`/`label`；
-  输入行用 `key` 做表单键（v2 必需），候选项用 `options`（或 `chars`），`countdown` 给按钮冷却秒数。
-* `loginAction` 返回值可选字段：`state`（回传后重新渲染）、`error`（`{字段: 提示}`）、`login`（保存为登录信息）、
-  `close`（关闭对话框）。
-* 脚本里同时声明 `loginUi` 函数和 `config.loginUi` 数据时导入会失败（只能二选一），且必须配对声明 `loginAction`。
-* 无 `loginUrl` 的 v2 源也会显示登录入口（详情页/阅读页/听书页/书源列表）。
-
-### 调试与限制
-
-* 书源调试页可以对 JS 源跑完整链路（搜索 → 详情 → 目录 → 正文），日志里能看到每个函数 return 的 JSON。
-* JS 源运行在按书源隔离的 Rhino 作用域中，未声明 `var/let/const` 的隐式全局变量会被拒绝。
-* 沙箱是同进程隔离：没有独立进程与硬超时，脚本体积/返回值都有上限。
-* 段评（`java.showBrowser` + WebView 回调）尚未支持 JS 源，其它宿主能力以本文档列出的为准。
 
