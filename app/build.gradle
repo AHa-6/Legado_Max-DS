@@ -117,7 +117,7 @@ android {
         }
     }
     defaultConfig {
-        applicationId  = "io.legado.app.yuedu"
+        applicationId  = "io.legado.app.dieshu"
         minSdk = 23
         targetSdk = 37
         versionCode = releaseCode()
@@ -160,7 +160,7 @@ android {
         }
         appMax {
             dimension = "app"
-            applicationId = "io.legado.app.yuedu"
+            applicationId = "io.legado.app.dieshu"
             manifestPlaceholders = [app_name: "@string/app_name"]
         }
     }
@@ -349,8 +349,6 @@ dependencies {
     //lifecycle
     implementation(libs.lifecycle.common.java8)
     implementation(libs.lifecycle.service)
-    // 定时任务的周期性对账恢复（AutoTaskRecoveryWorker）
-    implementation(libs.androidx.work)
     
     //media
     implementation(libs.media.media)

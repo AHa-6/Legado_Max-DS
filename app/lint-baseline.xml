@@ -750,28 +750,6 @@
     </issue>
 
     <issue
-        id="InflateParams"
-        message="Avoid passing `null` as the view root (needed to resolve layout parameters on the inflated layout&apos;s root element)"
-        errorLine1="        val view: View = inflater.inflate(R.layout.switch_episode_video_dialog, null)"
-        errorLine2="                                                                                ~~~~">
-        <location
-            file="src/main/java/io/legado/app/ui/video/player/ChoiceEpisodeDialog.kt"
-            line="51"
-            column="81"/>
-    </issue>
-
-    <issue
-        id="InflateParams"
-        message="Avoid passing `null` as the view root (needed to resolve layout parameters on the inflated layout&apos;s root element)"
-        errorLine1="        val view: View = inflater.inflate(R.layout.switch_speed_video_dialog, null)"
-        errorLine2="                                                                              ~~~~">
-        <location
-            file="src/main/java/io/legado/app/ui/video/player/ChoiceSpeedDialog.kt"
-            line="48"
-            column="79"/>
-    </issue>
-
-    <issue
         id="GradleDependency"
         message="A newer version of androidx.core:core than 1.17.0 is available: 1.18.0"
         errorLine1="core = &quot;1.17.0&quot;"
@@ -5168,28 +5146,6 @@
         <location
             file="src/main/res/layout/popup_keyboard_tool.xml"
             line="8"
-            column="5"/>
-    </issue>
-
-    <issue
-        id="Overdraw"
-        message="Possible overdraw: Root element paints background `#80121212` with a theme that also paints a background (inferred theme is `@style/AppTheme.Light`)"
-        errorLine1="    android:background=&quot;#80121212&quot;"
-        errorLine2="    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/layout/switch_episode_video_dialog.xml"
-            line="5"
-            column="5"/>
-    </issue>
-
-    <issue
-        id="Overdraw"
-        message="Possible overdraw: Root element paints background `#80121212` with a theme that also paints a background (inferred theme is `@style/AppTheme.Light`)"
-        errorLine1="    android:background=&quot;#80121212&quot;"
-        errorLine2="    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/layout/switch_speed_video_dialog.xml"
-            line="5"
             column="5"/>
     </issue>
 
@@ -17754,16 +17710,6 @@
             column="9"/>
     </issue>
 
-    <issue
-        id="HardcodedText"
-        message="Hardcoded string &quot;选集&quot;, should use `@string` resource"
-        errorLine1="        android:text=&quot;选集&quot;"
-        errorLine2="        ~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/layout/switch_episode_video_dialog.xml"
-            line="16"
-            column="9"/>
-    </issue>
 
     <issue
         id="HardcodedText"
