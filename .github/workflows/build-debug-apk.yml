@@ -64,7 +64,6 @@ jobs:
           java-version: '17'
 
       # 先打印 runner 的 SDK 现状，作为后续排查依据。
-      # 不做任何安装动作，避免把问题混在安装脚本里。
       - name: 探测 runner 的 Android SDK
         run: |
           set -u
@@ -76,9 +75,6 @@ jobs:
           ls "$SDK/build-tools" 2>/dev/null || echo '(none)'
           echo '--- cmdline-tools ---'
           ls "$SDK/cmdline-tools" 2>/dev/null || echo '(none)'
-          echo '--- sdkmanager 路径 ---'
-          command -v sdkmanager || echo '(not in PATH)'
-          ls "$SDK/cmdline-tools"/*/bin/sdkmanager 2>/dev/null || true
 
       - name: 安装所需 platform
         run: |
@@ -93,8 +89,6 @@ jobs:
           [ -x "$SM" ] || SM=$(command -v sdkmanager || true)
           echo "使用 sdkmanager: $SM"
           [ -x "$SM" ] || { echo "::error::找不到 sdkmanager"; exit 1; }
-          "$SM" --version || true
-          # 更新仓库索引后再装，老索引可能不认识新平台
           (yes | "$SM" --licenses > /dev/null 2>&1) || true
           "$SM" --install "platforms;android-$NEED" 2>&1 | tail -40
           ls "$SDK/platforms"
@@ -105,6 +99,22 @@ jobs:
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "sdk.dir=$SDK" > local.properties
           cat local.properties
+
+      # gradle.properties 里带着为低内存设备准备的保守参数
+      # （workers.max=1 / parallel=false / Xmx1536m），会显著拖慢 CI。
+      # 这里用 -P 覆盖成 CI 合适的值，不改仓库文件。
+      - name: 覆盖 CI 构建参数
+        run: |
+          set -eu
+          mkdir -p "$HOME/.gradle"
+          {
+            echo 'org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8'
+            echo 'org.gradle.parallel=true'
+            echo 'org.gradle.workers.max=4'
+            echo 'kotlin.daemon.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8'
+          } >> "$HOME/.gradle/gradle.properties"
+          echo '--- 有效配置 ---'
+          cat "$HOME/.gradle/gradle.properties"
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -121,12 +131,24 @@ jobs:
       - name: 构建 debug APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleAppMaxDebug --stacktrace --no-daemon \
-            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+          ./gradlew assembleAppMaxDebug --stacktrace --no-daemon 2>&1 | tee build.log
+          exit ${PIPESTATUS[0]}
 
       - name: 列出产物
         if: always()
         run: find app/build/outputs/apk -name '*.apk' -exec ls -lh {} \; || true
+
+      # 构建失败时必须拿到日志，否则无法定位。artifact 比 job log 更可靠。
+      - name: 上传构建日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: |
+            build.log
+            **/build/reports/**
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: 上传 APK
         if: success()
