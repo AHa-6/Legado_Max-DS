@@ -88,26 +88,42 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # 用 setup-android 并显式传入 packages。
-      # 之前的失败模式：手动装 cmdline-tools 后，sdkmanager 在下一步找不到
-      # （GITHUB_PATH 写入的目录要到后续步骤才生效，且 set -x 下的 which 直接失败）。
-      # setup-android 会一次性装好 cmdline-tools 并把 sdkmanager 放进 PATH。
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: 安装 SDK 平台
+      # 直接复用 GitHub runner 预装的 Android SDK。
+      # ubuntu-latest 镜像自带 ANDROID_HOME=/usr/local/lib/android/sdk，
+      # 已含 platform-tools、build-tools、多个 platforms。
+      # 之前三次失败都是自己装 cmdline-tools 引入的问题，不如直接用预装环境。
+      - name: 探测预装 SDK
         run: |
           set -eu
-          echo "ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platform-tools" "platforms;android-${{ needs.preflight.outputs.compile_sdk }}"
-          echo "--- platforms ---"
-          ls "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/platforms" || true
+          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>}"
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<unset>}"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "SDK=$SDK"
+          echo "--- 已有 platforms ---"
+          ls "$SDK/platforms" 2>/dev/null || echo "(无 platforms 目录)"
+          echo "--- 已有 build-tools ---"
+          ls "$SDK/build-tools" 2>/dev/null || echo "(无 build-tools 目录)"
+
+      - name: 安装缺失的 platform
+        run: |
+          set -eu
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NEED="${{ needs.preflight.outputs.compile_sdk }}"
+          if [ -d "$SDK/platforms/android-$NEED" ]; then
+            echo "platform android-$NEED 已存在，跳过安装"
+          else
+            echo "需要安装 platforms;android-$NEED"
+            SM=$(command -v sdkmanager || echo "$SDK/cmdline-tools/latest/bin/sdkmanager")
+            echo "sdkmanager=$SM"
+            yes | "$SM" --licenses > /dev/null 2>&1 || true
+            "$SM" "platforms;android-$NEED"
+          fi
+          ls "$SDK/platforms"
 
       - name: 生成 local.properties
         run: |
           set -eu
-          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           [ -d "$SDK" ] || { echo "::error::SDK 目录不存在 $SDK"; exit 1; }
           echo "sdk.dir=$SDK" > local.properties
           cat local.properties
