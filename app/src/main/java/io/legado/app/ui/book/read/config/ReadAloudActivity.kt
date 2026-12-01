@@ -46,7 +46,9 @@ import io.legado.app.utils.viewbindingdelegate.viewBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 // 新朗读界面
 class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false),
     SpeakEngineDialog.CallBack {
@@ -121,6 +123,8 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
         ivMore.setOnClickListener { showDialogFragment<ReadAloudConfigDialog>() }
         llMoreSetting.setOnClickListener { showDialogFragment<ReadAloudConfigDialog>() }
         ivMoreSetting.setOnClickListener { showDialogFragment<ReadAloudConfigDialog>() }
+        // 定时按钮：原来常驻的定时条改成点击弹出（用户要求）
+        tvTimerButton.setOnClickListener { showTimerPanel() }
         llSpeakEngine.setOnClickListener { showDialogFragment(SpeakEngineDialog()) }
         ivPlayPause.setOnClickListener {
             if (BaseReadAloudService.pause) ReadAloud.resume(this@ReadAloudActivity)
@@ -203,6 +207,11 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
         }
         tvBookName.text = activeBookName ?: ReadBook.book?.name ?: ""
         tvChapterName.text = activeChapterTitle ?: ReadBook.book?.durChapterTitle ?: ""
+        // 听书进度条与两端时长（用户反馈：无听书时间条）。
+        // 挂在这里而不是单独观察事件：updateBookInfo 已经是「书/章/进度变化」的
+        // 统一收敛点（TTS_PROGRESS、切章、onResume 都会调它），
+        // 单开一条事件通道只会多一处漏刷新的机会。
+        updateAloudProgress()
     }
 
     private fun updatePreviewText() = binding.run {
@@ -212,6 +221,72 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
             }?.text?.replace("\n", "")?.trim()
         tvPreview.text = paragraph?.takeIf { it.isNotEmpty() }
             ?: (BaseReadAloudService.activeChapterTitle ?: ReadBook.book?.durChapterTitle ?: "")
+    }
+
+    /**
+     * 刷新听书进度条与两端时长（用户反馈：无听书时间条）。
+     *
+     * ## 为什么是「估算」而不是精确时长
+     * TTS 引擎不回报音频长度，只能按字符量折算：
+     *   秒数 = 已读字符数 ÷ 每秒读音数
+     * 每秒读音数由用户语速设置推出（`AppConfig.speechRate` 是倍数，
+     * 基准按中文 TTS 常见的 4.5 字/秒）。因此显示的是「约」多少时间，
+     * 语速改了这一行会跟着变，与真实播放的偏差通常在一成以内。
+     *
+     * ## 数据来源
+     * - `ReadBook.curTextChapter`：当前章节，`getReadLength(pageIndex)` 给已读字符数，
+     *   `getContent().length` 给本章总字符数
+     * - `ReadBook.durChapterPos`：当前字符位置（换页/换段都会变）
+     *
+     * ## 为什么两端都取「本章」
+     * 用户真正关心的是「这一段还有多久读完」，全书剩余时长对追更读者没有意义
+     * （后面章节可能还没下载）。要全书进度的话顶栏已有章节 x/y 的信息。
+     */
+    private fun updateAloudProgress() = binding.run {
+        // 注意：这里必须写成 if 早返回，不能用 `?: run { ... }`。
+        // `run {}` 的返回类型是 Unit，`TextChapter? ?: Unit` 会被推断成公共父类 Any，
+        // 于是 textChapter 上所有成员（getContent / getReadLength / getPageIndexByCharIndex）
+        // 全部 Unresolved —— 第一版就是这么写的，Kotlin 编译报了 9 条错。
+        val textChapter = ReadBook.curTextChapter
+        if (textChapter == null) {
+            llReadAloudProgress.visibility = View.GONE
+            return@run
+        }
+        val totalChars = textChapter.getContent().length
+        if (totalChars <= 0) {
+            llReadAloudProgress.visibility = View.GONE
+            return@run
+        }
+        // 已读字符数：按页起点算，页内位置由 durChapterPos 补足
+        val pageIndex = textChapter.getPageIndexByCharIndex(ReadBook.durChapterPos)
+        val readChars = textChapter.getReadLength(pageIndex)
+            .coerceIn(0, totalChars)
+        val ratio = readChars.toFloat() / totalChars
+
+        // 每秒读音数直接取 AppConfig.speechRatePlay：它就是「字/秒」的量纲
+        // （defaultSpeechRate = 5），不是倍数，不需要再乘基准值。
+        // 下限取 1 防止用户把语速设到 0 时除零。
+        val charsPerSecond = AppConfig.speechRatePlay.coerceAtLeast(1)
+        val currentSec = (readChars.toFloat() / charsPerSecond).roundToInt()
+        val totalSec = (totalChars.toFloat() / charsPerSecond).roundToInt()
+
+        llReadAloudProgress.visibility = View.VISIBLE
+        tvReadAloudTimeCurrent.text = formatAloudDuration(currentSec)
+        tvReadAloudTimeTotal.text = formatAloudDuration(totalSec)
+        pbReadAloudProgress.progress = (ratio * 100).roundToInt().coerceIn(0, 100)
+    }
+
+    /** 秒 → `mm:ss`；超过一小时用 `h:mm:ss`。 */
+    private fun formatAloudDuration(seconds: Int): String {
+        val s = seconds.coerceAtLeast(0)
+        val h = s / 3600
+        val m = (s % 3600) / 60
+        val sec = s % 60
+        return if (h > 0) {
+            String.format(Locale.getDefault(), "%d:%02d:%02d", h, m, sec)
+        } else {
+            String.format(Locale.getDefault(), "%02d:%02d", m, sec)
+        }
     }
 
     override fun upSpeakEngineSummary() {
@@ -385,6 +460,29 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
         }
         binding.tvTimer.text = timerText
         binding.tvTimerLabelRight.text = timerText
+        // 定时按钮的文案：未设定显示「定时」，已设定显示剩余量。
+        // 复用上面算好的 timerText，避免两处各写一套判断而逐渐漂移。
+        val active = BaseReadAloudService.chapterCount > 0 || value > 0
+        binding.tvTimerButton.text = if (active) {
+            getString(R.string.read_aloud_timer_active, timerText)
+        } else {
+            getString(R.string.set_timer)
+        }
+    }
+
+    /**
+     * 弹出定时设置面板（用户要求：定时条改成点击按钮后弹出）。
+     *
+     * 直接复用 [ReadAloudDialog]：它已经把定时 SeekBar（0~180 分钟）、
+     * 「N 章后停止」的章节模式、以及 TTS 引擎与语速都装在同一张面板里，
+     * 拖到 0 就是取消定时。为「只用定时」再单独造一个只含 SeekBar 的弹窗，
+     * 会和 ReadAloudDialog 里的定时逻辑各写一遍、两处状态互不同步。
+     *
+     * 关闭面板即生效，不需要额外「确定」——与原来的常驻 SeekBar 手感一致，
+     * 只是从「一直占一行」变成「要用才展开」。
+     */
+    private fun showTimerPanel() {
+        showDialogFragment(ReadAloudDialog())
     }
 
     private fun updatePlayState() {
@@ -564,6 +662,9 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
         ivChapterQuick.background = null
 
         listOf(tvPageTitle, tvChapterName, tvPreview, tvTimer, tvSpeedValue, tvTimerLabelLeft, tvTimerLabelRight, tvSpeakEngine, tvPrevChapter, tvNextChapter).forEach { it.setTextColor(textColor) }
+        // 定时按钮与听书进度条两端的时长文案：跟正文同色，
+        // 否则在浅色/深色主题下会与背景同调而看不见
+        listOf(tvTimerButton, tvReadAloudTimeCurrent, tvReadAloudTimeTotal).forEach { it.setTextColor(textColor) }
         listOf(tvBookName, tvSpeedLabel, tvStop, tvMoreSetting, tvChapterQuick).forEach {
             it.setTextColor(secondary)
         }

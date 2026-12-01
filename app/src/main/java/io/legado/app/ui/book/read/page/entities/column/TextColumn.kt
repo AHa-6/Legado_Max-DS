@@ -39,6 +39,10 @@ data class TextColumn(
     override val bgSpacingTop: Float = 0f,
     override val bgSpacingBottom: Float = 0f,
     override val fontPath: String = "",
+    override val bookmarkBgColor: Int? = null,
+    override val bookmarkUnderlineMode: Int = 0,
+    override val bookmarkUnderlineColor: Int = 0,
+    override val bookmarkUnderlineWidth: Float = 1.5f,
 ) : TextBaseColumn {
 
     override var textLine: TextLine = emptyTextLine

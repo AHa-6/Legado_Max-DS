@@ -34,8 +34,8 @@ object AppDimens {
     /** 分组面板首个面板距列表顶部的间距 */
     val panelTopPadding: Dp = 8.dp
 
-    /** 面板行的最小高度，保证命中区不小于无障碍要求的 48dp */
-    val panelRowMinHeight: Dp = 60.dp
+    /** 面板行的最小高度，保证命中区不小于无障碍要求的 48dp；64dp 对齐 NG 设置项 */
+    val panelRowMinHeight: Dp = 64.dp
 
     /** 面板行内容的水平内边距 */
     val panelRowHorizontalPadding: Dp = 16.dp
@@ -43,14 +43,23 @@ object AppDimens {
     /** 面板行内容的垂直内边距 */
     val panelRowVerticalPadding: Dp = 10.dp
 
-    /** 行内图标尺寸 */
-    val panelRowIconSize: Dp = 22.dp
+    /** 行内图标尺寸（图标本身，不含圆角色块） */
+    val panelRowIconSize: Dp = 20.dp
+
+    /** 行内图标容器的尺寸，对应 NG `NgSettingsIcon` 的 36dp 色块 */
+    val panelRowIconBoxSize: Dp = 36.dp
+
+    /** 行内图标容器圆角，对应 NG `NgSettingsIcon` 的 RoundedCornerShape(14dp) */
+    val panelRowIconBoxCornerRadius: Dp = 14.dp
+
+    /** 图标在色块内的内边距，对应 NG `NgSettingsIcon` 的 padding(7dp) */
+    val panelRowIconBoxPadding: Dp = 7.dp
 
     /** 行内图标与文本之间的间距 */
     val panelRowIconSpacing: Dp = 14.dp
 
-    /** 行内标题与副标题之间的间距 */
-    val panelRowTitleSpacing: Dp = 8.dp
+    /** 行内标题与副标题之间的间距，对应 NG 设置项的 Arrangement.spacedBy(4dp) */
+    val panelRowTitleSpacing: Dp = 4.dp
 
     /** 行内尾部控件与文本之间的间距（如开关） */
     val panelRowTrailingSpacing: Dp = 8.dp
@@ -63,6 +72,14 @@ object AppDimens {
 
     /** 面板描边与行分隔线的粗细 */
     val dividerThickness: Dp = 1.dp
+
+    /**
+     * 面板行分隔线的粗细。
+     *
+     * 0.6dp 与 NG 的 `borderWidth = 0.6.dp` 同值：面板已经是「一层薄雾 + 一道细边」的轻材质，
+     * 行内再用 1dp 的分隔线会显得比面板外框还重，层次会翻过来。
+     */
+    val panelRowDividerThickness: Dp = 0.6.dp
 
     // ── 缓存管理页 ──
 
@@ -106,6 +123,11 @@ object AppDimens {
     /** 卡片上胶囊标签的内边距 */
     val manageBadgePaddingHorizontal: Dp = 8.dp
     val manageBadgePaddingVertical: Dp = 1.dp
+    /** 卡片标题右侧「已应用」纯标识圆点的直径（无文字，语义由无障碍描述承载） */
+    val manageAppliedDotSize: Dp = 8.dp
+
+    /** 配置编辑弹窗内容区最大高度，超出后内部滚动（避免长表单顶穿屏幕） */
+    val dialogEditMaxHeight: Dp = 480.dp
 
     /** 配置列表条目左侧预览图的容器尺寸（气泡包等） */
     val managePreviewBoxSize: Dp = 44.dp
@@ -349,14 +371,124 @@ object AppDimens {
     /** 网格单元的内边距（对齐原 item_rss 根布局的 16dp） */
     val rssGridItemPadding: Dp = 16.dp
 
+    /**
+     * 订阅源单元自身的左右内边距。
+     *
+     * 四列网格里每列只有 ~90dp，用 [rssGridItemPadding] 的 16dp 会把图标两侧吃掉 32dp。
+     * NG 的 `RssTile` 是 horizontal 8dp / vertical 16dp，这里拆开照抄：横向收紧、纵向留足。
+     */
+    val rssGridCellPaddingHorizontal: Dp = 8.dp
+
+    /** 订阅源单元自身的上下内边距（同 NG `RssTile` 的 vertical 16dp） */
+    val rssGridCellPaddingVertical: Dp = 16.dp
+
     /** 订阅源图标尺寸（对齐原 iv_icon 的 50dp） */
     val rssGridIconSize: Dp = 50.dp
 
     /** 订阅源图标圆角（对齐原 FilletImageView 的 radius 12dp） */
     val rssGridIconCornerRadius: Dp = 12.dp
 
-    /** 图标与名称之间的间距（对齐原 tv_name 的 marginTop 16dp） */
-    val rssGridNameSpacing: Dp = 16.dp
+    /** 图标与名称之间的间距（NG `RssTile` 的 Spacer 12dp，比原布局的 16dp 紧一档） */
+    val rssGridNameSpacing: Dp = 12.dp
+
+    /** 名称区最小高度：两行 17dp 行高，单行名称的格子也占两行，网格行高因此整齐（同 NG） */
+    val rssGridNameMinHeight: Dp = 34.dp
+
+    /** 订阅源长按菜单的图标尺寸（Material 长按菜单的前置图标档位） */
+    val rssGridMenuIconSize: Dp = 20.dp
+
+    // ── 订阅页顶栏（对齐 NG RssTopBar 的紧凑横排）──
+    /** 顶栏左右留白：与发现页紧凑顶栏 12dp 同档，四角留白靠它 */
+    val rssTopBarHorizontalPadding: Dp = 12.dp
+    /** 搜索框上下留白：36dp 输入框 + 上下各 10dp 撑满 56dp 顶栏高度 */
+    val rssTopBarFieldVerticalPadding: Dp = 10.dp
+    /** 搜索框与动作钮之间的间距：8dp 够分开两者又不浪费窄条宽度 */
+    val rssTopBarActionSpacing: Dp = 8.dp
+    /**
+     * 顶栏内搜索框与动作钮的圆角（同 NG `NgSearchBar` / `NgSearchBarActionButton` 的 10dp）。
+     *
+     * 比列表页搜索框的 8dp 大一档：顶栏控件的可见块只有 36dp 高，8dp 圆角在这么小的
+     * 方块上仍是「方片」，10dp 才接近 NG 那种药丸收角。
+     */
+    val rssTopBarCornerRadius: Dp = 10.dp
+    /** 顶栏动作钮可见块尺寸（同 NG 的 36dp；外圈另留 48dp 命中区） */
+    val rssTopBarActionSize: Dp = 36.dp
+
+    // ── 顶栏菜单（逐项对齐 NG `NgExpandableActionMenu` 的 DROPDOWN 变体）──
+    //
+    // 2026-11-14 用户实机反馈：订阅页右上角弹出来的菜单「尺寸要模仿 NG，尤其是分组箭头太大」。
+    // 此前这里用的是 Material3 `DropdownMenuItem` 的默认几何，它比 NG 整套大一圈：
+    //
+    //   项                | Material3 默认 | NG      | 差距
+    //   ------------------|---------------|---------|------
+    //   行最小高度         | 48dp          | 44dp    | -4dp
+    //   正文字号           | bodyLarge 16sp| bodyMedium 14sp | -2sp
+    //   前置图标           | 24dp          | 20dp    | -8dp 面积
+    //   展开箭头           | 24dp          | 18dp    | 用户点名「太大」
+    //   容器圆角           | 4dp           | 18dp    | 形状完全不同
+    //   分隔线             | 通栏          | 左右各内缩 12dp |
+    //
+    // 数值来源是 NG 仓库 `ui/design/components/compose/NgExpandableActionMenu.kt`
+    // 的 `NgExpandableActionMenuRow` 与 `NgExpandableActionMenu` 默认参数，不是估的。
+
+    /** 菜单行最小高度：NG `rowMinHeight` 默认 44dp */
+    val ngMenuRowMinHeight: Dp = 44.dp
+
+    /** 菜单行左右内边距：NG 行 `padding(horizontal = 12.dp)` */
+    val ngMenuRowHorizontalPadding: Dp = 12.dp
+
+    /** 菜单前置图标尺寸：NG 图标与承载 Box 同为 20dp */
+    val ngMenuIconSize: Dp = 20.dp
+
+    /** 图标（或勾选、箭头）与文字之间的间距：NG `Spacer(10.dp)` */
+    val ngMenuIconSpacing: Dp = 10.dp
+
+    /**
+     * 展开箭头绘制尺寸：NG 把 18dp 的箭头画在 20dp 的 Box 里。
+     *
+     * 这一项是用户实机反馈里唯一被点名「太大」的：Material 会把 24dp 的
+     * `ic_arrow_right` 原尺寸塞进 `trailingIcon` 槽，比行内文字还高。
+     */
+    val ngMenuChevronSize: Dp = 18.dp
+
+    /** 菜单容器圆角：NG `NgTheme.shapes.largeDp` = 18dp */
+    val ngMenuCornerRadius: Dp = 18.dp
+
+    /** 菜单宽度下限：NG `rememberNgExpandableActionMenuContentWidth` 的 `minWidth` */
+    val ngMenuMinWidth: Dp = 96.dp
+
+    /** 菜单宽度上限：NG 内容测量后 `coerceAtMost(240.dp)` */
+    val ngMenuMaxWidth: Dp = 240.dp
+
+    /** 菜单分隔线左右内缩：NG `padding(horizontal = 12.dp, vertical = 3.dp)` */
+    val ngMenuDividerHorizontal: Dp = 12.dp
+
+    /** 菜单分隔线上下内缩：同上 */
+    val ngMenuDividerVertical: Dp = 3.dp
+
+    /** 菜单投影：NG `NgTheme.effects.overlayElevationDp` 默认 8 */
+    val ngMenuShadowElevation: Dp = 8.dp
+
+    // ── 阅读订阅源顶栏（对齐 NG `RssPageTopBar` 的通栏紧凑形态）──
+    //
+    // NG 这一页的顶栏不是列表页那种悬浮卡片，而是**通栏**一条：状态栏下方 44dp 行、
+    // 左右 6dp、上下 2dp 内缩，标题 16sp 居中，右侧「第一个动作直显 + 网格菜单」。
+    // 阅读页主体是通栏 WebView，顶栏若做成卡片会在上方露出一条页面底色，与网页内容断开。
+
+    /** 阅读订阅源页顶栏行高：NG `RssPageTopBar` 的 `height(44.dp)` */
+    val readRssTopBarHeight: Dp = 44.dp
+
+    /** 顶栏行内左右留白：NG `padding(horizontal = 6.dp)` */
+    val readRssTopBarHorizontalPadding: Dp = 6.dp
+
+    /** 顶栏行内上下留白：NG `padding(vertical = 2.dp)`，44dp - 4dp = 40dp 正好放下动作槽 */
+    val readRssTopBarVerticalPadding: Dp = 2.dp
+
+    /** 动作槽边长：NG 用 `endActionSlotCount * 40dp`，标题让位量按它算 */
+    val readRssTopBarActionSlot: Dp = 40.dp
+
+    /** 标题两侧余量：NG `(endActionSlotCount * 40 + 4).dp` 里的那个 4dp */
+    val readRssTopBarTitleGap: Dp = 4.dp
 
     // ── 发现列表页（ExploreShow，对齐原 View 布局）──
 
@@ -398,6 +530,60 @@ object AppDimens {
 
     /** 顶栏高度：新版发现/订阅头部行自占的高度（对齐旧版 TitleBar 的 toolbar 56dp） */
     val topBarHeight: Dp = 56.dp
+
+    // ── 紧凑顶栏（AppPageCompactTopBar，参考发现页窄条）──
+
+    /** 紧凑顶栏行高：比 [topBarHeight] 矮 4dp，视觉更轻 */
+    val compactTopBarHeight: Dp = 52.dp
+
+    /** 紧凑顶栏卡片四角圆角 */
+    val compactTopBarCornerRadius: Dp = 16.dp
+
+    /** 紧凑顶栏卡片距屏幕左右边界的内缩 */
+    val compactTopBarOuterHorizontal: Dp = 12.dp
+
+    /** 紧凑顶栏卡片距状态栏的上边距（悬浮观感来源） */
+    val compactTopBarOuterTop: Dp = 8.dp
+
+    /** 紧凑顶栏卡片距内容区的下边距 */
+    val compactTopBarOuterBottom: Dp = 6.dp
+
+    /** 紧凑顶栏标题与返回键之间的水平留白 */
+    val compactTopBarTitleSpacing: Dp = 4.dp
+
+    /**
+     * 紧凑顶栏图标按钮的命中区边长。
+     *
+     * 固定 48dp（theme-styles.md §15.3 强制下限）。52dp 行高容得下，不会溢出。
+     * 曾经压到 40dp 想把宽度让给标题，但那等于把触控目标削到 40dp：IconButton 内部虽然调
+     * minimumInteractiveComponentSize，外层 size(40dp) 会先把约束固定成 40dp，内部强制被
+     * coerce 回 40dp，量出来就是 40dp 热区。§15.3 明确禁止靠缩小命中区换紧凑，视觉紧凑只能
+     * 从字号、内缩、留白上省。
+     */
+    val compactTopBarIconTouchSize: Dp = 48.dp
+
+    /**
+     * 紧凑顶栏内页码芯片的水平内缩。
+     *
+     * Material3 TextButton 默认 minWidth 64dp + 左右各 12dp 内缩，在 52dp 的窄条里
+     * 光一个"第 N 页"就吃掉约 90dp；压到 8dp 内缩后约省 20dp 给标题。
+     */
+    val compactTopBarChipPaddingHorizontal: Dp = 8.dp
+
+    /**
+     * 紧凑顶栏内页码芯片的高度。
+     *
+     * 取 48dp 而非更矮的胶囊：TextButton 不像 IconButton 那样自带
+     * minimumInteractiveComponentSize（Button/Surface 路径里没有这道强制），写 34dp 就是实打实的
+     * 34dp 热区。芯片只压缩水平内缩，不动垂直热区。
+     */
+    val compactTopBarChipHeight: Dp = 48.dp
+
+    /** 紧凑顶栏刷新态转圈的直径 */
+    val compactTopBarProgressSize: Dp = 18.dp
+
+    /** 紧凑顶栏刷新态转圈的线宽 */
+    val compactTopBarProgressStroke: Dp = 2.dp
 
     /** 书架状态小绿点尺寸（列表 8dp、网格/瀑布流 6dp，对齐 CircleImageView） */
     val exploreShowShelfDotSizeList: Dp = 8.dp
@@ -525,4 +711,291 @@ object AppDimens {
 
     /** 拖柄内箭头颜色相对主色的透明度 */
     const val SCROLLBAR_HANDLE_ICON_ALPHA = 0.86f
+
+    // ── 文字操作菜单与划线操作区（TextActionMenu / TextHighlightPanel）──
+    // 这一组原来散落在两个 Compose 文件的私有常量里（theme-styles.md §7.2）。
+    // 圆角不在这里：一律经 composePanelShape() / composeActionShape() 从 lib/theme/UiCorner 取。
+
+    /**
+     * 菜单项图标的绘制边长（视觉尺寸，命中区由单元格宽高保证）。
+     *
+     * 与 NG 的 `ActionIcon(sizeDp = 20)` 同值（2026-11-14 核 NG 源码确认）。
+     * 旧注释写「NG 同值 24dp」是错的：24dp 是本仓自己抬上去的，
+     * 用户对照 NG 反馈「长按菜单太大」，这里回落到 NG 的 20dp。
+     * 竖排「图标 20 + 2dp 间隙 + 11sp 标签」≈ 34dp，52dp 行高上下各留 9dp。
+     */
+    val textMenuIconSize: Dp = 20.dp
+
+    /**
+     * 整排菜单的行高，与 NG 的 TEXT_SELECTION_TOOLBAR_HEIGHT_DP 同值。
+     *
+     * 图标在上、标签在下竖排后，行高就是「图标 + 间隙 + 标签」的总和（24 + 2 + 12 ≈ 38dp），
+     * 52dp 给上下各留约 7dp 呼吸空间，同时仍高于 48dp 命中区下限。
+     */
+    val textMenuToolbarHeight: Dp = 52.dp
+
+    /**
+     * 单个菜单项格子的**标准宽度**，也是横向命中区下限（§15.3 的 48dp）。
+     *
+     * 取「固定格子宽」而不是按内容自适应：自适应时标签长短不一会让每项宽窄不齐，
+     * 整排看起来比实际更臃肿（2026-11-05 反馈的「长按菜单太胖」）。
+     *
+     * 56dp 的来历：竖排后格子宽度由标签决定，`labelSmall`(11sp) 下四字标题
+     * （「网页搜索」「删除划线」）约 44dp，加左右各 4dp 内边距是 52dp，
+     * 56dp 留出余量又不浪费；NG 在 336dp 基础宽里给 5 个槽位，折算下来每格 60dp，同一量级。
+     *
+     * 一行放几格不写死：由 popup 实际可用宽度除以本值算出（见 TextActionMenu 的
+     * menuRowMetrics），窄屏 / 分屏时自动少放一格，绝不让格子被挤到 48dp 以下。
+     */
+    val textMenuCellWidth: Dp = 56.dp
+
+    /** 菜单项左右内边距。竖排后主要防标签贴边，不再是横向胖瘦的决定因素 */
+    val textMenuCellHorizontalPadding: Dp = 4.dp
+
+    /**
+     * 「更多」纵向面板的最小宽度，与 NG 的 TEXT_SELECTION_MORE_PANEL_WIDTH_DP 同值。
+     *
+     * 用 widthIn(min) 而不是写死：面板里会出现系统文本处理菜单的第三方应用名
+     * （「用 XX 搜索」），写死 156dp 会把它截成省略号，min 则让它按需撑开。
+     */
+    val textMenuMorePanelWidth: Dp = 156.dp
+
+    /**
+     * 「更多」面板里每个条目的行高。
+     *
+     * 「更多」面板里每个条目的行高，取 NG 的 TEXT_SELECTION_MORE_ACTION_HEIGHT_DP = 44dp。
+     *
+     * 旧值 48dp 是为了守住 accessibility.md §15.3 的 48dp 命中区下限而刻意不照抄 NG；
+     * 用户已明确不再采用上游 UI 规范、并要求按 NG 的大小收敛，这里回到 NG 原值。
+     * 条目仍是「图标 + 标题」整行可点，横向命中区由面板宽度保证。
+     */
+    val textMenuMoreItemHeight: Dp = 44.dp
+
+    /**
+     * 菜单卡片与屏幕左右边缘的最小距离。
+     *
+     * 用途不是给卡片加 padding，而是**反算一行能放几格**：popup 宽度不再由内容自适应
+     * （自适应会让 7 个可见项折成两行，即 2026-11-05 反馈的「长按菜单太胖」），
+     * 而是按「屏宽 - 两侧留白 - 卡片内边距」算出可用宽度，再除以
+     * [textMenuCellWidth] 得到槽位数，以固定宽度一次排开。
+     */
+    val textMenuScreenMargin: Dp = 8.dp
+
+    /**
+     * 「更多」面板的最大高度。
+     *
+     * 面板条目来自系统文本处理菜单，第三方应用装得越多条目越多，上不封顶；
+     * 不限高会把整张卡片顶出屏幕（popup 是 WRAP_CONTENT，超出部分直接看不见也点不到）。
+     * 取值 = 6 条 × [textMenuMoreItemHeight] + 上下 [textMenuMorePanelVerticalPadding]，
+     * 再高就交给面板内部滚动。
+     */
+    val textMenuMorePanelMaxHeight: Dp = 272.dp
+
+    /**
+     * 「更多」面板内容区的上下内边距，对齐 NG 的 MORE_PANEL_VERTICAL_PADDING_DP = 4dp。
+     *
+     * NG 的面板没有分隔线，全靠这圈留白把条目与窗口边缘分开；
+     * 本仓旧实现用一条 divider 代替，两种做法都不留空隙时条目会贴着圆角裁切。
+     */
+    val textMenuMorePanelVerticalPadding: Dp = 4.dp
+
+    /** 「更多」面板条目的左右内边距 */
+    val textMenuMoreItemHorizontalPadding: Dp = 10.dp
+
+    /** 「更多」面板条目里图标与标题的间隙。横排，所以是左右间隙 */
+    val textMenuMoreItemIconGap: Dp = 8.dp
+
+    /** 菜单项图标与标题之间的间隙（竖排，即上下间隙） */
+    val textMenuCellIconGap: Dp = 2.dp
+
+    /** 菜单卡片内边距 */
+    val textMenuCardPadding: Dp = 10.dp
+
+    /** 菜单卡片发丝描边宽度 */
+    val textMenuCardBorderWidth: Dp = 1.dp
+
+    /**
+     * 「更多」按钮宽度，对齐 NG 的 TEXT_SELECTION_PAGE_BUTTON_WIDTH_DP = 36dp。
+     *
+     * 旧值 48dp 是按 48dp 命中区下限取的；用户已对照 NG 反馈「菜单太大」、
+     * 并明确不再采用上游 UI 规范，这里回到 NG 原值。
+     * 高度仍占满 52dp 工具条，纵向命中区不受影响。
+     */
+    val textMenuMoreTouchSize: Dp = 36.dp
+
+    /** 「更多」图标绘制边长，对齐 NG 的 `ActionIcon(sizeDp = 20)` */
+    val textMenuMoreIconSize: Dp = 20.dp
+
+    /**
+     * 划线样式条宽度。同时用于 popup 居中估算，两边必须同源。
+     *
+     * 296dp 是按 NG 的组件尺寸精确加出来的：
+     * 4 个 36dp 按钮 + 3 个 4dp 间隙 + 4dp 色条前间距 = 160dp，
+     * 5 个 26dp 色点 = 130dp，合计 290dp，留 6dp 余量。
+     *
+     * 旧值 284dp 是「按钮 40dp、色点触摸区 32dp」时代的值：色条可用宽只剩
+     * 284 − (4×40 + 18) = 106dp，装不下 5×32dp 的色点，第 4、5 个颜色被裁到
+     * 可视区之外（用户实测「颜色只有三个可选」）。组件尺寸改小后必须同步放宽本条，
+     * 否则样式条仍会把色点裁掉；反过来，放宽后也不再有裁切。
+     */
+    val highlightStyleBarWidth: Dp = 296.dp
+
+    /** 划线样式条高度，对齐 NG 的 TEXT_HIGHLIGHT_EDITOR_HEIGHT_DP = 40dp */
+    val highlightStyleBarHeight: Dp = 40.dp
+
+    /** 样式 / 备注按钮的边长，对齐 NG 的 36dp 圆形按钮 */
+    val highlightChipTouchSize: Dp = 36.dp
+
+    /** 样式按钮内图标的绘制边长，对齐 NG 的 23dp 图标框（内含 19sp 的「A」） */
+    val highlightChipIconSize: Dp = 23.dp
+
+    /** 样式条内各按钮之间的间隙。旧值 3dp，点起来像连体键 */
+    val highlightChipSpacing: Dp = 4.dp
+
+    /** 样式按钮与颜色条之间的分隔间距，对齐 NG 的 Spacer(4dp) */
+    val highlightChipColorGap: Dp = 4.dp
+
+    /** 颜色条高度，对齐 NG 的 36dp 胶囊 */
+    val highlightColorBarHeight: Dp = 36.dp
+
+    /**
+     * 单个颜色圆点的命中区边长（**已不参与布局**）。
+     *
+     * 原实现给每个色点固定 26dp 命中区、再用 `SpaceEvenly` 排布；面板最小宽度
+     * 220dp 时颜色条只剩约 100dp（三个 36dp 样式钮先吃掉 120dp），
+     * 5 × 26dp = 130dp 放不下，五个色点互相压住、命中区交叠。
+     * 现在改为 `Modifier.weight(1f)` 均分颜色条，整格（约 36dp 高 × 条宽/5）可点。
+     *
+     * 保留这个常量只作历史参照（NG 的 26dp），不要再接回布局。
+     */
+    val highlightColorDotTouchSize: Dp = 26.dp
+
+    /**
+     * 色点直径（选中 / 未选中），对齐 NG 的 24dp / 21dp。
+     *
+     * 旧值 14 / 12dp 放在划线段里几乎是一粒米，NG 的色点本身就是主视觉。
+     */
+    val highlightColorDotSizeSelected: Dp = 24.dp
+    val highlightColorDotSize: Dp = 21.dp
+
+    /**
+     * 选中色点内的对勾图标边长，对齐 NG 的 15dp。
+     *
+     * NG 用「24dp 色点 + 15dp 深色对勾」表达选中，本仓旧实现是
+     * 「14dp 色点 + 20dp 外环」。色点放大到 24dp 后在 26dp 命中区里已放不下外环，
+     * 改为同款对勾。
+     */
+    val highlightColorDotCheckSize: Dp = 15.dp
+
+    /** 备注输入框卡片本体高度（不含顶部三角指针），对齐 NG 的 50dp */
+    val highlightNoteCardHeight: Dp = 50.dp
+
+    /** 备注输入框卡片的左右内边距 */
+    val highlightNoteCardPadding: Dp = 12.dp
+
+    /** 备注输入框卡片描边宽度 */
+    val highlightNoteCardBorderWidth: Dp = 1.dp
+
+    /** 备注输入框的最小 / 最大高度（长备注时向上长，超过则内部滚动） */
+    val highlightNoteEditorMinHeight: Dp = 56.dp
+    val highlightNoteEditorMaxHeight: Dp = 148.dp
+
+    /** 备注确认圆钮的直径与图标边长 */
+    val highlightNoteConfirmSize: Dp = 36.dp
+    val highlightNoteConfirmIconSize: Dp = 20.dp
+
+    /**
+     * 备注框顶部三角指针的宽 / 高 / 水平内缩。
+     *
+     * 宽高对齐 NG 的 14×8dp；内缩取 NG 的 13dp（旧值 16dp 没有出处）。
+     */
+    val highlightNotePointerWidth: Dp = 14.dp
+    val highlightNotePointerHeight: Dp = 8.dp
+    val highlightNotePointerInset: Dp = 13.dp
+
+    /** 面板最大 / 最小宽度 */
+    val highlightPanelMaxWidth: Dp = 320.dp
+    val highlightPanelMinWidth: Dp = 220.dp
+
+    /**
+     * 面板各段之间的竖向间距，对齐 NG 的 TEXT_HIGHLIGHT_EDITOR_GAP_DP = 4dp。
+     *
+     * 旧值 10dp 让拆块后的菜单看起来仍挤在「一大坨」里：NG 的块与块之间只留一条缝，
+     * 卡片边界本身就完成分层，间距不需要再帮忙分隔。
+     */
+    val highlightSectionGap: Dp = 4.dp
+
+    /** 备注框与样式条之间的额外间距，对齐 NG 的 TEXT_HIGHLIGHT_NOTE_EDITOR_GAP_DP = 4dp */
+    val highlightNoteEditorGap: Dp = 4.dp
+
+    /** 备注摘要行的内边距与图标边长 */
+    val highlightNoteSummaryHorizontalPadding: Dp = 10.dp
+    val highlightNoteSummaryVerticalPadding: Dp = 7.dp
+    val highlightNoteSummaryIconSize: Dp = 13.dp
+
+    // ── 备注预览卡（有备注的划线点开时先显示这一屏）──
+    // 对应 NG 的 TEXT_HIGHLIGHT_NOTE_PREVIEW_* 一组常量。
+    //
+    // 为什么预览卡与工具条是两个形态、而不是同屏两段：备注可能很长，
+    // 和样式条叠在一起会把卡片顶到遮住正文；先给一整块可滚动的备注区，
+    // 想看样式再点右上角进工具条，这与 NG 的 TextHighlightPopupMode 两步流一致。
+
+    /** 预览卡最小宽度（NG 176dp）。再窄时一行只放得下七八个字，读备注要不停滚动 */
+    val highlightNotePreviewMinWidth: Dp = 176.dp
+
+    /**
+     * 预览卡最小高度。
+     *
+     * 不是为文本留的——一行备注加上下内边距只有 48dp 出头，而是为右上角那个按钮留的：
+     * 按钮命中区 [highlightNotePreviewActionTouchSize] 从卡片上沿内缩
+     * [highlightNotePreviewActionInset] 起算，卡片比 52dp 还矮时按钮会溢出圆角之外。
+     */
+    val highlightNotePreviewMinHeight: Dp = 56.dp
+
+    /**
+     * 预览卡最大高度，超出部分卡片内部滚动。
+     *
+     * 取 NG 的 `TEXT_HIGHLIGHT_NOTE_PREVIEW_MAX_HEIGHT_FLOOR_DP` = 180dp（第 11 项）。
+     *
+     * 旧值是 240dp，理由是「比例算出来的高度要在 showAtLocation 前估准、拿不到 inset」。
+     * 那个理由只否掉了 NG 的 `可用高 × 0.4` 浮动项，不该连带把固定上界也抬高：
+     * 240dp 在 440dpi 的竖屏上占屏高 20% 以上，一条两行备注也会撑出一大块空白卡片，
+     * 用户实测反馈「备注预览太大」（NG 观感合适）。这里只取 NG 的固定 floor，不引入比例项。
+     */
+    val highlightNotePreviewMaxHeight: Dp = 180.dp
+
+    /** 预览卡备注文本的上 / 下内边距 */
+    val highlightNotePreviewTextPaddingVertical: Dp = 14.dp
+
+    /** 预览卡备注文本的左内边距 */
+    val highlightNotePreviewTextPaddingStart: Dp = 16.dp
+
+    /**
+     * 预览卡备注文本的右内边距。
+     *
+     * 刻意远大于左边：右上角要留出「进入工具条」按钮的位置，正文若贴着右边写，
+     * 长备注的第一行会被按钮压住。
+     *
+     * 取 NG 的 `TEXT_HIGHLIGHT_NOTE_PREVIEW_TEXT_HORIZONTAL_SPACE_DP`（74dp）减去
+     * [highlightNotePreviewTextPaddingStart]（16dp）= 58dp，两边留白口径一致（第 11 项）。
+     */
+    val highlightNotePreviewTextPaddingEnd: Dp = 58.dp
+
+    /**
+     * 预览卡右上角按钮的命中区边长。
+     *
+     * NG 取 44dp，这里**刻意不照抄**：accessibility.md §15.3 的 48dp 下限是硬规则，
+     * 「追求紧凑布局时不得牺牲可点击区域」。按钮视觉尺寸仍由
+     * [highlightNotePreviewActionBadgeSize] 的圆形底板决定，只有透明命中区放大到 48dp。
+     */
+    val highlightNotePreviewActionTouchSize: Dp = 48.dp
+
+    /** 预览卡右上角按钮内层圆形底板的边长（视觉尺寸） */
+    val highlightNotePreviewActionBadgeSize: Dp = 30.dp
+
+    /** 预览卡右上角按钮图标边长 */
+    val highlightNotePreviewActionIconSize: Dp = 18.dp
+
+    /** 预览卡右上角按钮距卡片上 / 右沿的距离 */
+    val highlightNotePreviewActionInset: Dp = 2.dp
 }

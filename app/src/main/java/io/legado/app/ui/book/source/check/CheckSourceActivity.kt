@@ -7,9 +7,7 @@ import io.legado.app.base.BaseComposeActivity
 import io.legado.app.constant.EventBus
 import io.legado.app.model.CheckSourceResultEvent
 import io.legado.app.ui.book.source.debug.BookSourceDebugActivity
-import androidx.lifecycle.lifecycleScope
-import io.legado.app.ui.book.source.edit.BookSourceEditLauncher
-import kotlinx.coroutines.launch
+import io.legado.app.ui.book.source.edit.BookSourceEditActivity
 import io.legado.app.ui.config.CheckSourceConfig
 import io.legado.app.utils.observeEvent
 import io.legado.app.utils.showDialogFragment
@@ -43,8 +41,8 @@ class CheckSourceActivity : BaseComposeActivity() {
             onBackClick = { finish() },
             onOpenConfig = { showDialogFragment<CheckSourceConfig>() },
             onEditSource = { sourceUrl ->
-                lifecycleScope.launch {
-                    BookSourceEditLauncher.open(this@CheckSourceActivity, sourceUrl)
+                startActivity<BookSourceEditActivity> {
+                    putExtra("sourceUrl", sourceUrl)
                 }
             },
             onDebugSource = { sourceUrl ->

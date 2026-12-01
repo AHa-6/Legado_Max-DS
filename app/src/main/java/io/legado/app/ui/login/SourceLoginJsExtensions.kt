@@ -19,8 +19,16 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.lang.ref.WeakReference
 
+/**
+ * 书源 JS 的 `java` 侧扩展。
+ *
+ * `open` 是为了让抓取链能在不弹窗的前提下复用同一套上下文：段评离线缓存需要「执行一次
+ * 气泡的 click 脚本，但只截获它想打开的地址」，见
+ * [io.legado.app.help.review.ReviewCommentUrlResolver]。子类只覆盖 [showBrowser]，
+ * 其余方法（ajax / getCookie / put …）与用户真实点击时完全一致。
+ */
 @Suppress("unused")
-class SourceLoginJsExtensions(
+open class SourceLoginJsExtensions(
     activity: AppCompatActivity?,
     source: BaseSource?,
     bookType: Int = 0,
@@ -75,7 +83,7 @@ class SourceLoginJsExtensions(
     }
 
     @JvmOverloads
-    fun showBrowser(url: String, html: String? = null, preloadJs: String? = null, config: String? = null) {
+    open fun showBrowser(url: String, html: String? = null, preloadJs: String? = null, config: String? = null) {
         val activity = activityRef.get() ?: return
         val source = getSource() ?: return
         activity.showDialogFragment(

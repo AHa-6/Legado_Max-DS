@@ -43,6 +43,23 @@ interface TextBaseColumn : BaseColumn {
 
     /** 高亮规则指定字体路径，空串表示跟随阅读字体 */
     val fontPath: String get() = ""
+
+    // ── 书签专用样式（第二条绘制通道，见 CharStyle 的同名字段注释） ──────────
+    // 单独一套而不是复用 bgColor/underlineMode：规则与手划线要能同屏共存，
+    // 共用字段时后合并的一方必然覆盖另一方。
+
+    /** 书签背景色（已压过透明度） */
+    val bookmarkBgColor: Int? get() = null
+
+    /** 书签下划线样式，0 表示不是下划线类 */
+    val bookmarkUnderlineMode: Int get() = 0
+
+    /** 书签下划线颜色 */
+    val bookmarkUnderlineColor: Int get() = 0
+
+    /** 书签下划线粗细 */
+    val bookmarkUnderlineWidth: Float get() = 1.5f
+
     var selected: Boolean
     var isSearchResult: Boolean
     var isCurrentSearchResult: Boolean
@@ -55,6 +72,8 @@ interface TextBaseColumn : BaseColumn {
     fun eraseBgColor(): Int? = when {
         bgImage.isNotEmpty() -> null
         bgColor != null -> bgColor
+        // 只有书签色块时字后面是书签色（半透明，由擦除方再与页面背景合成）
+        bookmarkBgColor != null -> bookmarkBgColor
         isCurrentSearchResult -> ReadBookConfig.currentSearchHitBgColor
         else -> null
     }

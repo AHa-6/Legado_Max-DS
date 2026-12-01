@@ -22,6 +22,15 @@ import java.lang.ref.WeakReference
 
 /**
  * 图片列
+ *
+ * [reviewKey] 非空即表示这一列是段评气泡入口。
+ *
+ * 为什么不另立一个列类型：气泡的**渲染**必须继续走
+ * [io.legado.app.model.ParagraphBubbleRenderer] 那套皮肤体系——[src] 是
+ * `bubble://paragraph?...` 时由 [io.legado.app.model.ImageProvider] 转成位图，
+ * 支持皮肤包、夜间配色、尺寸缩放。另立类型就得把那一整套原样再复制一遍。
+ * 两者真正的差别只有**点击语义**：普通图片按用户配置决定预览还是打开链接，
+ * 段评气泡则要先看有没有离线快照。
  */
 @Keep
 data class ImageColumn(
@@ -29,7 +38,21 @@ data class ImageColumn(
     override var end: Float,
     var src: String,
     var click: String? = null,
-    var isAnimated: Boolean = false
+    var isAnimated: Boolean = false,
+    /**
+     * 段评气泡的**身份**，同时是快照主键的一半（`buttonSrc`）。
+     *
+     * 取值是书源给的 click 脚本原文（如 `showcmt("book","item","12","...")`），
+     * 不是 [src]。这个选择是被逼出来的：
+     *
+     * - [src] 被气泡协议改写后只剩「几条评论」这点信息
+     *   （`bubble://paragraph?num=3&status=normal`），**同一章里两段都只有 3 条评论时
+     *   会生成完全相同的 URL**，拿它当主键会把 A 段的评论渲染到 B 段；
+     * - click 脚本带着 `para`（正文行号）与书籍/条目 id，天然一段一份，不会撞。
+     *
+     * 这也正好与「没有快照时退回书源 click」复用同一个字符串，不必再存两份。
+     */
+    var reviewKey: String? = null,
 ) : BaseColumn {
 
     companion object {

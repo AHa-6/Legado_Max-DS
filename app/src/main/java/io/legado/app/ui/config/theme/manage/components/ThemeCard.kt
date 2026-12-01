@@ -29,15 +29,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.toColorInt
 import io.legado.app.R
+import io.legado.app.help.config.ThemeConfig
 import io.legado.app.ui.config.theme.manage.ThemeItem
 import io.legado.app.ui.config.widget.ConfigActionButton
-import io.legado.app.ui.config.widget.ConfigBadge
+import io.legado.app.ui.config.widget.ConfigAppliedDot
 
 /** 颜色 hex 解析容错，避免非法色值导致崩溃 */
 private fun parseColorOrDefault(hex: String, default: Int): Int = runCatching { hex.toColorInt() }.getOrDefault(default)
@@ -68,6 +70,11 @@ fun ThemeCard(
         parseColorOrDefault(config.backgroundColor, 0xFFF5F5F5.toInt())
     }
 
+    // 背景图支持绝对路径、仅文件名、在线地址三种写法，统一解析为本地文件再预览
+    val context = LocalContext.current
+    val bgPath = remember(config.backgroundImgPath, config.isNightTheme) {
+        ThemeConfig.resolveConfigBgImagePath(context, config)
+    }
     val isLightBg = MaterialTheme.colorScheme.background.luminance() > 0.5f
     val cardColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isLightBg) 0.55f else 0.42f)
     val borderColor = MaterialTheme.colorScheme.outline.copy(alpha = if (isLightBg) 0.06f else 0.10f)
@@ -97,7 +104,7 @@ fun ThemeCard(
                 primaryColor = Color(primaryColor),
                 accentColor = Color(accentColor),
                 backgroundColor = Color(backgroundColor),
-                backgroundImgPath = config.backgroundImgPath,
+                backgroundImgPath = bgPath,
                 // 「已应用」统一由标题右侧的胶囊标签表达，预览图不再重复打勾
                 isCurrent = false,
                 isMultiSelectMode = isMultiSelectMode,
@@ -119,10 +126,7 @@ fun ThemeCard(
                     )
                     if (isCurrent) {
                         Spacer(Modifier.width(8.dp))
-                        ConfigBadge(
-                            text = stringResource(R.string.applied),
-                            highlighted = true,
-                        )
+                        ConfigAppliedDot()
                     }
                 }
 
@@ -146,7 +150,8 @@ fun ThemeCard(
                     // 与其它管理页共用操作按钮：TextButton 的 58dp 最小宽度会让「复制」
                     // 在多选模式（右侧多出勾选框）下被挤成竖排两行
                     ConfigActionButton(
-                        text = stringResource(R.string.apply_theme),
+                        // 与其它管理页一致：应用后按钮文案变为「已应用」，标题右侧只留纯标识圆点
+                        text = stringResource(if (isCurrent) R.string.applied_theme else R.string.apply_theme),
                         onClick = onApply,
                         highlighted = isCurrent,
                     )

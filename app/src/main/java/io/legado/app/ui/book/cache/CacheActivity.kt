@@ -29,6 +29,7 @@ import io.legado.app.databinding.DialogSelectSectionExportBinding
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.contains
 import io.legado.app.help.book.getExportFileName
+import io.legado.app.help.book.isMedia
 import io.legado.app.help.book.isVideo
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.tryParesExportFileName
@@ -595,8 +596,11 @@ class CacheActivity :
     }
 
     private fun startExport(path: String, exportPosition: Int) {
-        val exportType = when (AppConfig.exportType) {
-            1 -> "epub"
+        // 音视频书不跟全局导出格式走：它们的缓存是 media3 媒体分片，只能导出成媒体文件
+        // （主清单第 21 项）。文本书仍按设置里的 txt / epub，不给用户新增一个会误选的全局开关。
+        fun exportTypeOf(book: Book): String = when {
+            book.isMedia -> "audio"
+            AppConfig.exportType == 1 -> "epub"
             else -> "txt"
         }
         if (exportPosition == -10) {
@@ -605,7 +609,7 @@ class CacheActivity :
                     startService<ExportBookService> {
                         action = IntentAction.start
                         putExtra("bookUrl", book.bookUrl)
-                        putExtra("exportType", exportType)
+                        putExtra("exportType", exportTypeOf(book))
                         putExtra("exportPath", path)
                     }
                 }
@@ -617,7 +621,7 @@ class CacheActivity :
                 startService<ExportBookService> {
                     action = IntentAction.start
                     putExtra("bookUrl", book.bookUrl)
-                    putExtra("exportType", exportType)
+                    putExtra("exportType", exportTypeOf(book))
                     putExtra("exportPath", path)
                 }
             }

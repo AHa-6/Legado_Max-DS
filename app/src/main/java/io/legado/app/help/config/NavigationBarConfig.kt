@@ -496,26 +496,36 @@ data class NavigationBarConfig(
          *
          * 图标在配置里存的是绝对路径，跨包名恢复后它仍指向原包名的
          * `Android/data/<旧包名>/files/navigationBarIcons/...`，当前进程读不了（EACCES）。
-         * 这里按"当前应用图标目录下有没有同名文件"重新定位：
-         * 能找到就改成当前路径，找不到就丢掉这条图标（底栏回退内置图标），
-         * 避免留下一条永远读不了的坏路径。
+         * 这里按当前应用图标目录下有没有同名文件重新定位到本机路径。
+         *
+         * 读不到时保留原路径，绝不丢条目：[loadIconDrawable] 整体 runCatching，
+         * 解码失败只是回退内置图标，不会崩。旧实现在这里丢弃读不到的条目，
+         * 而本函数在恢复流程里排在图标 PNG 解压之前，那一刻所有路径都读不到，
+         * 于是每次恢复都把 icons 清成空表并落盘，还随下次备份扩散
+         * （2026-11-12 由真实备份包取证：PNG 全在、icons 全空）。
+         *
+         * @param rebuildFromDisk icons 为空时是否按文件名约定从图标目录重建，
+         *   用于挽救已被旧实现清空的老备份
          *
          * @return 是否有路径被改写
          */
-        fun repairIconPaths(context: Context): Boolean {
+        fun repairIconPaths(context: Context, rebuildFromDisk: Boolean = false): Boolean {
             val configs = loadConfigs(context)
             var changed = false
             configs.forEach { config ->
-                if (config.icons.isEmpty()) return@forEach
                 val iconDir = context.externalFiles.getFile("navigationBarIcons", config.id)
-                val repaired = config.icons.mapNotNull { (key, path) ->
+                // icons 已被旧实现清空过（老备份）时，按文件名约定从磁盘重建
+                val source = if (rebuildFromDisk && config.icons.isEmpty()) {
+                    rebuildIconsFromDisk(iconDir)
+                } else {
+                    config.icons
+                }
+                // 读不到时保留原路径，绝不丢条目：loadIconDrawable 整体 runCatching，
+                // 解码失败只是回退内置图标。丢掉条目会把 icons 清成空表并落盘
+                val repaired = source.mapValues { (_, path) ->
                     val localFile = File(iconDir, File(path).name)
-                    when {
-                        localFile.canRead() -> key to localFile.absolutePath
-                        File(path).canRead() -> key to path
-                        else -> null
-                    }
-                }.toMap()
+                    if (localFile.canRead()) localFile.absolutePath else path
+                }
                 if (repaired != config.icons) {
                     config.icons = repaired
                     changed = true
@@ -526,6 +536,20 @@ data class NavigationBarConfig(
                 clearIconCache()
             }
             return changed
+        }
+
+        /**
+         * 从图标目录重建 icons 映射。
+         *
+         * 图标文件名就是 `{itemKey}_{state}.{ext}`
+         * （见 NavigationBarManageActivity.copyIconFile 与 ApplicationThemeManager），
+         * 与 [iconKey] 生成的 `{itemKey}_{state}` 一致，去掉扩展名即为 map key。
+         */
+        private fun rebuildIconsFromDisk(iconDir: File): Map<String, String> {
+            if (!iconDir.isDirectory) return emptyMap()
+            return iconDir.listFiles().orEmpty()
+                .filter { it.isFile && it.canRead() && it.nameWithoutExtension.isNotBlank() }
+                .associate { it.nameWithoutExtension to it.absolutePath }
         }
 
         /**

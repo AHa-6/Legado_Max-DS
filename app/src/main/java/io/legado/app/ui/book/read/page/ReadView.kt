@@ -262,6 +262,10 @@ class ReadView(context: Context, attrs: AttributeSet) :
                     pressOnTextSelected = true
                 } else {
                     pressOnTextSelected = false
+                    // 没有选区：这一次按下的额外用途是关掉划线菜单（点空白关闭）。
+                    // 菜单是独立窗口，落在它上面的触摸到不了这里，所以不会误关；
+                    // 菜单没显示时宿主那边是空操作。
+                    callBack.dismissTextActionMenuOnTouch()
                 }
                 longPressed = false
                 // 延迟执行长按检测（600ms后执行）
@@ -514,6 +518,24 @@ class ReadView(context: Context, attrs: AttributeSet) :
     }
 
     /**
+     * 放大镜已显示时，用新的锚点刷新取景；没显示就什么都不做。
+     *
+     * 为什么需要这条通道：拖动选择端点的路径有两条——手指移动（[selectText] 回调里
+     * 主动调 [showSelectionMagnifier]），和「端点自己动」（滚动模式的连续自动滚动、
+     * 翻页模式的跨页选择翻页后端点落到新行）。后者走的是
+     * `ContentTextView.selectEndMove` → `upSelectedEnd`，根本不经过本类，
+     * 于是放大镜停在按下时那个端点上（用户实测：「框停在上面，里面的字不是手指附近的」，
+     * 随便再滑一下触发 ACTION_MOVE 才归位）。
+     *
+     * 这里刻意不主动显示：长按刚选中时放大镜还没出现，若在这里直接 show，
+     * 手指一按就被一块气泡挡住，反而遮住要选的字的。只做「已显示则跟随」。
+     */
+    fun refreshSelectionMagnifier(anchorX: Float, anchorY: Float) {
+        if (!magnifierVisible || !isTextSelected) return
+        showSelectionMagnifier(anchorX, anchorY)
+    }
+
+    /**
      * 画选区放大镜（由 [SelectionMagnifierView] 调用）
      *
      * 圆形气泡，整体浮在端点所在行的上方（手指在行上、气泡在行上方，不会挡住），
@@ -555,7 +577,10 @@ class ReadView(context: Context, attrs: AttributeSet) :
             withTranslation(centerX, anchorInsideY) {
                 scale(magnifierZoom, magnifierZoom)
                 translate(-magnifierAnchorX, -magnifierAnchorY)
-                page.drawContentText(this)
+                // 走「直绘」通道：drawContentText 内部是 View.draw()，硬件加速下播放的是
+                // 上一帧的 RenderNode 缓存，滚动模式里被 invalidate 的是外层 ReadView，
+                // 气泡里就会停在旧内容（用户实测：翻完一页才刷新）。
+                page.drawContentPageForMagnifier(this)
             }
         }
         magnifierBorderPaint.color = ReadBookConfig.textColor
@@ -968,6 +993,26 @@ class ReadView(context: Context, attrs: AttributeSet) :
         fun showReadAloudDialog()
         fun screenOffTimerStart()
         fun showTextActionMenu()
+
+        /**
+         * 手指按在正文上、而此刻并没有选区时的「关掉文字菜单」通道（点空白关闭）。
+         *
+         * ## 为什么这条通道能收到菜单外的触摸
+         * [TextActionMenu] 的窗口标志是 `isTouchable = true` + `isOutsideTouchable = false`，
+         * PopupWindow.computeFlags 因此会给它加 FLAG_NOT_TOUCH_MODAL：窗口不是 touch-modal，
+         * 落在菜单矩形之外的按下会照常派发给下面的 Activity，也就是本 View。
+         * （反过来若设 `isOutsideTouchable = true` 就变成 touch-modal，点输入法面板也可能
+         * 被判成 ACTION_OUTSIDE，正在输入的备注当场被关掉，所以刻意不走那条路。）
+         *
+         * ## 为什么以前没有这条通道
+         * 旧的关闭路径只有两条：选区手柄的 onTouch（入口要求 `isTextSelected == true`）
+         * 与 [onCancelSelect]。打开划线面板时选区早已被撤销，两条都不成立，
+         * 于是点阅读页空白什么都不会发生，只有删掉划线才能收窗。
+         *
+         * 实现方只需在菜单显示时 dismiss；没显示时是空操作，可以无脑挂在每次 ACTION_DOWN 上。
+         * 落在菜单**内**的触摸归菜单窗口，到不了这里，不会误关。
+         */
+        fun dismissTextActionMenuOnTouch()
         fun autoPageStop()
         fun openChapterList()
         fun addBookmark()

@@ -288,7 +288,8 @@ private fun NavigationBarCard(
         onToggleSelect = onToggleSelect,
         actions = {
             ConfigActionButton(
-                text = stringResource(R.string.apply),
+                // 与气泡管理一致：应用后按钮文案变为「已应用」，标题右侧只留纯标识圆点
+                text = stringResource(if (isCurrent) R.string.applied else R.string.apply),
                 onClick = onApply,
                 highlighted = isCurrent,
             )
@@ -303,7 +304,12 @@ private fun NavigationBarCard(
                     if (!item.isBuiltin) {
                         add(ConfigMenuItem(stringResource(R.string.to_top), onToTop))
                     }
-                    add(ConfigMenuItem(stringResource(R.string.apply), onApply))
+                    add(
+                        ConfigMenuItem(
+                            stringResource(if (isCurrent) R.string.applied else R.string.apply),
+                            onApply,
+                        )
+                    )
                     if (!item.isBuiltin) {
                         add(ConfigMenuItem(stringResource(R.string.edit), onEdit))
                     }

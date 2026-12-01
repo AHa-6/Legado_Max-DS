@@ -11,6 +11,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.BookmarkSourceMigrator
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.removeType
 import io.legado.app.help.config.AppConfig
@@ -64,12 +65,8 @@ class BookshelfManageViewModel(application: Application) : BaseViewModel(applica
             appDb.bookDao.delete(*books.toTypedArray())
             books.forEach {
                 if (it.isLocal) {
-                    // 本地书由 LocalBook 一并清缓存与封面
                     LocalBook.deleteBook(it, deleteOriginal)
                 } else {
-                    // 移出书架要连缓存一起清：缓存清单会让 clearInvalidCache 跳过该目录，
-                    // 不清的话这份缓存会一直占着空间
-                    BookHelp.clearCache(it)
                     val source = appDb.bookSourceDao.getBookSource(it.origin)
                     SourceCallBack.callBackBook(SourceCallBack.DEL_BOOK_SHELF, source, it)
                 }
@@ -121,6 +118,8 @@ class BookshelfManageViewModel(application: Application) : BaseViewModel(applica
                         AppLog.put("获取目录出错\n${it.localizedMessage}", it, true)
                     }.getOrNull()?.let { toc ->
                         book.migrateTo(newBook, toc)
+                        // 批量换源同样要归位书签，否则一次批量换源会把整组书的划线丢掉
+                        BookmarkSourceMigrator.remapForBook(book, toc)
                         book.removeType(BookType.updateError)
                         appDb.bookDao.insert(newBook)
                         appDb.bookChapterDao.insert(*toc.toTypedArray())

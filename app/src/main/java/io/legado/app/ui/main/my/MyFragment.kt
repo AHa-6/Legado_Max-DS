@@ -215,7 +215,8 @@ class MyFragment() : BaseFragment(R.layout.fragment_my_config), MainFragmentInte
             }
 
             "setting" -> startActivity<ConfigActivity> {
-                putExtra("configTag", ConfigTag.OTHER_CONFIG)
+                // 三级结构：先进设置菜单，再进具体设置页
+                putExtra("configTag", ConfigTag.SETTINGS_CONFIG)
             }
 
             "web_dav_setting" -> startActivity<ConfigActivity> {

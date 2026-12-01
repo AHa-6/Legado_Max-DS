@@ -15,8 +15,6 @@ import io.legado.app.help.http.StrResponse
 import io.legado.app.help.source.exploreInfoMapList
 import io.legado.app.help.source.getBookType
 import io.legado.app.model.Debug
-import io.legado.app.model.jsSource.JsSourceBook
-import io.legado.app.model.jsSource.isJsSource
 import io.legado.app.model.analyzeRule.AnalyzeRule
 import io.legado.app.model.analyzeRule.AnalyzeRule.Companion.setCoroutineContext
 import io.legado.app.model.analyzeRule.AnalyzeRule.Companion.setToastRuleType
@@ -28,7 +26,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Semaphore
 import kotlin.coroutines.CoroutineContext
 
@@ -104,10 +101,6 @@ object WebBook {
         shouldBreak: ((size: Int) -> Boolean)? = null
     ): ArrayList<SearchBook> {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "搜索")
-        // 单文件 JS 书源：脚本抓取，不走规则解析链
-        if (bookSource.isJsSource()) {
-            return JsSourceBook.searchAwait(bookSource, key, page, filter)
-        }
         val searchUrl = bookSource.searchUrl
         if (searchUrl.isNullOrBlank()) {
             throw NoStackTraceException("搜索url不能为空")
@@ -201,9 +194,6 @@ object WebBook {
         page: Int? = 1,
     ): ArrayList<SearchBook> {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "发现")
-        if (bookSource.isJsSource()) {
-            return JsSourceBook.exploreAwait(bookSource, url, page)
-        }
         val ruleData = RuleData()
         val sourceUrl = bookSource.bookSourceUrl
         val exploreInfoMap = exploreInfoMapList[sourceUrl]
@@ -294,9 +284,6 @@ object WebBook {
         canReName: Boolean = true,
     ): Book {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "详情")
-        if (bookSource.isJsSource()) {
-            return JsSourceBook.getBookInfoAwait(bookSource, book, canReName)
-        }
         book.removeAllBookType()
         book.addType(bookSource.getBookType())
         if (!book.infoHtml.isNullOrEmpty()) {
@@ -426,9 +413,6 @@ object WebBook {
         isFromBookInfo : Boolean = false
     ): Result<List<BookChapter>> {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "目录")
-        if (bookSource.isJsSource()) {
-            return JsSourceBook.getChapterListAwait(bookSource, book)
-        }
         book.removeAllBookType()
         book.addType(bookSource.getBookType())
         return kotlin.runCatching {
@@ -521,13 +505,6 @@ object WebBook {
         )
         book.removeAllBookType()
         book.addType(bookSource.getBookType())
-        // JS 源目录一次性返回，包装成单次发射的 Flow，复用上层的增量保存/字段回填逻辑
-        if (bookSource.isJsSource()) {
-            return flow {
-                val chapters = JsSourceBook.getChapterListAwait(bookSource, book).getOrThrow()
-                emit(PartialChapterList(chapters, isComplete = true))
-            }
-        }
         if (runPerJs) {
             val tPre = System.currentTimeMillis()
             AppLog.putReaderDebug("[TOC] getChapterListFlow.preUpdateJs开始")
@@ -668,11 +645,6 @@ object WebBook {
         needSave: Boolean = true
     ): String {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "正文")
-        if (bookSource.isJsSource()) {
-            return JsSourceBook.getContentAwait(
-                bookSource, book, bookChapter, nextChapterUrl, needSave
-            )
-        }
         val contentRule = bookSource.getContentRule()
         if (contentRule.content.isNullOrEmpty()) {
             Debug.log(bookSource.bookSourceUrl, "⇒正文规则为空,使用章节链接:${bookChapter.url}")

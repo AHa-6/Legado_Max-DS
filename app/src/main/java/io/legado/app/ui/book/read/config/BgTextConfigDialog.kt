@@ -314,7 +314,8 @@ class BgTextConfigDialog : BaseDialogFragment(R.layout.dialog_read_bg_text) {
                 postEvent(EventBus.UP_CONFIG, arrayListOf(1, 2, 12, 5))
                 dismissAllowingStateLoss()
             } else {
-                toastOnUi("数量已是最少,不能删除.")
+                // 去掉最低套数限制后，唯一拦住的是「不能删到零套」这一条
+                toastOnUi(if (ReadBookConfig.configList.size <= 1) "至少保留一套排版配置" else "删除失败")
             }
         }
         binding.sbBgAlpha.setOnSeekBarChangeListener(object : SeekBarChangeListener {

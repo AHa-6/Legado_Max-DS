@@ -16,11 +16,14 @@ import android.text.style.URLSpan
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.PageAnim
+import io.legado.app.data.appDb
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.book.BookContent
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.BookmarkRelocator
 import io.legado.app.help.book.ChapterTitleSplitter
 import io.legado.app.help.book.getBookSource
 import io.legado.app.help.config.AppConfig
@@ -29,6 +32,7 @@ import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.model.ImageProvider
 import io.legado.app.model.ParagraphBubbleRenderer
 import io.legado.app.model.ReadBook
+import io.legado.app.ui.book.read.page.entities.BookmarkNoteMark
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.ui.book.read.page.entities.TextLine
 import io.legado.app.ui.book.read.page.entities.TextPage
@@ -77,6 +81,7 @@ import io.legado.app.model.analyzeRule.AnalyzeRule
 import io.legado.app.model.analyzeRule.AnalyzeUrl.Companion.paramPattern
 import io.legado.app.ui.book.read.page.entities.column.BaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
+import io.legado.app.ui.book.read.page.entities.column.textLengthInChapter
 import io.legado.app.ui.book.read.config.highlight.HighlightRule
 import io.legado.app.ui.book.read.config.highlight.HighlightRuleRepository
 import io.legado.app.ui.book.read.config.highlight.HighlightRuleStyle
@@ -186,6 +191,183 @@ class TextChapterLayout(
 
     private var pendingTextPage = TextPage()
 
+    /**
+     * 覆盖到本章的书签原始记录，**只在排版期查库一次**。
+     *
+     * 走 BookmarkDao.getHighlightsByChapter 在 SQL 里按章过滤：一本书的书签可能上千条，
+     * 全查出来再在内存里筛会拖慢每次排版（排版是同步阻塞在 IO 线程上的）。
+     * 查询失败按"没有高亮"处理，不能让书签表的异常把整章排版带崩。
+     *
+     * 之所以不用 `by lazy`：命中测试（点击划线唤出菜单、点击备注标识看备注）跑在 UI 线程上，
+     * lazy 的首次求值会把那次查库拖到主线程。改成普通字段 + 排版期显式求值，
+     * UI 侧经 [resolvedBookmarks] 只能读到已解析好的结果。
+     */
+    private var resolvedBookmarks: List<Bookmark> = emptyList()
+
+    /**
+     * 本章已解析的书签记录，供 UI 线程做命中测试。
+     *
+     * 排版未跑完时返回空列表——此时页面本身也还不存在，正常时序下不会走到。
+     * 刻意不提供"未解析就去查库"的兜底：主线程查库换一次点击命中不值得。
+     */
+    val chapterBookmarks: List<Bookmark> get() = resolvedBookmarks
+
+    /** 本章要渲染的高亮区间，由 [resolvedBookmarks] 编译而来（同一份数据，不重复查库） */
+    private var chapterHighlights: List<CompiledBookmarkHighlight> = emptyList()
+
+    /**
+     * 本章要挂「带备注」标识的锚点，同样由 [resolvedBookmarks] 派生。
+     *
+     * 排版循环每行都要读它，所以求值一次缓存下来，不能在 [collectNoteMarks] 里现算——
+     * 一章几百行，每行都过滤一遍书签列表是白扔的开销。
+     */
+    private var noteMarkAnchors: List<NoteMarkAnchor> = emptyList()
+
+    /**
+     * 求值本章书签：查一次库，同时算出渲染用的区间列表和标识锚点。
+     *
+     * 在 init 的 IO 协程体最前面调用一次，此后 [chapterBookmarks]、
+     * [chapterHighlights] 与 [noteMarkAnchors] 都是纯内存读取。
+     *
+     * @param layoutText 与排版字符序列等价的章节全文（见 [buildLayoutEquivalentText]），
+     *   为 null 表示无法等价重建，此时退化为「完全按存下来的偏移渲染」。
+     */
+    private fun resolveChapterBookmarks(layoutText: String?) {
+        resolvedBookmarks = kotlin.runCatching {
+            appDb.bookmarkDao.getHighlightsByChapter(book.name, book.author, bookChapter.index)
+        }.getOrElse {
+            AppLog.put("读取书签高亮失败", it)
+            emptyList()
+        }
+        if (layoutText != null) {
+            // 换源后重定位章内偏移（问题 #13）。分两层解决，缺一不可：
+            // - 章节层：换源时按章节名把书签归位（见 BookmarkSourceMigrator），
+            //   否则旧 chapterIndex 会让 getHighlightsByChapter 的区间条件筛掉
+            //   全部书签，这里连数据都拿不到；
+            // - 正文层：下面这一步，用 BookmarkRelocator 的三级匹配
+            //   （精确 → 片段 → 滑窗容错）重算偏移，容忍盗版源的错字与分段差异。
+            //
+            // ⚠️ **必须用排版坐标系，不能用纯正文原文**（问题 #1/#2 的根因）：
+            // 书签里的 chapterPos / endChapterPos 与 TextLine.chapterPosition 同一套坐标系，
+            // 而后者把**标题**也算进偏移了 —— getTextChapter 排标题时走 setTypeText(isTitle=true)，
+            // 函数末尾 `stringBuilder.append("\n")`，所以每行正文的 chapterPosition 都含
+            // 「标题各行的字数 + 每行段末的 1」这个前缀。
+            // 早先这里传的是 bookContent.toString()（= textList 用 "\n" 拼起来的纯正文），
+            // 少了这段前缀，于是：
+            //   1) 在正文里算出来的偏移被当成排版偏移用 → 划线整体前移一个标题长度，
+            //      表现为「划的是这段、画到了前一段」（问题 #2）；
+            //   2) 换源时 near 也是错的，正文里 indexOf 就近匹配会挑中另一处的同一个字，
+            //      划一个字就可能命中「渡的」「的手」（问题 #1）。
+            val index = bookChapter.index
+            resolvedBookmarks = BookmarkRelocator.run {
+                resolvedBookmarks.map { it.relocateIn(layoutText, index) }
+            }
+        }
+        chapterHighlights = resolvedBookmarks.mapNotNull { it.toCompiledHighlight(bookChapter.index) }
+        noteMarkAnchors = resolveNoteMarkAnchors()
+    }
+
+    /**
+     * 构造与排版字符序列**完全等价**的章节全文，供换源重定位使用。
+     *
+     * 书签的 `chapterPos` / `endChapterPos` 与 [TextLine.chapterPosition] 属同一套坐标系，
+     * 而那个坐标系的字符序列**不是原文**，是排版器加工后的结果。必须逐条复现：
+     * - 标题占一段前缀：[getTextChapter] 先排标题，每个标题行末尾
+     *   `stringBuilder.append("\n")`；标题首行若带 [BookChapter.imgUrl]，无论样式
+     *   都额外占 1 个字符（小图写占位字符、大图走 [setTypeImage] 里的 `append(" ")`）；
+     * - 每个 `<img>` 恰好占 1 个字符：`TEXT` 风格写 [reviewChar]、`text` 风格写
+     *   [srcReplaceChar]、大图同样是 1 个字符 —— 所以这里**不需要**解析图片尺寸与样式，
+     *   也因此 [preprocessBubbleJs] 改写 img src 内容不影响字符数；
+     * - 原文里的 [srcReplaceChar] 换成 [srcReplacementChar]（与 [layoutBodyContents] 一致）；
+     * - 每段末尾追加一个 `"\n"`；
+     * - `[newpage]` 段与空行段（[keepBlankLine] 开启时）只占位、不产生任何字符，
+     *   也**不**追加换行。
+     *
+     * 早先这里只补标题前缀、正文直接用 `bookContent.toString()`，于是含 `<img>`、
+     * 含替换字符或含空行段的章节整体错位：偏移被当成排版偏移使用，表现为
+     * 「划的是这段、画到了前一段」（问题 #2）；换源时 `near` 同样错，就近匹配会
+     * 挑中另一处的同一个字（问题 #1）。
+     *
+     * 标题是否排版照抄排版侧判据 `titleMode != 2 || isVolume || contents.isEmpty()`：
+     * 注意是 `||` —— 卷名章节、正文为空的章节**都**要排标题。旧实现写成
+     * `titleMode == 2 || isVolume` 就提前返回，卷名章节会少一整段前缀。
+     *
+     * @return 与排版字符序列等价的全文；无法等价重建时返回 null（见内联说明）
+     */
+    private fun buildLayoutEquivalentText(contents: List<String>): String? {
+        val prefix = StringBuilder()
+        if (titleMode != 2 || bookChapter.isVolume || contents.isEmpty()) {
+            val titleLines = ChapterTitleSplitter.split(
+                displayTitle,
+                ReadBookConfig.titleSplitMode,
+                ReadBookConfig.titleSplitValue,
+            ).splitNotBlank("\n")
+            titleLines.forEachIndexed { index, line ->
+                prefix.append(line)
+                if (index == 0 && !bookChapter.imgUrl.isNullOrEmpty()) {
+                    prefix.append(reviewChar)
+                }
+                prefix.append('\n')
+            }
+        }
+        val body = StringBuilder()
+        val sb = StringBuffer()
+        for (content in contents) {
+            if (adaptSpecialStyle) {
+                val trimmed = content.trim()
+                // [newpage] 只触发换页，不产生字符、也不追加段末换行
+                if (trimmed == "[newpage]") continue
+                // <usehtml> 走 [setTypeHtml]，字符序列由 StaticLayout 解析 HTML 决定，
+                // 排版前无法等价复现。宁可让调用方退化为「按库里偏移渲染」，
+                // 也不要拿一份长度不对的文本去重定位 —— 那必然把书签推到错处。
+                if (trimmed.startsWith("<usehtml>")) return null
+            }
+            if (keepBlankLine && content.isBlank()) continue
+            val text = content.replace(srcReplaceChar, srcReplacementChar)
+            sb.setLength(0)
+            val matcher = AppPattern.imgPattern.matcher(text)
+            while (matcher.find()) {
+                matcher.appendReplacement(sb, reviewChar.toString())
+            }
+            matcher.appendTail(sb)
+            body.append(sb)
+            body.append('\n')
+        }
+        return prefix.append(body).toString()
+    }
+
+    /**
+     * 挑出「本章该出标识」的书签，转成 [NoteMarkAnchor]。
+     *
+     * 三个过滤条件缺一不可：
+     * - `isTextHighlight`：位置书签没有划线，末端也就没有"末端"可挂；
+     * - `content` 非空：备注为空时不该出标识，否则纯高亮的页面右侧会挂满点不到备注的三角；
+     * - `endChapterIndex == 本章`：**只在末章出**。跨章高亮在非末章调
+     *   [Bookmark.highlightEndIn] 拿到的是 [Int.MAX_VALUE]（表示"一直到章尾"），
+     *   这个值会让 [collectNoteMarks] 的行区间判定对每一行都成立，
+     *   整章每行右侧都会画一个三角。末章过滤是唯一能把 [Int.MAX_VALUE] 挡在
+     *   进入排版循环之前的地方，所以必须在这里做，不能指望下游。
+     *
+     * `end <= 0` 挡的是脏数据：终点为 0 的高亮没有可见末端，画出来会贴在章首。
+     */
+    private fun resolveNoteMarkAnchors(): List<NoteMarkAnchor> {
+        val targetChapter = bookChapter.index
+        return resolvedBookmarks.mapNotNull { bookmark ->
+            if (!bookmark.isTextHighlight) return@mapNotNull null
+            if (bookmark.content.isBlank()) return@mapNotNull null
+            if (bookmark.endChapterIndex != targetChapter) return@mapNotNull null
+            val end = bookmark.highlightEndIn(targetChapter)
+            if (end <= 0) return@mapNotNull null
+            NoteMarkAnchor(
+                time = bookmark.time,
+                color = bookmark.highlightColor,
+                end = end,
+            )
+        }
+    }
+
+
+
     private val bookChapter inline get() = textChapter.chapter
     private val displayTitle inline get() = textChapter.title
     private val chaptersSize inline get() = textChapter.chaptersSize
@@ -209,6 +391,12 @@ class TextChapterLayout(
             start = CoroutineStart.LAZY,
             executeContext = IO,
         ) {
+            // 书签求值必须在协程体内（IO 线程）：TextChapterLayout 的构造点
+            // ChapterProvider.getTextChapterAsync 可能在主线程被调用，放在 init 里
+            // 会把那次查库拖到主线程。原来用 by lazy 时首次求值发生在
+            // mergeBookmarkStyles（已在 IO 上），这里显式提前到排版最前面，
+            // 保证正文与标题两条路径都能读到。
+            resolveChapterBookmarks(buildLayoutEquivalentText(bookContent.textList))
             launch {
                 val bookSource = book.getBookSource() ?: return@launch
                 BookHelp.saveImages(bookSource, book, bookChapter, bookContent.toString())
@@ -937,8 +1125,11 @@ class TextChapterLayout(
             }
         }
         // 命中字距：同样挂到字符自身的推进宽度上，StaticLayout 断行与两端对齐才按真实宽度算；
-        // 留白量另存一份，建列时从列范围里剥掉（背景不跟着变宽）
-        applyMatchLetterSpacing(spanned)
+        // 留白量另存一份，建列时从列范围里剥掉（背景不跟着变宽）。
+        // 备注气泡让位也在这条通道上（问题 #10）：那段 HTML 在整个章节里的起点即
+        // 段末的章节偏移，必须用它换算锚点，否则气泡会跑到别处或多让一格。
+        val htmlBaseOffset = chapterOffsetOf(stringBuilder.length)
+        applyMatchLetterSpacing(spanned, htmlBaseOffset)
         val textColor = ReadBookConfig.textColor
         if (textPaint.color != textColor) {
             textPaint.color = textColor
@@ -976,6 +1167,15 @@ class TextChapterLayout(
             val lineHeight = mLineBottom - mLineTop
             prepareNextPageIfNeed(durY + lineHeight)
             textLine.upTopBottom(durY, lineHeight, textPaint.fontMetrics) // y坐标
+            // 本行首字符的章节绝对偏移：与随后 calcTextLinePosition 写入 chapterPosition
+            // 用的是同一个公式、同一次 stringBuilder.length 读数，故必然相等。
+            // 必须在 prepareNextPageIfNeed 之后取：翻页会清空 stringBuilder。
+            val lineChapterPos = chapterOffsetOf(stringBuilder.length)
+            // 本行逐字符的书签样式一次性取好，循环里只做数组下标。
+            // 这个方法已在 JVM 方法字节码体积的上限附近（2026-11-14 编译在 ASM
+            // InsnList.toArray 处 OOM），循环体内每多一个局部变量、每多一次函数调用
+            // 都要付状态机帧与指令的代价，所以逐字符查询挪到这里做。
+            val lineBookmarkStyles = bookmarkStylesForRange(lineChapterPos, lineEnd - lineStart)
 
             val columns = mutableListOf<BaseColumn>()
             var charIndex = lineStart
@@ -1012,6 +1212,10 @@ class TextChapterLayout(
                 val bgSpacingTop = highlightStyle?.bgSpacingTop ?: 0f
                 val bgSpacingBottom = highlightStyle?.bgSpacingBottom ?: 0f
                 val highlightFontPath = extractFontPath(spanned, charIndex)
+                // 书签专用字段：取不到 highlightStyle——HTML 路径的规则样式来自 Span，
+                // 书签是另一套数据，按本行预取好的数组直接取下标，
+                // 结果仍写回列上，与 [TextColumn] 侧同一口径
+                val bookmarkStyle = lineBookmarkStyles?.get(charIndex - lineStart)
                 val charRight = if (charIndex + 1 < lineEnd) {
                     staticLayout.getPrimaryHorizontal(charIndex + 1)
                 } else {
@@ -1074,7 +1278,8 @@ class TextChapterLayout(
                         when (iStyle?.uppercase()) {
                             "TEXT" -> {
                                 val renderSrc = if (isForcedBubble) forcedBubbleSrc else source
-                                if (!ParagraphBubbleRenderer.isBubbleSrc(renderSrc)) {
+                                val isBubbleSrc = ParagraphBubbleRenderer.isBubbleSrc(renderSrc)
+                                if (!isBubbleSrc) {
                                     ImageProvider.cacheImage(book, renderSrc, ReadBook.bookSource)
                                 }
                                 columns.add(
@@ -1083,7 +1288,9 @@ class TextChapterLayout(
                                         end = absStartX + charRight,
                                         src = renderSrc,
                                         click = click,
-                                        isAnimated = if (ParagraphBubbleRenderer.isBubbleSrc(renderSrc)) false else isAnimated,
+                                        isAnimated = if (isBubbleSrc) false else isAnimated,
+                                        // 只有真气泡才挂段评身份；普通小图仍走原有点击策略
+                                        reviewKey = if (isBubbleSrc) click?.takeIf { it.isNotBlank() } else null,
                                     ),
                                 )
                             }
@@ -1111,6 +1318,7 @@ class TextChapterLayout(
                                     src = forcedSrc,
                                     click = bubbleResult.click,
                                     isAnimated = false,
+                                    reviewKey = bubbleResult.click?.takeIf { it.isNotBlank() },
                                 ),
                             )
                         } else {
@@ -1159,6 +1367,10 @@ class TextChapterLayout(
                                     bgSpacingTop = bgSpacingTop,
                                     bgSpacingBottom = bgSpacingBottom,
                                     fontPath = highlightFontPath,
+                                    bookmarkBgColor = bookmarkStyle?.bookmarkBgColor,
+                                    bookmarkUnderlineMode = bookmarkStyle?.bookmarkUnderlineMode ?: 0,
+                                    bookmarkUnderlineColor = bookmarkStyle?.bookmarkUnderlineColor ?: 0,
+                                    bookmarkUnderlineWidth = bookmarkStyle?.bookmarkUnderlineWidth ?: 1.5f,
                                 ),
                             )
                             needAddText = false
@@ -1191,6 +1403,10 @@ class TextChapterLayout(
                             bgSpacingTop = bgSpacingTop,
                             bgSpacingBottom = bgSpacingBottom,
                             fontPath = highlightFontPath,
+                            bookmarkBgColor = bookmarkStyle?.bookmarkBgColor,
+                            bookmarkUnderlineMode = bookmarkStyle?.bookmarkUnderlineMode ?: 0,
+                            bookmarkUnderlineColor = bookmarkStyle?.bookmarkUnderlineColor ?: 0,
+                            bookmarkUnderlineWidth = bookmarkStyle?.bookmarkUnderlineWidth ?: 1.5f,
                         ),
                     )
                 }
@@ -1201,12 +1417,30 @@ class TextChapterLayout(
                 }
             }
             textLine.text = lineText.toString()
+            // 备注气泡：HTML 路径原本完全不挂标识（collectNoteMarks 只在 setTypeText 调用），
+            // 这里补上。两端对齐按"列宽"重排，会把 StaticLayout 排出来的字间间隔抹平——
+            // 而气泡空档正是一段间隔，所以先算好"哪一列之后要留空"，重排时补回去。
+            val noteSpacerFlags = noteSpacerColumnFlags(columns, lineStart, htmlBaseOffset)
+            val noteSpacerWidth = BookmarkNoteMark.spacerWidthPx()
+            val noteSpacerTotal =
+                if (noteSpacerFlags == null) 0f else noteSpacerWidth * noteSpacerFlags.count { it }
             if (textFullJustify && !textLine.isParagraphEnd) {
-                justifyHtmlLine(columns, textLine, visibleWidth)
+                justifyHtmlLine(
+                    columns,
+                    textLine,
+                    visibleWidth - noteSpacerTotal.toInt(),
+                    noteSpacerFlags,
+                    noteSpacerWidth,
+                )
             } else {
                 textLine.addColumns(columns)
             }
+            // 必须在 addColumns 之后 collectNoteMarks：noteMarkTipX 靠列的 end 取锚点 x。
+            // 也必须在 calcTextLinePosition 之后：collectNoteMarks 按 chapterPosition 判行区间。
             calcTextLinePosition(textPages, textLine, stringBuilder.length)
+            if (noteMarkAnchors.isNotEmpty()) {
+                collectNoteMarks(textLine, noteMarkAnchors)
+            }
             stringBuilder.append(lineText)
             val textPage = pendingTextPage
             textPage.addLine(textLine)
@@ -1218,12 +1452,51 @@ class TextChapterLayout(
     }
 
     /**
-     * 对HTML行进行两端对齐
+     * 标出本行哪一列之后要留出备注气泡的空档。
+     *
+     * 只给 HTML 路径用：那边两端对齐会按"列宽"重排所有列，StaticLayout 排出来的字间
+     * 间隔会被整体抹平重分——气泡空档也是一段间隔，不显式补回去就会被后文压住。
+     *
+     * 与 [applyNoteMarkSpacing] 同一份锚点、同一套换算：anchor.end 是左闭右开边界，
+     * 锚点字符是 end - 1。
+     *
+     * @param columns 本行的列（顺序与文本一致，不含缩进列）
+     * @param lineStart 本行首字符在 Spanned 中的下标
+     * @param baseOffset 本段 HTML 首字符的章节绝对偏移
+     * @return 与 [columns] 等长的标记数组；无气泡时返回 null（零分配）
+     */
+    private fun noteSpacerColumnFlags(
+        columns: List<BaseColumn>,
+        lineStart: Int,
+        baseOffset: Int,
+    ): BooleanArray? {
+        if (noteMarkAnchors.isEmpty() || columns.isEmpty()) return null
+        var result: BooleanArray? = null
+        noteMarkAnchors.forEach { anchor ->
+            val index = (anchor.end.toLong() - 1 - baseOffset).toInt()
+            if (index !in lineStart until lineStart + columns.size) return@forEach
+            val columnIndex = index - lineStart
+            // 文本列与列的对应可能因图片列而错位，越界就放弃这一条，宁可不错位
+            if (columnIndex !in columns.indices) return@forEach
+            val flags = result ?: BooleanArray(columns.size).also { result = it }
+            flags[columnIndex] = true
+        }
+        return result
+    }
+
+    /**
+     * 对HTML行进行两端对齐。
+     *
+     * @param noteSpacerFlags 非 null 时，对应列之后额外留出 [noteSpacerWidth] 的空档
+     *   （备注气泡位置）。那段空档不属于可分配的空间，所以先把行宽减掉再按老规则分配，
+     *   分配完再把空档加回去——这样气泡以后的内容整体后移，气泡落在真实间隔里。
      */
     private fun justifyHtmlLine(
         columns: MutableList<BaseColumn>,
         textLine: TextLine,
         lineWidth: Int,
+        noteSpacerFlags: BooleanArray? = null,
+        noteSpacerWidth: Float = 0f,
     ) {
         if (columns.isEmpty()) return
         // 计算当前行的总宽度
@@ -1258,12 +1531,17 @@ class TextChapterLayout(
                     // 空格，增加额外的间距
                     col.start = currentX
                     col.end = currentX + width + spaceIncrement
-                    currentX = col.end
                 } else {
                     // 非空格或最后一个字符
                     col.start = currentX
                     col.end = currentX + width
-                    currentX = col.end
+                }
+                // 备注气泡空档：只把后文推后，不并进本列范围，
+                // 否则高亮背景会把气泡那块也涂上（与命中字距同一口径）
+                currentX = col.end + if (noteSpacerFlags?.getOrNull(i) == true) {
+                    noteSpacerWidth
+                } else {
+                    0f
                 }
 
                 textLine.addColumn(col)
@@ -1282,11 +1560,15 @@ class TextChapterLayout(
                         // 非最后一个字符，增加额外的间距
                         col.start = currentX
                         col.end = currentX + width + charIncrement
-                        currentX = col.end
                     } else {
                         // 最后一个字符，不增加额外间距
                         col.start = currentX
                         col.end = currentX + width
+                    }
+                    currentX = col.end + if (noteSpacerFlags?.getOrNull(i) == true) {
+                        noteSpacerWidth
+                    } else {
+                        0f
                     }
 
                     textLine.addColumn(col)
@@ -1557,6 +1839,309 @@ class TextChapterLayout(
         return styles
     }
 
+    //region 书签文字高亮
+    /**
+     * 本行第一个字符在**章节正文**里的绝对偏移。
+     *
+     * 与 [calcTextLinePosition] 写进 `TextLine.chapterPosition` 的值同源同算法：
+     * 上一个已完成页面的末行结束位置 + 当前页 stringBuilder 已累积的长度。
+     * 书签存的 `chapterPos` 就是这个坐标系（由 `TextPage.getPosByLineColumn` +
+     * `TextChapter.getReadLength` 算出），两边必须一致，高亮才会落在原文上。
+     *
+     * 双页模式与懒加载续排都成立：
+     * - 双页翻页只换 `absStartX`，不动 `textPages` 也不清 `stringBuilder`；
+     * - 续排把末页摘回 `pendingTextPage` 并按其行文本重建 `stringBuilder`，
+     *   摘掉的那页正好从 `textPages` 移除，两边一增一减，偏移不变。
+     */
+    private fun chapterOffsetOf(sbLength: Int): Int {
+        val lastLine = textPages.lastOrNull()?.lines?.lastOrNull()
+        val previousEnd = lastLine?.let {
+            it.chapterPosition + it.charSize + if (it.isParagraphEnd) 1 else 0
+        } ?: 0
+        return previousEnd + sbLength
+    }
+
+    /**
+     * 一次性取出 `[start, start + length)` 这一行内每个字符的书签样式。
+     *
+     * HTML 路径的规则样式走 [HighlightStyleSpan]，书签却不在其中：那些 Span 是排版前
+     * 按规则一次性建好的，排版期再往 Spanned 上挂会改变 StaticLayout 的测量结果。
+     * 所以这一侧改为按偏移读 [chapterHighlights]——与 [mergeBookmarkStyles] 同一份数据、
+     * 同一套章节绝对偏移，只是那边面向逐段样式数组，这边面向字符下标。
+     *
+     * 做成「按行预取」而不是「逐字符查询」，是因为调用点 [setTypeHtml] 的逐字符循环已经
+     * 贴着 JVM 方法字节码体积上限（2026-11-14 编译在 ASM `InsnList.toArray` 处 OOM）：
+     * 循环里少一次函数调用、少四个局部变量，状态机帧就小一截。返回 `null` 表示本章
+     * 没有书签（最常见情形，零分配）。一章通常只有个位数书签，展开量约等于书签与本行的交集。
+     *
+     * @param start 本行首字符的章节绝对偏移
+     * @param length 本行字符数（与 `charIndex - lineStart` 同口径）
+     */
+    private fun bookmarkStylesForRange(start: Int, length: Int): Array<CharStyle?>? {
+        if (chapterHighlights.isEmpty() || length <= 0) return null
+        var result: Array<CharStyle?>? = null
+        val end = start + length
+        chapterHighlights.forEach { highlight ->
+            val from = maxOf(start, highlight.start)
+            val to = minOf(end, highlight.end)
+            if (from >= to) {
+                return@forEach
+            }
+            val array = result ?: arrayOfNulls<CharStyle>(length).also { result = it }
+            for (index in from until to) {
+                val offset = index - start
+                array[offset] = array[offset]?.withBookmark(highlight.charStyle)
+                    ?: highlight.charStyle
+            }
+        }
+        return result
+    }
+
+    /**
+     * 把命中本行的书签高亮并进段落样式数组。
+     *
+     * 书签区间是**章节绝对偏移**，样式数组是**段落文本下标**，两者按
+     * `段落下标 = lineStart + (章节偏移 - chapterOffset)` 换算。跨行/跨页的长高亮
+     * 在每一行各自裁一次，行外的部分自然落到后续行的调用里。
+     *
+     * 与规则高亮用 [CharStyle.withBookmark] 合并：书签写的是**专用字段**（bookmarkBgColor /
+     * bookmarkUnderlineMode），规则字段一个都不动，所以「规则波浪线 + 手划波浪线」这类
+     * 同款叠加也能同时画出来，不会互相覆盖。规则的留白与行距同样不受影响，
+     * 不会改变已完成的测量与断行。
+     *
+     * @param chapterOffset 本行首字符的章节绝对偏移（见 [chapterOffsetOf]）
+     * @param lineStart 本行在段落文本中的起始下标
+     * @param lineEnd 本行在段落文本中的结束下标（不含）
+     * @return 合并后的样式数组；无任何命中时原样返回入参（可能是 null）
+     */
+    private fun mergeBookmarkStyles(
+        charStyles: Array<CharStyle?>?,
+        textLength: Int,
+        chapterOffset: Int,
+        lineStart: Int,
+        lineEnd: Int,
+    ): Array<CharStyle?>? {
+        if (chapterHighlights.isEmpty()) return charStyles
+        if (textLength <= 0 || lineEnd <= lineStart) return charStyles
+        var result = charStyles
+        chapterHighlights.forEach { highlight ->
+            // 用 Long 做偏移换算：跨章高亮的 end 是 Int.MAX_VALUE，直接加会溢出成负数
+            val start = (lineStart + (highlight.start.toLong() - chapterOffset))
+                .coerceIn(lineStart.toLong(), lineEnd.toLong()).toInt()
+            val end = (lineStart + (highlight.end.toLong() - chapterOffset))
+                .coerceIn(lineStart.toLong(), lineEnd.toLong()).toInt()
+            if (start >= end) return@forEach
+            val active = result ?: arrayOfNulls<CharStyle>(textLength).also { result = it }
+            val style = highlight.charStyle
+            for (index in start until end) {
+                active[index] = active[index]?.withBookmark(style) ?: style
+            }
+        }
+        return result
+    }
+
+    /**
+     * 把「备注气泡让位」写进划线末字符的样式里（问题 #10 的根治点）。
+     *
+     * 这里只写宽度，不建 [BookmarkNoteMark]：气泡坐标要等这一行排完才有 `height`，
+     * 由 [`collectNoteMarks`] 事后补。两件事共用同一份 [noteMarkAnchors]，
+     * 所以「让位发生在哪个字符」与「气泡挂在哪个字符」必然一致。
+     *
+     * 旧实现只在绘制期 `translate` 后文，排版期仍按满宽排字，行末标识会把后面几个字
+     * 顶出画布再被 `clipRect` 裁掉。让位一旦参与断行，这一行会自己少排一个字，
+     * 气泡落进真实空档，末字也不会丢。
+     *
+     * **只应在断行之前调用一次**（[setTypeText] 里 `widthsArray` 之前），入参是整段
+     * 而非单行：逐行循环里那时断行早已完成，再写只影响列坐标、不影响这一行放得下几个字。
+     * 正因如此 [mergeBookmarkStyles] 不再调用本函数——那里的 `withBookmark` 会用
+     * `maxOf` 保住已写好的让位量。
+     *
+     * @return 可能新分配的样式数组；没有任何锚点落在本段时原样返回，零分配
+     */
+    private fun applyNoteMarkSpacing(
+        charStyles: Array<CharStyle?>?,
+        textLength: Int,
+        chapterOffset: Int,
+        lineStart: Int,
+        lineEnd: Int,
+    ): Array<CharStyle?>? {
+        if (noteMarkAnchors.isEmpty()) return charStyles
+        var result = charStyles
+        // 注意：入参可能是 null，而 [BodyHighlightStyles.stylesAt] 在整段没有任何规则样式时
+        // 也返回 null（最常见的情形——只有划线、没配高亮规则）。这条路径下必须自己建数组，
+        // 否则「有备注的那一行」恰恰是唯一漏掉让位的一行。
+        val spacer = BookmarkNoteMark.spacerWidthPx()
+        noteMarkAnchors.forEach { anchor ->
+            // anchor.end 是左闭右开边界，锚点字符是 end - 1；本行内偏移 = 锚点 - 章节偏移
+            val index = lineStart + (anchor.end.toLong() - 1 - chapterOffset).toInt()
+            if (index !in lineStart until lineEnd) return@forEach
+            if (index < 0 || index >= textLength) return@forEach
+            val active = result ?: arrayOfNulls<CharStyle>(textLength).also { result = it }
+            // 该字符原本可能没有样式（正文普通字），这里现造一个只带让位量的样式
+            active[index] = (active[index] ?: CharStyle()).copy(noteMarkSpacer = spacer)
+        }
+        return result
+    }
+
+    /**
+     * 书签高亮的渲染样式。
+     *
+     * 背景色统一压到 [HIGHLIGHT_BG_ALPHA] 透明度：书签色是不透明的荧光色，
+     * 直接铺满会把正文压得看不清；半透明叠在页面背景上才是荧光笔的观感，
+     * 且与夜间模式共用同一套取值（深色底上叠亮色同样读得清）。
+     */
+    private fun bookmarkCharStyle(style: Int, color: Int): CharStyle {
+        return when (style) {
+            Bookmark.STYLE_UNDERLINE -> CharStyle(
+                bookmarkUnderlineMode = 1,
+                bookmarkUnderlineColor = color,
+                bookmarkUnderlineWidth = BOOKMARK_UNDERLINE_WIDTH,
+            )
+
+            Bookmark.STYLE_WAVY_UNDERLINE -> CharStyle(
+                // 绘制层（TextLine.drawBookmarkUnderlineSegment）按 Bookmark.STYLE_* 枚举分派，
+                // 这里必须用同一套常量。写死 3 会落到 else 兜底的实线分支，
+                // 表现就是「选了波浪线却画成直线」（问题 #9）。
+                bookmarkUnderlineMode = Bookmark.STYLE_WAVY_UNDERLINE,
+                bookmarkUnderlineColor = color,
+                bookmarkUnderlineWidth = BOOKMARK_WAVY_UNDERLINE_WIDTH,
+            )
+
+            else -> CharStyle(
+                bookmarkBgColor = (color and 0x00FFFFFF) or (HIGHLIGHT_BG_ALPHA shl 24),
+            )
+        }
+    }
+
+    /**
+     * 书签 → 本章的渲染区间。返回 null 表示这条书签在本章不需要渲染
+     * （脏数据、位置书签、或区间没覆盖到本章）。
+     */
+    private fun Bookmark.toCompiledHighlight(chapterIndex: Int): CompiledBookmarkHighlight? {
+        if (!isTextHighlight || !coversChapter(chapterIndex)) return null
+        val start = highlightStartIn(chapterIndex)
+        val end = highlightEndIn(chapterIndex)
+        if (end <= start) return null
+        return CompiledBookmarkHighlight(start, end, bookmarkCharStyle(highlightStyle, highlightColor))
+    }
+
+    /**
+     * 带备注的书签 → 本章的标识锚点区间。
+     *
+     * 与 [toCompiledHighlight] 分开是有意的：渲染只要区间和样式，
+     * 而标识除区间外还要 [Bookmark.time]（点击据此定位记录）和原始颜色（标识要与划线同色，
+     * 而渲染用的样式已经把背景压成半透明、下划线则完全不含背景色）。
+     * 所以标识这条链自己带书签本体，不从 [CompiledBookmarkHighlight] 反推。
+     *
+     * 只保留 `content` 非空的高亮：备注为空时末端不该出现标识，
+     * 否则纯高亮的页面右侧会挂满点不到任何备注的三角。
+     */
+    private class NoteMarkAnchor(
+        val time: Long,
+        val color: Int,
+        val end: Int,
+    )
+
+    /**
+     * 从高亮列表里挑出本行该挂的标识。
+     *
+     * 调用点在 `upTopBottom` **之后**：`TextLine.height` 是 `lineBottom - lineTop`，
+     * 两者都由 `upTopBottom` 设置，之前算出来的行盒高度是 0，标识会贴到行顶。
+     *
+     * 一行只挂一个标识（[TextLine.noteMark] 是单值字段）：同一行有两条带备注的划线时
+     * 取结束位置更靠后的那条——它是"这一行最后结束的高亮"，视觉上更接近行尾，
+     * 也不会因为多条挤在一起谁都点不准。前一条的备注仍可从文字高亮本身点开。
+     */
+    private fun collectNoteMarks(textLine: TextLine, anchors: List<NoteMarkAnchor>) {
+        if (anchors.isEmpty()) return
+        val lineStartPosition = textLine.chapterPosition
+        // 段末行要额外算上换行符占的那个章节偏移：calcTextLinePosition 对
+        // isParagraphEnd 的行做了 +1，这个偏移不属于任何一行的字符区间。
+        // 用户选中整段时书签的 end 正好落在它上面，不补这一格整条标识都会丢
+        // （下一行的 chapterPosition 已跨过它，end > lineStart 也不再成立）。
+        val lineEndPosition = lineStartPosition + textLine.charSize +
+            if (textLine.isParagraphEnd) 1 else 0
+        var best: NoteMarkAnchor? = null
+        for (index in anchors.indices) {
+            val anchor = anchors[index]
+            if (anchor.end <= lineStartPosition || anchor.end > lineEndPosition) continue
+            // 局部 val 中转一下：best 在循环里被赋值，直接判空拿不到智能转换
+            val current = best
+            if (current == null || anchor.end > current.end) best = anchor
+        }
+        val anchor = best ?: return
+        // offsetInLine 可能比 charSize 大 1（上面补的换行格），此时列累加找不到终点，
+        // noteMarkTipX 会退到行末——正是段末行该有的位置
+        val tipX = noteMarkTipX(textLine, anchor.end - lineStartPosition) ?: return
+        val size = BookmarkNoteMark.SIZE_DP.dpToPx()
+        // 贴着行盒下沿（与 NG 的 lineBottom - markerSize 等价，这里是行内坐标系）
+        val top = (textLine.height - size).coerceAtLeast(0f)
+        val left = tipX + BookmarkNoteMark.GAP_DP.dpToPx()
+        val hitHalf = (BookmarkNoteMark.MIN_HIT_SIZE_DP.dpToPx() / 2f)
+            .coerceAtLeast(size / 2f)
+        val centerX = left + size / 2f
+        val centerY = top + size / 2f
+        textLine.noteMark = BookmarkNoteMark(
+            time = anchor.time,
+            color = anchor.color,
+            tipX = tipX,
+            left = left,
+            top = top,
+            size = size,
+            hitLeft = centerX - hitHalf,
+            hitTop = centerY - hitHalf,
+            hitRight = centerX + hitHalf,
+            hitBottom = centerY + hitHalf,
+        )
+    }
+
+    /**
+     * 算出标识尖角应有的 x（页面绝对坐标）。
+     *
+     * 与 NG 的 `textHighlightNoteEndpointX` 同一算法：沿本行列累加章节偏移，
+     * 找出高亮终点落在哪一列里，取那一列的 `end` 作为锚点。
+     *
+     * 累加用的 [textLengthInChapter] 与写入侧 `TextPage.getPosByLineColumn` 共用同一份实现，
+     * 保证「章节坐标 → 页面 x」和「选区 → 章节坐标」两个方向可逆：
+     * 行内图片在 `line.text` 里各占一个占位字符，只数文字列会让图片之后的标识整体左偏。
+     *
+     * @param offsetInLine 高亮终点相对本行行首的字符偏移（≥ 1，因为终点是左闭右开边界）
+     *
+     * 找不到时返回 null（终点落在图片列、或列区间算不准），此时宁可不画标识——
+     * 画错位置比不画更糟，会出现"标识指向别的字"的错觉。
+     */
+    private fun noteMarkTipX(textLine: TextLine, offsetInLine: Int): Float? {
+        if (offsetInLine <= 0) return null
+        var position = 0
+        textLine.columns.forEach { column ->
+            val length = column.textLengthInChapter()
+            val columnEnd = position + length
+            if (length > 0 && offsetInLine <= columnEnd) {
+                // 列 end 是字形右边缘，**不含**本字符的备注让位：两条路径都把让位加到了
+                // 下一个字符的起点上（text 路径 `x = x1 + lineSpacingAfter(..)`，
+                // HTML 路径 `currentX = col.end + spacer`），所以这里直接取 column.end
+                // 就是气泡应该开始的地方。
+                return column.end
+            }
+            position = columnEnd
+        }
+        // 本行的列里找不到对应终点：退到行末，保证标识至少贴着这一行
+        return textLine.lineEnd.takeIf { it > 0f }
+    }
+
+    /**
+     * 一条书签高亮在**某一章**内的渲染区间（章节绝对偏移，左闭右开）与样式快照。
+     *
+     * 跨章书签会在它覆盖的每一章各生成一条：首章从 `chapterPos` 起到章尾，
+     * 中间章整章，末章从章首到 `endChapterPos`（见 [Bookmark.highlightStartIn]）。
+     */
+    private class CompiledBookmarkHighlight(
+        val start: Int,
+        val end: Int,
+        val charStyle: CharStyle,
+    )
+    //endregion
+
     private fun applyHighlightRules(
         spannable: SpannableStringBuilder,
         isTitle: Boolean = false,
@@ -1641,11 +2226,27 @@ class TextChapterLayout(
         bodyHighlightStart: Int? = null,
     ) {
         // 整章样式数组按段落切片；无整章上下文时（标题、被图片分割的残段）就地扫描
-        val charStyles = if (!isTitle && bodyHighlightStyles != null && bodyHighlightStart != null) {
+        var charStyles = if (!isTitle && bodyHighlightStyles != null && bodyHighlightStart != null) {
             bodyHighlightStyles.stylesAt(bodyHighlightStart, text.length)
         } else {
             createHighlightStyles(text, isTitle)
         }
+        // 备注气泡让位必须赶在**断行之前**写进样式（问题 #10 的根治点）。
+        //
+        // 断行由下面 layoutWidthsArray 决定，它只看宽度、不看样式：
+        // 让位量晚一步写（旧位置在 mergeBookmarkStyles，那是逐行循环内）就只影响
+        // 后面加字符时的列坐标，不影响这一行放得下几个字——行末标识照样会把后文
+        // 顶出画布，再被绘制期的 clipRect 裁掉，表现为「有备注的那行末尾缺字」。
+        //
+        // 章节偏移取段落首字符的位置：本章前面已排完的字符数 + 本页已累积的长度，
+        // 与 calcTextLinePosition 写进 chapterPosition 的同一套坐标系。
+        charStyles = applyNoteMarkSpacing(
+            charStyles,
+            text.length,
+            chapterOffsetOf(stringBuilder.length),
+            0,
+            text.length,
+        )
         val widthsArray = allocateFloatArray(text.length)
         textPaint.getTextWidthsCompat(text, widthsArray, reviewCharWidth)
         adjustWidthsForHighlightFont(text, widthsArray, charStyles, textPaint)
@@ -1790,6 +2391,22 @@ class TextChapterLayout(
                 extractLineSpacing(charStyles, lineStart, lineEnd)
             // 命中行行距也要算进翻页判断，否则命中行落在页底时会被推到版面外看不见
             prepareNextPageIfNeed(durY + highlightLineTop + textHeight + highlightLineBottom)
+            // 书签文字高亮：按本行的章节绝对偏移把命中样式并进段落样式数组。
+            // 放在 prepareNextPageIfNeed 之后、calcTextLinePosition 之前：翻页会把整页移进
+            // textPages 并清空 stringBuilder，此后 stringBuilder.length 才是本行的页内偏移，
+            // 与紧接着 calcTextLinePosition 用到的值完全同一个（同公式、同入参、同调用时序），
+            // 所以算出来的偏移与写进 textLine.chapterPosition 的值必然相等。
+            // 标题行同样参与：标题也占章节偏移（calcTextLinePosition 对标题行一样编号），
+            // 选中标题生成的高亮按同一坐标系存，渲染也必须按同一坐标系读。
+            // 书签样式只带背景色/下划线，不带字体、字距与行距，因此上面已完成的测量、
+            // StaticLayout 断行与命中留白都不受影响（见 mergeBookmarkStyles）。
+            charStyles = mergeBookmarkStyles(
+                charStyles,
+                textLength = text.length,
+                chapterOffset = chapterOffsetOf(stringBuilder.length),
+                lineStart = lineStart,
+                lineEnd = lineEnd,
+            )
             // 本行命中字距实际占的宽度：两端对齐与标题对齐的基准都要含它，否则整行右侧溢出
             val lineMatchSpacing = charStyles.measureLineMatchSpacing(lineStart, lineEnd)
             val (words, widths) = measureTextSplit(lineText, widthsArray, lineStart)
@@ -1819,57 +2436,6 @@ class TextChapterLayout(
             // （行宽判断同样要含命中字距，留白是真实占位）
             val endSqueezeNeeded = endBleed > 0f &&
                 (visibleWidth - lineStartExtra - desiredWidth - lineMatchSpacing) < endBleed
-            // 行末落在九宫格气泡段里（匹配延续到下一行）：行末没有邻字可推（computeNeighborPush 的
-            // widthAdd 会落到下一行首字上，对本行无效）、也没有段末压缩可借。参考 MD3 分支：排版期
-            // 把角装饰宽度让出来——两端对齐按负 residual 压缩行宽、自然排列由 exceed 压回——
-            // 行末照常画出角，不再溢出正文列右边界被裁掉。预留量与绘制层外扩口径一致：
-            // min(角厚, 一个字宽) + 手动右间距（nineSliceSideWidth 已按字号夹一次）；
-            // 严格策略不外扩、不预留；段末行走上面的 endBleed 分支、标题走 titleEndExtra，都不重复算
-            val wrapEndBleed = if (!isTitle && lineIndex < layout.lineCount - 1 && lineEnd > lineStart) {
-                val endStyle = charStyles?.getOrNull(lineEnd - 1)
-                if (endStyle?.bgImage?.isNotEmpty() == true &&
-                    endStyle.bgBleedMode != HighlightRule.BLEED_STRICT
-                ) {
-                    TextLine.getBgBitmap(endStyle.bgImage)?.let { bitmap ->
-                        TextLine.nineSliceSideWidth(
-                            bitmap,
-                            endStyle.npLeft,
-                            endStyle.npRight,
-                            textPaint.textSize,
-                        )[1] + (endStyle.bgSpacingRight * textPaint.textSize).coerceAtLeast(0f)
-                    } ?: 0f
-                } else {
-                    0f
-                }
-            } else {
-                0f
-            }
-            // 行首落在九宫格气泡段里（续行行首）：行首没有邻字可推（computeNeighborPush 的
-            // widthAdd 落在上一行末字上，对本行无效），强制策略的左角会溢出正文列左边界被裁掉。
-            // 参考 MD3 分支：把行内容整体右移左角宽——两端对齐把右移量同步补进 desiredWidth
-            // （行尾仍落在正文列右边界，行内容被压缩让位）、自然排列超出时由 exceed 压回。
-            // 预留量 = min(左角厚, 一个字宽) + 手动左间距，与绘制层强制外扩口径一致；
-            // 智能策略行首只外扩 0.1em 最小兜底量（不随预留变大）、严格策略不外扩，都不需要预留；
-            // 段首行（lineStart == 0）的行首匹配由 lineStartAdd / indentAdd 机制负责，不在这里重复算
-            val wrapStartBleed = if (!isTitle && lineStart > 0) {
-                val startStyle = charStyles?.getOrNull(lineStart)
-                if (startStyle?.bgImage?.isNotEmpty() == true &&
-                    startStyle.bgBleedMode == HighlightRule.BLEED_FORCE
-                ) {
-                    TextLine.getBgBitmap(startStyle.bgImage)?.let { bitmap ->
-                        TextLine.nineSliceSideWidth(
-                            bitmap,
-                            startStyle.npLeft,
-                            startStyle.npRight,
-                            textPaint.textSize,
-                        )[0] + (startStyle.bgSpacingLeft * textPaint.textSize).coerceAtLeast(0f)
-                    } ?: 0f
-                } else {
-                    0f
-                }
-            } else {
-                0f
-            }
             when (lineIndex) {
                 0 if layout.lineCount > 1 && !isTitle && isFirstLine -> {
                     // 多行的第一行 非标题
@@ -1877,7 +2443,6 @@ class TextChapterLayout(
                         book, absStartX, textLine, words, textPaint,
                         desiredWidth, lineMatchSpacing, widths, srcList, clickList, charStyles, lineStart,
                         lineStartExtra,
-                        wrapEndBleed,
                     )
                 }
                 layout.lineCount - 1 -> {
@@ -1898,9 +2463,8 @@ class TextChapterLayout(
                             else -> lineStartExtra
                         }
                     } else {
-                        // 单行正文段落同样可能吃到行首匹配的整行右移；
-                        // 行首落在气泡段内时整体右移 wrapStartBleed 让出左角（下方两个分支共用）
-                        (if (lineIndex == 0) lineStartExtra else 0f) + wrapStartBleed
+                        // 单行正文段落同样可能吃到行首匹配的整行右移
+                        if (lineIndex == 0) lineStartExtra else 0f
                     }
                     if (!isTitle && textFullJustify && endSqueezeNeeded) {
                         // 末行右端放不下段末外扩：走两端对齐的压缩分布。addCharsToLineMiddle 的
@@ -1940,17 +2504,12 @@ class TextChapterLayout(
                     } else {
                         // 中间行；续段（被图片分割出的残段）首行没有缩进、同样可能吃到行首匹配的
                         // 整行右移，desiredWidth 同步补上右移量、命中字距一并补上，
-                        // 让行尾仍落在正文列右边界（留白已参与自然换行，不允许再压负 residual）；
-                        // 行首/行末落在气泡段内时再补各自的预留量（行首右移让出左角、行末压缩让出
-                        // 右角），都是刻意的负 residual（行首/行末没有邻字可推）
+                        // 让行尾仍落在正文列右边界（留白已参与自然换行，不允许再压负 residual）
                         addCharsToLineMiddle(
                             book, absStartX, textLine, words, textPaint,
-                            desiredWidth + lineStartExtra + wrapStartBleed + lineMatchSpacing,
-                            lineStartExtra + wrapStartBleed,
+                            desiredWidth + lineStartExtra + lineMatchSpacing, lineStartExtra,
                             widths, srcList, clickList, charStyles, lineStart,
-                            clampNegativeResidual = lineMatchSpacing > 0f &&
-                                wrapEndBleed <= 0f && wrapStartBleed <= 0f,
-                            wrapEndBleed = wrapEndBleed,
+                            clampNegativeResidual = lineMatchSpacing > 0f,
                         )
                     }
                 }
@@ -1962,6 +2521,12 @@ class TextChapterLayout(
             stringBuilder.append(lineText)
             // 上留白把整行下移，下留白加在行后：命中行与上下行之间留出空白，行盒本身高度不变
             textLine.upTopBottom(durY + highlightLineTop, textHeight, fontMetrics)
+            // 备注标识必须在这里算：height = lineBottom - lineTop，全部由上一行的
+            // upTopBottom 设置，之前算出来的行盒高度还是 0，标识会贴到行顶。
+            // 也必须早于 addLine：addLine 之后这一行已经进了页，改它要额外触发重绘。
+            if (noteMarkAnchors.isNotEmpty()) {
+                collectNoteMarks(textLine, noteMarkAnchors)
+            }
             textLine.useTitleLineSpacing = useTitleLineSpacing
             val textPage = pendingTextPage
             textPage.addLine(textLine)
@@ -2047,15 +2612,12 @@ class TextChapterLayout(
         lineStart: Int,
         /** 行首匹配让出的外扩量：整行右移让出背景（与标题左对齐同理，正文仅无缩进的段首会出现） **/
         startExtra: Float = 0f,
-        /** 行末落在气泡段内时预留的角装饰宽度（见调用方 wrapEndBleed） **/
-        wrapEndBleed: Float = 0f,
     ) {
         var x = startExtra
         if (!textFullJustify) {
             addCharsToLineNatural(
                 book, absStartX, textLine, words,
                 x, true, textWidths, srcList, clickList, charStyles, lineStart,
-                extraRightMargin = wrapEndBleed,
             )
             return
         }
@@ -2085,8 +2647,7 @@ class TextChapterLayout(
                 // （有缩进时 startExtra 恒为 0，缩进路径不受影响）
                 desiredWidth + startExtra + lineMatchSpacing, x, textWidths1, srcList, clickList,
                 charStyles, lineStart + bodyIndent.length,
-                clampNegativeResidual = lineMatchSpacing > 0f && wrapEndBleed <= 0f,
-                wrapEndBleed = wrapEndBleed,
+                clampNegativeResidual = lineMatchSpacing > 0f,
             )
         }
     }
@@ -2120,23 +2681,17 @@ class TextChapterLayout(
          * endSqueezeNeeded 分支），所以默认保持旧行为、由调用方决定。
          */
         clampNegativeResidual: Boolean = false,
-        /** 行末落在气泡段内时预留的角装饰宽度：两端对齐按负 residual 压缩行宽让出，
-         *  自然排列由 exceed 压回（见调用方 wrapEndBleed 的注释） */
-        wrapEndBleed: Float = 0f,
     ) {
         if (!textFullJustify) {
             addCharsToLineNatural(
                 book, absStartX, textLine, words,
                 startX, false, textWidths, srcList,
                 clickList, charStyles, lineStart,
-                extraRightMargin = wrapEndBleed,
             )
             return
         }
-        // 行末预留量让 residual 额外变负：两端对齐把行压缩 wrapEndBleed 宽，行尾正好落在
-        // 正文列右边界 - wrapEndBleed，气泡右缘（文字 + 外扩）完整落在列内不被裁掉
-        val residualWidth = (visibleWidth - desiredWidth - wrapEndBleed).let {
-            if (clampNegativeResidual && wrapEndBleed <= 0f) it.coerceAtLeast(0f) else it
+        val residualWidth = (visibleWidth - desiredWidth).let {
+            if (clampNegativeResidual) it.coerceAtLeast(0f) else it
         }
         val spaceSize = words.count { it == " " }
         textLine.startX = absStartX + startX
@@ -2203,8 +2758,6 @@ class TextChapterLayout(
         clickList: LinkedList<String?>?,
         charStyles: Array<CharStyle?>?,
         lineStart: Int,
-        /** 行末落在气泡段内时预留的角装饰宽度（见调用方 wrapEndBleed） */
-        extraRightMargin: Float = 0f,
     ) {
         val indentLength = paragraphIndent.length
         var x = startX
@@ -2235,7 +2788,7 @@ class TextChapterLayout(
                 textLine.indentWidth = x
             }
         }
-        exceed(absStartX, textLine, words, extraRightMargin)
+        exceed(absStartX, textLine, words)
     }
 
     /**
@@ -2275,6 +2828,10 @@ class TextChapterLayout(
         val bgSpacingTop = style?.bgSpacingTop ?: 0f
         val bgSpacingBottom = style?.bgSpacingBottom ?: 0f
         val fontPath = style?.font.orEmpty()
+        val bookmarkBgColor = style?.bookmarkBgColor
+        val bookmarkUnderlineMode = style?.bookmarkUnderlineMode ?: 0
+        val bookmarkUnderlineColor = style?.bookmarkUnderlineColor ?: 0
+        val bookmarkUnderlineWidth = style?.bookmarkUnderlineWidth ?: 1.5f
         val column = when {
             !srcList.isNullOrEmpty() && (char == srcReplaceStr || char == reviewStr) -> {
                 val src = srcList.removeFirst()
@@ -2290,6 +2847,10 @@ class TextChapterLayout(
                     src = src,
                     click = click,
                     isAnimated = isAnimated,
+                    // 段评身份直接取自「src 是气泡协议」这一既成事实 + 原始 click 脚本，
+                    // 不需要额外的并行链表：气泡的 click 从书源解析时就已经在 clickList 里。
+                    // 非气泡（普通小图/gif）一律留 null，否则它们会被当成段评入口。
+                    reviewKey = if (isBubble) click?.takeIf { it.isNotBlank() } else null,
                 )
             }
 //            isLineEnd && char == ChapterProvider.reviewChar -> {
@@ -2326,6 +2887,10 @@ class TextChapterLayout(
                     bgSpacingTop = bgSpacingTop,
                     bgSpacingBottom = bgSpacingBottom,
                     fontPath = fontPath,
+                    bookmarkBgColor = bookmarkBgColor,
+                    bookmarkUnderlineMode = bookmarkUnderlineMode,
+                    bookmarkUnderlineColor = bookmarkUnderlineColor,
+                    bookmarkUnderlineWidth = bookmarkUnderlineWidth,
                 )
             }
         }
@@ -2335,13 +2900,7 @@ class TextChapterLayout(
     /**
      * 超出边界处理
      */
-    private fun exceed(
-        absStartX: Int,
-        textLine: TextLine,
-        words: List<String>,
-        /** 行末落在气泡段内时预留的角装饰宽度：行尾连同它一起压回正文列右边界内（参考 MD3 分支） */
-        extraRightMargin: Float = 0f,
-    ) {
+    private fun exceed(absStartX: Int, textLine: TextLine, words: List<String>) {
         var size = words.size
         if (size < 2) return
         val visibleEnd = absStartX + visibleWidth
@@ -2354,7 +2913,7 @@ class TextChapterLayout(
         } else {
             columns.last()
         }
-        val endX = endColumn.end.roundToInt() + extraRightMargin.roundToInt()
+        val endX = endColumn.end.roundToInt()
         if (endX > visibleEnd) {
             textLine.exceed = true
             val cc = (endX - visibleEnd) / size
@@ -2517,13 +3076,21 @@ class TextChapterLayout(
      *
      * 命中段首字符带左侧留白、尾字符带右侧留白（描边拆开是为了让留白落在命中段外侧，
      * 而不是挤进命中段内部）；重叠规则同一侧取较大值。
+     *
+     * 备注气泡让位（问题 #10）也走这条通道：让位量并进 `after[锚点字符]`，于是
+     * ①StaticLayout 断行时该字符多占 16dp，这一行自己少排一个字；②建列时
+     * `charRight` 会把这段留白剥掉，背景色不会被撑宽。与规则命中字距同构，
+     * 所以不需要新的 Span 类型，也不需要新的成员数组。
+     *
+     * @param baseOffset 本片段首字符的章节绝对偏移（[chapterOffsetOf]），
+     *   用于把 [noteMarkAnchors] 的章节坐标折算成 Spanned 下标
      */
-    private fun applyMatchLetterSpacing(spanned: Spannable) {
+    private fun applyMatchLetterSpacing(spanned: Spannable, baseOffset: Int) {
         matchSpacingBefore = null
         matchSpacingAfter = null
         val spans = spanned.getSpans(0, spanned.length, HighlightStyleSpan::class.java)
             .filter { it.letterSpacingBefore > 0f || it.letterSpacingAfter > 0f }
-        if (spans.isEmpty()) return
+        if (spans.isEmpty() && noteMarkAnchors.isEmpty()) return
         val before = FloatArray(spanned.length)
         val after = FloatArray(spanned.length)
         spans.forEach { span ->
@@ -2534,6 +3101,17 @@ class TextChapterLayout(
             val lastIndex = end - 1
             if (lastIndex in after.indices && span.letterSpacingAfter > after[lastIndex]) {
                 after[lastIndex] = span.letterSpacingAfter
+            }
+        }
+        // 备注气泡：锚点字符右侧让出气泡+两侧空隙。anchor.end 是左闭右开边界，
+        // 锚点字符是 end - 1，换算到本片段下标要减掉片段首字符的章节偏移
+        if (noteMarkAnchors.isNotEmpty()) {
+            val spacer = BookmarkNoteMark.spacerWidthPx()
+            noteMarkAnchors.forEach { anchor ->
+                val index = (anchor.end.toLong() - 1 - baseOffset)
+                if (index < 0 || index >= spanned.length) return@forEach
+                val i = index.toInt()
+                if (spacer > after[i]) after[i] = spacer
             }
         }
         for (index in before.indices) {
@@ -3110,6 +3688,25 @@ class TextChapterLayout(
     private companion object {
         /** 气泡 js 执行的最大并发数，防止瞬时请求压垮书源服务器（见 preprocessBubbleJs 注释） */
         private const val BUBBLE_JS_MAX_CONCURRENCY = 2
+
+        /** 书签背景高亮的透明度（约 40%），见 [bookmarkCharStyle] */
+        private const val HIGHLIGHT_BG_ALPHA = 0x66
+
+        /** 书签实线下划线宽度（dp），对齐 NG `ContentTextView` 的 2.dpToPx() */
+        private const val BOOKMARK_UNDERLINE_WIDTH = 2f
+
+        /**
+         * 书签波浪下划线宽度（dp）。
+         *
+         * 取 1.2f，与绘制层 [io.legado.app.ui.book.read.page.entities.TextLine] 的
+         * `BookmarkWavyStrokeWidth = 1.2f` 严格一致。
+         *
+         * 旧值是照抄 NG 的 1.8f，但绘制层会无条件用 1.2f 覆盖 `paint.strokeWidth`
+         * （波浪线笔画必须明显细于振幅 2.4dp，否则波形被粗线填满、看着就是一条直线）。
+         * 两边不一致时这个常量只是一颗会误导人的死值 —— 谁按 1.8f 去推算振幅或行盒
+         * 让位量，都会算错。
+         */
+        private const val BOOKMARK_WAVY_UNDERLINE_WIDTH = 1.2f
         val FORCED_BUBBLE_TEXT_REGEX = Regex(
             """<text\b[^>]*>(.*?)</text>""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),

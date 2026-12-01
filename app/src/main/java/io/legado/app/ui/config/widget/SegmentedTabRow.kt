@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -31,8 +32,12 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlin.math.roundToInt
+
+/** [SegmentedTabRow] 的默认轨道外边距：左右留给页面内边距，上下与相邻内容拉开 */
+private val defaultSegmentedTabPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
 
 /**
  * 胶囊分段 Tab 行（滑动指示器版）。
@@ -54,6 +59,8 @@ import kotlin.math.roundToInt
  * @param onTabClick Tab 点击回调
  * @param labelText Tab 标签文本
  * @param iconContent Tab 图标内容（可选，tint 跟随选中态切换）
+ * @param height 轨道高度（默认 48dp；并进顶栏等紧凑场景可下调）
+ * @param contentPadding 轨道自身外边距（默认水平 16dp / 垂直 8dp）
  */
 @Composable
 fun <T> SegmentedTabRow(
@@ -62,7 +69,9 @@ fun <T> SegmentedTabRow(
     onTabClick: (T) -> Unit,
     modifier: Modifier = Modifier,
     labelText: @Composable (T) -> String,
-    iconContent: (@Composable (T) -> Unit)? = null
+    iconContent: (@Composable (T) -> Unit)? = null,
+    height: Dp = 48.dp,
+    contentPadding: PaddingValues = defaultSegmentedTabPadding,
 ) {
     require(tabs.isNotEmpty()) { "tabs must not be empty" }
 
@@ -86,9 +95,10 @@ fun <T> SegmentedTabRow(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .height(48.dp)
-            .clip(RoundedCornerShape(24.dp))
+            .padding(contentPadding)
+            .height(height)
+            // 圆角取半高，胶囊外形随 height 自适应：压低高度时圆角同步收小，不会变成「矮胖圆角块」
+            .clip(RoundedCornerShape(height / 2))
             .background(containerColor.copy(alpha = containerAlpha))
             .onSizeChanged { trackWidth = with(density) { it.width.toDp() } }
     ) {

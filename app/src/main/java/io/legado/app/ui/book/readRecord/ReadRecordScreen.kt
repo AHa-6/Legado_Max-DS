@@ -49,6 +49,7 @@ import io.legado.app.ui.widget.components.navigationBarBottomInset
 import io.legado.app.ui.widget.components.swipe.SwipeActionContainer
 import io.legado.app.ui.widget.components.swipe.rememberSwipeDeleteAction
 import io.legado.app.utils.formatReadDuration
+import io.legado.app.utils.startActivity
 import com.bumptech.glide.request.target.CustomTarget
 import com.bumptech.glide.request.transition.Transition
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -414,6 +415,7 @@ fun ReadRecordScreen(
                             currentStreak = state.currentStreak,
                             longestStreak = state.longestStreak,
                             bookCount = state.latestRecords.size,
+                            onClick = { context.startActivity<ReadAchievementActivity>() }
                         )
                     }
 

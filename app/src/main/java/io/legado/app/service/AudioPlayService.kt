@@ -68,11 +68,20 @@ import splitties.systemservices.wifiManager
 class AudioPlayService : BaseService(),
     AudioManager.OnAudioFocusChangeListener,
     Player.Listener {
-
     companion object {
         @JvmStatic
         var isRun = false
             private set
+
+        /**
+         * 播放进度快照。与朗读进度共用同一套形态定义（[ReadAloudProgress]），
+         * 有声书走 TIME 形态，UI 侧用同一个面板渲染，不必为「听书/朗读」写两套条。
+         */
+        @Volatile
+        @JvmStatic
+        var audioProgress: ReadAloudProgress? = null
+            private set
+
 
         @JvmStatic
         var pause = true
@@ -364,6 +373,25 @@ class AudioPlayService : BaseService(),
     }
 
     /**
+     * 发布有声书播放进度。位置与总长都是毫秒；总长未知时不发，
+     * 避免 UI 拿着 total=0 的画出一条永远满格的条。
+     */
+    private fun publishAudioProgress(duration: Int) {
+        val total = duration.takeIf { it > 0 } ?: lastDuration.takeIf { it > 0 } ?: return
+        val position = exoPlayer.currentPosition
+            .coerceIn(0L, total.toLong())
+            .toInt()
+        val snapshot = ReadAloudProgress(
+            chapterIndex = AudioPlay.durChapterIndex,
+            position = position,
+            total = total,
+            kind = ReadAloudProgress.Kind.TIME
+        )
+        audioProgress = snapshot
+        postEvent(EventBus.AUDIO_PROGRESS_SNAPSHOT, snapshot)
+    }
+
+    /**
      * 调节进度
      */
     private fun adjustProgress(position: Int) {
@@ -518,6 +546,7 @@ class AudioPlayService : BaseService(),
                     lastDuration = duration
                     postEvent(EventBus.AUDIO_SIZE, duration)
                 }
+                publishAudioProgress(duration)
                 val now = System.currentTimeMillis()
                 if (now - lastMediaSessionUpdate >= 1000L) {
                     lastMediaSessionUpdate = now

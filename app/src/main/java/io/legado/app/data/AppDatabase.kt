@@ -9,7 +9,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
-import io.legado.app.data.dao.AutoTaskRuleDao
+import io.legado.app.data.dao.AiChapterPurifyRecordDao
 import io.legado.app.data.dao.BookChapterDao
 import io.legado.app.data.dao.BookDao
 import io.legado.app.data.dao.BookGroupDao
@@ -38,6 +38,7 @@ import io.legado.app.data.dao.TxtTocRuleDao
 import io.legado.app.data.dao.UrlRecordDao
 import io.legado.app.data.dao.DirectLinkUploadRuleDao
 import io.legado.app.data.dao.UploadHistoryDao
+import io.legado.app.data.entities.AiChapterPurifyRecord
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookGroup
@@ -71,13 +72,13 @@ import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.data.entities.UploadHistory
 import io.legado.app.data.entities.UrlRecord
 import io.legado.app.help.DefaultData
-import io.legado.app.model.AutoTaskRule
+import org.intellij.lang.annotations.Language
 import splitties.init.appCtx
 import java.util.Locale
 
 val appDb by lazy {
     Room.databaseBuilder(appCtx, AppDatabase::class.java, AppDatabase.DATABASE_NAME)
-        .fallbackToDestructiveMigrationFrom(false, 1, 2, 3, 4, 5, 6, 7, 8, 9)
+        .fallbackToDestructiveMigrationFrom(false, 1, 2, 3, 4, 5, 6, 7, 8, 9)  
         .addMigrations(*DatabaseMigrations.migrations)
         .allowMainThreadQueries()
         .addCallback(AppDatabase.dbCallback)
@@ -87,8 +88,7 @@ val appDb by lazy {
 @Database(
     version = 103,
     exportSchema = true,
-    entities = [
-        Book::class, BookGroup::class, BookSource::class, BookChapter::class,
+    entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
         RssSource::class, Bookmark::class, RssArticle::class, RssReadRecord::class,
         RssStar::class, TxtTocRule::class, ReadRecord::class, ReadRecordDetail::class,
@@ -97,8 +97,8 @@ val appDb by lazy {
         UrlRecord::class, DirectLinkUploadRule::class, UploadHistory::class,
         CoverGalleryGroup::class, CoverGalleryImage::class, SourceRecycleBin::class,
         HomepageModule::class, HomepageCustomSet::class,
-        AutoTaskRule::class,
-    ],
+        // AI 整章净化记录（移植自阅读C）：按 bookUrl + chapterIndex 存指纹与已处理类型
+        AiChapterPurifyRecord::class],
     views = [BookSourcePart::class],
     autoMigrations = [
         AutoMigration(from = 43, to = 44),
@@ -153,11 +153,10 @@ val appDb by lazy {
         AutoMigration(from = 92, to = 93),
         AutoMigration(from = 93, to = 94),
         AutoMigration(from = 94, to = 95),
-        // 101：book_sources 新增可空列 mainJs（单文件 JS 书源主脚本），自动迁移
-        AutoMigration(from = 100, to = 101),
-        // 103：auto_task_rules 定时任务规则表，自动迁移
-        AutoMigration(from = 102, to = 103),
-    ],
+        AutoMigration(from = 101, to = 102),
+        // 103：仅对齐上游版本号，无表结构变更（AutoTask 已移除，不再引入）
+        AutoMigration(from = 102, to = 103)
+    ]
 )
 abstract class AppDatabase : RoomDatabase() {
 
@@ -189,7 +188,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract val coverGalleryDao: CoverGalleryDao
     abstract val homepageModuleDao: HomepageModuleDao
     abstract val homepageCustomSetDao: HomepageCustomSetDao
-    abstract val autoTaskRuleDao: AutoTaskRuleDao
+    abstract val aiChapterPurifyRecordDao: AiChapterPurifyRecordDao
 
     companion object {
 
@@ -224,34 +223,34 @@ abstract class AppDatabase : RoomDatabase() {
                 // 逐个包裹 try-catch 确保单个失败不影响后续流程。
 
                 val bookGroupSqls = listOf(
-                    """insert into book_groups(groupId, groupName, 'order', show)
+                    """insert into book_groups(groupId, groupName, 'order', show) 
                         select ${BookGroup.IdAll}, '全部', -10, 1
                         where not exists (select * from book_groups where groupId = ${BookGroup.IdAll})"""
                         .trimIndent(),
-                    """insert into book_groups(groupId, groupName, 'order', enableRefresh, show)
+                    """insert into book_groups(groupId, groupName, 'order', enableRefresh, show) 
                         select ${BookGroup.IdLocal}, '本地', -9, 0, 1
                         where not exists (select * from book_groups where groupId = ${BookGroup.IdLocal})"""
                         .trimIndent(),
-                    """insert into book_groups(groupId, groupName, 'order', show)
+                    """insert into book_groups(groupId, groupName, 'order', show) 
                         select ${BookGroup.IdAudio}, '音频', -8, 1
                         where not exists (select * from book_groups where groupId = ${BookGroup.IdAudio})"""
                         .trimIndent(),
-                    """insert into book_groups(groupId, groupName, 'order', show)
+                    """insert into book_groups(groupId, groupName, 'order', show) 
                         select ${BookGroup.IdNetNone}, '网络未分组', -7, 1
                         where not exists (select * from book_groups where groupId = ${BookGroup.IdNetNone})"""
                         .trimIndent(),
-                    """insert into book_groups(groupId, groupName, 'order', show)
+                    """insert into book_groups(groupId, groupName, 'order', show) 
                         select ${BookGroup.IdLocalNone}, '本地未分组', -6, 0
                         where not exists (select * from book_groups where groupId = ${BookGroup.IdLocalNone})"""
                         .trimIndent(),
-                    """insert into book_groups(groupId, groupName, 'order', show)
+                    """insert into book_groups(groupId, groupName, 'order', show) 
                         select ${BookGroup.IdVideo}, '视频', -5, 1
                         where not exists (select * from book_groups where groupId = ${BookGroup.IdVideo})"""
                         .trimIndent(),
-                    """insert into book_groups(groupId, groupName, 'order', show)
+                    """insert into book_groups(groupId, groupName, 'order', show) 
                         select ${BookGroup.IdError}, '更新失败', -1, 1
                         where not exists (select * from book_groups where groupId = ${BookGroup.IdError})"""
-                        .trimIndent(),
+                        .trimIndent()
                 )
                 for (sql in bookGroupSqls) {
                     try {
@@ -266,7 +265,7 @@ abstract class AppDatabase : RoomDatabase() {
                     "update book_sources set loginUi = null where loginUi = 'null'",
                     "update rssSources set loginUi = null where loginUi = 'null'",
                     "update httpTTS set loginUi = null where loginUi = 'null'",
-                    "update httpTTS set concurrentRate = '0' where concurrentRate is null",
+                    "update httpTTS set concurrentRate = '0' where concurrentRate is null"
                 )
                 for (sql in cleanupSqls) {
                     try {
@@ -290,7 +289,7 @@ abstract class AppDatabase : RoomDatabase() {
                                 db.insert(
                                     "keyboardAssists",
                                     SQLiteDatabase.CONFLICT_REPLACE,
-                                    contentValues,
+                                    contentValues
                                 )
                             }
                         }
@@ -300,5 +299,7 @@ abstract class AppDatabase : RoomDatabase() {
                 }
             }
         }
+
     }
+
 }

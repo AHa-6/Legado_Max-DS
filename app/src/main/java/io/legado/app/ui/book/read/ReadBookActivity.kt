@@ -29,6 +29,7 @@ import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.constant.Status
 import io.legado.app.data.appDb
+import io.legado.app.data.entities.Bookmark
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookProgress
@@ -51,6 +52,9 @@ import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.ReadTipConfig
 import io.legado.app.help.config.ShareNoteTemplateManager
 import io.legado.app.help.coroutine.Coroutine
+import io.legado.app.help.review.ReviewAutoCache
+import io.legado.app.help.review.ReviewSnapshot
+import io.legado.app.help.review.ReviewSnapshotStore
 import io.legado.app.help.source.getSourceType
 import io.legado.app.help.storage.Backup
 import io.legado.app.lib.dialogs.SelectItem
@@ -85,6 +89,8 @@ import io.legado.app.ui.book.read.config.MoreConfigDialog
 import io.legado.app.ui.book.read.config.ReadAloudActivity
 import io.legado.app.ui.book.read.config.ReadAloudDialog
 import io.legado.app.ui.book.read.config.ReadStyleDialog
+import io.legado.app.ui.book.read.config.ReviewCacheDialog
+import io.legado.app.ui.ai.chat.AiChatActivity
 import io.legado.app.ui.book.read.config.TipConfigDialog.Companion.TIP_COLOR
 import io.legado.app.ui.book.read.config.TipConfigDialog.Companion.TIP_DIVIDER_COLOR
 import io.legado.app.ui.book.read.page.ContentTextView
@@ -107,6 +113,7 @@ import io.legado.app.ui.login.SourceLoginActivity
 import io.legado.app.ui.replace.ReplaceRuleActivity
 import io.legado.app.ui.replace.edit.ReplaceEditActivity
 import io.legado.app.ui.widget.PopupAction
+import io.legado.app.ui.widget.dialog.BottomWebViewDialog
 import io.legado.app.ui.widget.dialog.PhotoDialog
 import io.legado.app.utils.ACache
 import io.legado.app.utils.Debounce
@@ -238,6 +245,17 @@ class ReadBookActivity :
     val textActionMenu: TextActionMenu by lazy {
         TextActionMenu(this, this)
     }
+
+    /**
+     * 菜单当前正在操作的那条划线，null 表示处于普通的文字选择态。
+     *
+     * 由 [onClickBookmark] 设置、[onTextActionMenuClosed] 清除。唯一的用途是撑起
+     * [selectedText]：点已有划线时选区已经被撤掉（蓝色高亮会盖住划线本身的颜色），
+     * `readView.getSelectText()` 返回空串，第一层菜单上的复制 / 朗读 / 搜索 / 词典
+     * 拿到的就是空文本——菜单项点下去没反应。挂上这一条后它们作用的对象是划线原文，
+     * 也就是用户刚点的那段字，第一层在高亮态下才真正可用。
+     */
+    private var activeTextHighlight: Bookmark? = null
     private val popupAction: PopupAction by lazy {
         PopupAction(this)
     }
@@ -253,6 +271,24 @@ class ReadBookActivity :
     // 两个选择手柄所在行的顶部，用于把放大镜对准手柄所指的文字
     private var cursorLeftLineTop = 0f
     private var cursorRightLineTop = 0f
+
+    /**
+     * DOWN 时手指落在手柄图形内的哪一个像素上（相对图形左上角）。
+     *
+     * 手柄锚点并不在图形中心：右手柄锚点是图形**左缘**（[upSelectedEnd] 里
+     * `cursorRight.x = x`），左手柄锚点是图形**右缘**（`cursorLeft.x = x - width`），
+     * 纵向两者都把锚点钉在**行底边**（`cursorLeft.y = lineBottom`）。
+     *
+     * 旧实现在 MOVE 里一律用 `rawX - width` / `rawY - height` 反推命中点，等于假设
+     * 「手指永远压在图形的右下 / 左下角」。手指抓在图形上半部时，反推出来的 y 会恒定
+     * 比手指实际所指的位置偏上一整行：手已经往下走了、框还停在上面那行 —— 用户反馈的
+     * 第 6 条「框不跟手」就是这个（往下拖比往上拖明显，因为偏差与拖动方向相反）。
+     *
+     * 记下真实抓握偏移后，MOVE 用 `raw - grabOffset` 还原，命中点恒等于手指此刻
+     * 指着的那一点；且 DOWN 那一刻恰好等于手柄原锚点，按下不会跳。
+     */
+    private var cursorGrabOffsetX = 0f
+    private var cursorGrabOffsetY = 0f
     private val timeBatteryReceiver = TimeBatteryReceiver()
     private var screenTimeOut: Long = 0
     private var loadStates: Boolean = false
@@ -260,7 +296,6 @@ class ReadBookActivity :
     override val pageDelegate get() = binding.readView.pageDelegate
     override val headerHeight: Int get() = binding.readView.curPage.headerHeight
     override val imgBgPaddingStart: Int get() = binding.readView.curPage.imgBgPaddingStart
-    override val pageAnimationSpeed: Int get() = binding.readView.defaultAnimationSpeed
     private val nextPageDebounce by lazy { Debounce { keyPage(PageDirection.NEXT) } }
     private val prevPageDebounce by lazy { Debounce { keyPage(PageDirection.PREV) } }
     private var bookChanged = false
@@ -595,21 +630,42 @@ class ReadBookActivity :
                 R.id.menu_group_local -> item.isVisible = !onLine
                 R.id.menu_group_text -> item.isVisible = book.isLocalTxt
                 R.id.menu_group_epub -> item.isVisible = book.isEpub
-                else -> when (item.itemId) {
-                    R.id.menu_enable_replace -> item.isChecked = book.getUseReplaceRule()
-                    R.id.menu_re_segment -> item.isChecked = book.getReSegment()
-//                    R.id.menu_enable_review -> {
-//                        item.isVisible = BuildConfig.DEBUG
-//                        item.isChecked = AppConfig.enableReview
-//                    }
+            }
+            // 「组的可见性」和「单项的勾选状态」是两个维度，必须分成两遍 when。
+            // 以前这两件事写在同一个 when 里（组分支 + else 分支），但组内的 item
+            // 只会命中组分支、永远进不了 else，导致 menu_del_ruby_tag /
+            // menu_del_h_tag（都在 menu_group_epub 里）的 isChecked 从来没被赋值：
+            // 已经设过删除 ruby/HTML 标签的书，再打开菜单看不到勾。
+            when (item.itemId) {
+                R.id.menu_enable_replace -> item.isChecked = book.getUseReplaceRule()
+                R.id.menu_re_segment -> item.isChecked = book.getReSegment()
 
-                    R.id.menu_reverse_content -> item.isVisible = onLine
-                    R.id.menu_del_ruby_tag -> item.isChecked = book.getDelTag(Book.rubyTag)
-                    R.id.menu_del_h_tag -> item.isChecked = book.getDelTag(Book.hTag)
-                }
+                R.id.menu_reverse_content -> item.isVisible = onLine
+                R.id.menu_del_ruby_tag -> item.isChecked = book.getDelTag(Book.rubyTag)
+                R.id.menu_del_h_tag -> item.isChecked = book.getDelTag(Book.hTag)
+                // 段评缓存入口的判据 hasPersistedData 要 listFiles，不能在
+                // onPrepareOptionsMenu 的 UI 线程做，所以这里只做「同步复位」，
+                // 真正的显示与否交给下面 IO 块决定。复位是必须的：Menu 的 Item
+                // 实例跨次复用，上一本书把它设成 true 之后，换到一本没缓存的书
+                // 若不先清掉，会出现「菜单里有一条点开空空如也」的窗口。
+                R.id.menu_review_cache -> item.isVisible = false
             }
         }
         lifecycleScope.launch {
+            // 段评缓存管理入口：只有这本书确实有缓存时才显示。
+            // 大部分书源没有段评，常显一条永远打不开东西的菜单项只是噪声。
+            // 判据用 hasPersistedData 而不是「目录里有气泡」——后者要解析正文，
+            // 而用户点这个菜单的目的就是来看已经缓存了什么。
+            val bookUrl = book.bookUrl
+            val hasReviewCache = withContext(IO) {
+                ReviewSnapshotStore.hasPersistedData(book)
+            }
+            // 查磁盘是异步的，期间用户可能已经切到别的书。不加这道校验的话，
+            // 上一本书的协程晚到一步，就会把结果写到当前这本书的菜单上。
+            // 注意只跳过这一项，不能用 return@launch——后面还有两项可见性要设。
+            if (ReadBook.book?.bookUrl == bookUrl) {
+                menu.findItem(R.id.menu_review_cache)?.isVisible = hasReviewCache
+            }
             val show = ReadBook.inBookshelf &&
                 withContext(IO) {
                     AppWebDav.isOk
@@ -701,12 +757,12 @@ class ReadBookActivity :
                 item.isChecked = it.getReSegment()
                 ReadBook.loadContent(false)
             }
+            // 段评缓存管理：入口只在本书确实有快照时可见（见 upMenu），
+            // 这里再加一层判空，避免菜单状态过期后点进来空弹窗。
+            R.id.menu_review_cache -> ReadBook.book?.let {
+                showDialogFragment(ReviewCacheDialog(it))
+            }
 
-//            R.id.menu_enable_review -> {
-//                AppConfig.enableReview = !AppConfig.enableReview
-//                item.isChecked = AppConfig.enableReview
-//                ReadBook.loadContent(false)
-//            }
 
             R.id.menu_del_ruby_tag -> ReadBook.book?.let {
                 item.isChecked = !item.isChecked
@@ -919,40 +975,93 @@ class ReadBookActivity :
             return false
         }
         when (event.action) {
-            MotionEvent.ACTION_DOWN -> textActionMenu.dismiss()
+            MotionEvent.ACTION_DOWN -> {
+                textActionMenu.dismiss()
+                // 记下抓握点：手指相对**手柄锚点**的偏移（带符号，可以左右任一侧）。
+                // 手柄锚点并不在图形中心——右手柄锚点是图形**左缘**（见 upSelectedEnd 的
+                // `cursorRight.x = x`），左手柄锚点是图形**右缘**（`cursorLeft.x = x - width`），
+                // 纵向两者都把锚点钉在**行底边**（`cursorLeft.y = lineBottom`）。
+                // 旧实现 MOVE 里一律用 `rawX - width` / `rawY - height` 反推，等于假设手指
+                // 永远压在图形的右下/左下角，抓在上半部时命中点会恒定偏出一截 —— 第 6 条
+                // 「框不跟手」就是这个（往下拖尤其明显，因为偏差方向与拖动方向相反）。
+                //
+                // 基准必须与 MOVE 完全一致（都用 PageView 坐标系的 pointerX/pointerY），
+                // 否则按下时记的抓握点与移动时算的命中点会差一个偏移，按下就跳一格。
+                val pageLocationDown = IntArray(2)
+                readView.curPage.getLocationOnScreen(pageLocationDown)
+                // 手柄自身也用屏幕坐标定位，再换算到 PageView 坐标系。
+                // 不直接读 v.x / v.y：那两个值是**相对手柄父容器**的（这里恰好是根
+                // FrameLayout，而 PageView 只是它的孙子且没有平移），一旦 ReadView 加了
+                // padding、或手柄被挪进别的容器，这个隐含假设就会静默失配。
+                val handleLocation = IntArray(2)
+                v.getLocationOnScreen(handleLocation)
+                val pointerXDown = event.rawX - pageLocationDown[0]
+                val pointerYDown = event.rawY - pageLocationDown[1]
+                // 手柄锚点在 PageView 坐标系里的位置：左手柄在图形**右缘**、右手柄在**左缘**，
+                // 纵向两者都是图形顶边（= 行底边 lineBottom）。
+                val anchorX = handleLocation[0] - pageLocationDown[0] +
+                    if (v.id == R.id.cursor_left) v.width else 0
+                val anchorY = handleLocation[1] - pageLocationDown[1]
+                // 偏移必须是**带符号**的：左手柄锚点在图形右侧，手指抓在图形中部时
+                // `pointerXDown - anchorX` 天然是负值。旧实现写 `coerceIn(0f, v.width)`，
+                // 会把这个负值夹成 0，而 MOVE 又按 `pointerX + (v.width - offset)` 反解，
+                // 命中点直接偏出整整 v.width —— 抓左手柄必现「框往右甩一大格」。
+                // 上下界放开成 ±v.width 后，两个手柄共用同一条反解公式（见 MOVE 段）。
+                cursorGrabOffsetX = (pointerXDown - anchorX)
+                    .coerceIn(-v.width.toFloat(), v.width.toFloat())
+                cursorGrabOffsetY = (pointerYDown - anchorY).coerceIn(0f, v.height.toFloat())
+            }
+
             MotionEvent.ACTION_MOVE -> {
                 val reverseStart = readView.curPage.getReverseStartCursor()
                 val reverseEnd = readView.curPage.getReverseEndCursor()
                 // 反向拖动时两个手柄角色互换，手指实际驱动的是另一个端点
                 val byStartCursor = if (v.id == R.id.cursor_left) !reverseStart else reverseEnd
+                // 先把手指的屏幕坐标换算到**当前页（PageView）坐标系**，再往下算。
+                //
+                // 为什么不能直接用 rawX/rawY：下面两个方法（selectStartMove /
+                // selectEndMove）的入参是 PageView 坐标，它们会再减掉 imgBgPaddingStart
+                // 与 headerHeight。若把 rawX/rawY 直接传进去，等于假设 PageView 贴在
+                // 屏幕左上角——沉浸全屏时成立，分屏/小窗下会整体偏掉一个偏移量，
+                // 手柄的命中点就系统性偏出（第 6 条「框不跟手」在多窗口下的成因）。
+                val pageLocation = IntArray(2)
+                readView.curPage.getLocationOnScreen(pageLocation)
+                val pointerX = event.rawX - pageLocation[0]
+                val pointerY = event.rawY - pageLocation[1]
+                // 命中点 = 手指位置 - 抓握偏移，与手柄当前所在位置彻底解耦。
+                // DOWN 那一刻它恰好等于手柄原来的锚点（代入即得），所以按下不会跳；
+                // 之后手指移多少，命中点就移多少，这才是「跟手」。
+                //
+                // 末尾 -1f 不能省：锚点钉在**行底边**上，而 [TextLine.isTouchY] 用的是
+                // 开区间（`y < lineBottom`），正好落在底边上会判不中本行、吸附到下一行 ——
+                // 手指一动都没动，端点就先跳一行出去。减 1 把它压回本行最后一像素。
+                val targetY = pointerY - cursorGrabOffsetY - 1f
+                // 两个手柄共用同一条反解公式：锚点 = 手指 - 抓握偏移。
+                // 偏移已在 DOWN 段按「手指 - 锚点」带符号算好，所以这里代入后
+                // 按下瞬间 target 恰好等于锚点原位（不跳），之后移多少跟多少。
+                // 不要再写成 `pointerX + (v.width - offset)` 之类的左右分支 —— 那套写法
+                // 混用了「到图形左缘」和「到锚点」两种语义，左手柄会系统性地偏一个宽度。
+                val targetX = pointerX - cursorGrabOffsetX
                 when (v.id) {
                     R.id.cursor_left -> if (!reverseStart) {
-                        readView.curPage.selectStartMove(
-                            event.rawX + cursorLeft.width,
-                            event.rawY - cursorLeft.height,
-                        )
+                        readView.curPage.selectStartMove(targetX, targetY)
                     } else {
-                        readView.curPage.selectEndMove(
-                            event.rawX - cursorRight.width,
-                            event.rawY - cursorRight.height,
-                        )
+                        readView.curPage.selectEndMove(targetX, targetY)
                     }
 
                     R.id.cursor_right -> if (reverseEnd) {
-                        readView.curPage.selectStartMove(
-                            event.rawX + cursorLeft.width,
-                            event.rawY - cursorLeft.height,
-                        )
+                        readView.curPage.selectStartMove(targetX, targetY)
                     } else {
-                        readView.curPage.selectEndMove(
-                            event.rawX - cursorRight.width,
-                            event.rawY - cursorRight.height,
-                        )
+                        readView.curPage.selectEndMove(targetX, targetY)
                     }
                 }
                 showCursorMagnifier(byStartCursor)
-                // 手柄拖到屏幕上下边缘时自动翻页，实现跨页选择
-                readView.curPage.checkSelectAutoPage(event.rawX, event.rawY, byStartCursor)
+                // 手柄拖到屏幕上下边缘时自动翻页，实现跨页选择。
+                // 这里仍用手指自身的位置而不是换算后的 targetY：边缘判定关心的是「手指
+                // 有没有贴到屏幕边」，与抓在手柄哪一段无关。
+                // 走 AtScreen 入口，由 PageView 自己把屏幕坐标换成自己的坐标系，
+                // 比较基准（visibleBottom / paddingTop）才和手指落在同一条坐标轴上。
+                readView.curPage.checkSelectAutoPageAtScreen(event.rawX, event.rawY, byStartCursor)
             }
 
             MotionEvent.ACTION_UP -> {
@@ -972,9 +1081,17 @@ class ReadBookActivity :
     }
 
     /**
-     * 拖动手柄时显示放大镜，放大镜对准手指正在移动的那个端点所指的文字
-     */
-    private fun showCursorMagnifier(byStartCursor: Boolean) = binding.run {
+    * 拖动手柄时显示放大镜，放大镜对准手指正在移动的那个端点所指的文字
+    *
+    * @param byStartCursor true 对准选区起点手柄，false 对准终点手柄
+    * @param refreshOnly true 表示「端点自己动了」（滚动模式的连续自动滚动、翻页模式跨页
+    *   翻页后端点落到新行）。这条路径每帧都会被调用，只在放大镜已经显示时同步位置，
+    *   不主动把它弹出来。
+    */
+    private fun showCursorMagnifier(
+        byStartCursor: Boolean,
+        refreshOnly: Boolean = false,
+    ) = binding.run {
         val x: Float
         val centerY: Float
         if (byStartCursor) {
@@ -984,7 +1101,11 @@ class ReadBookActivity :
             x = cursorRight.x
             centerY = (cursorRight.y + cursorRightLineTop) / 2f
         }
-        readView.showSelectionMagnifier(x, centerY)
+        if (refreshOnly) {
+            readView.refreshSelectionMagnifier(x, centerY)
+        } else {
+            readView.showSelectionMagnifier(x, centerY)
+        }
     }
 
     /**
@@ -998,6 +1119,8 @@ class ReadBookActivity :
         textMenuPosition.x = x
         // 锚点被翻页带到屏幕外时不要把菜单定位点也带出去，否则菜单会跑到屏幕外
         textMenuPosition.y = top.coerceAtLeast(headerHeight.toFloat())
+        // 端点自己动了（自动滚动/跨页翻页）时同步放大镜，否则气泡停在按下时的旧端点
+        this@ReadBookActivity.showCursorMagnifier(true, refreshOnly = true)
     }
 
     /**
@@ -1008,6 +1131,8 @@ class ReadBookActivity :
         cursorRight.y = y
         cursorRight.visible(true)
         cursorRightLineTop = top
+        // 端点自己动了（自动滚动/跨页翻页）时同步放大镜，否则气泡停在按下时的旧端点
+        this@ReadBookActivity.showCursorMagnifier(false, refreshOnly = true)
     }
 
     /**
@@ -1018,26 +1143,26 @@ class ReadBookActivity :
     }
 
     /**
-     * 跨页选择自动翻页后端点落到新页，放大镜跟着移到新的端点行
-     */
-    override fun onSelectAutoPageTurned(dragStartPoint: Boolean) {
-        showCursorMagnifier(dragStartPoint)
-    }
-
-    /**
-     * 跨页选择开始翻页：翻页动画期间先收起放大镜，动画结束再按新端点显示
-     */
-    override fun onSelectPageTurnStart() {
-        binding.readView.dismissSelectionMagnifier()
-    }
-
-    /**
      * 取消文字选择
      */
+    /**
+     * 撤选区时不要关掉文本菜单。
+     *
+     * 划线操作全程在菜单里进行，而「创建划线」与「点已有划线」两条路都要先撤掉选区
+     * （选择层那抹蓝色会盖住真正的划线颜色）。撤选区的调用链是
+     * `ReadView.cancelSelect` → `PageView` → `ContentTextView.cancelSelect`
+     * → [onCancelSelect]，最后一步默认会 dismiss 菜单——正是我们要保住的那个窗口。
+     *
+     * 所以在这两步之间临时把开关打开，调用完立刻关掉，避免影响正常的取消选择。
+     */
+    private var keepTextActionMenuOnCancelSelect = false
+
     override fun onCancelSelect() = binding.run {
         cursorLeft.invisible()
         cursorRight.invisible()
-        textActionMenu.dismiss()
+        if (!keepTextActionMenuOnCancelSelect) {
+            textActionMenu.dismiss()
+        }
     }
 
     override fun onLongScreenshotTouchEvent(event: MotionEvent): Boolean = binding.readView.onTouchEvent(event)
@@ -1052,6 +1177,9 @@ class ReadBookActivity :
             } else {
                 0
             }
+        // 长按选字进来，与「点已有划线」是两种形态，这里必须把上一条划线清掉：
+        // 否则 selectedText 会继续返回那段旧文字，复制出来的是上一次点的内容
+        activeTextHighlight = null
         // 跨页选择时锚点手柄可能停在屏幕外，菜单定位点夹回屏幕内，避免菜单跑到屏幕外
         val menuTop = binding.cursorLeft.y.toInt().coerceIn(0, binding.root.height)
         val menuBottom = (binding.cursorRight.y.toInt() + binding.cursorRight.height)
@@ -1069,31 +1197,34 @@ class ReadBookActivity :
 
     /**
      * 当前选择的文本
+     *
+     * 高亮态优先返回划线原文，理由见 [activeTextHighlight]。
      */
-    override val selectedText: String get() = binding.readView.getSelectText()
+    override val selectedText: String
+        get() = activeTextHighlight?.bookText?.takeIf { it.isNotBlank() }
+            ?: binding.readView.getSelectText()
 
     /**
      * 文本选择菜单操作
      */
     override fun onMenuItemSelected(itemId: Int): Boolean {
         when (itemId) {
-            R.id.menu_aloud -> when (AppConfig.contentSelectSpeakMod) {
-                1 -> lifecycleScope.launch {
-                    binding.readView.aloudStartSelect()
-                }
-
-                else -> speak(binding.readView.getSelectText())
-            }
-
-            R.id.menu_bookmark -> binding.readView.curPage.let {
-                val bookmark = it.createBookmark()
-                if (bookmark == null) {
-                    toastOnUi(R.string.create_bookmark_error)
+            R.id.menu_aloud -> {
+                // 「从选择的地方开始一直朗读」要读选区坐标，高亮态下选区已经撤掉，
+                // 走这条路什么都不会发生；这时统一朗读这段划线本身
+                val highlight = activeTextHighlight
+                if (highlight != null || AppConfig.contentSelectSpeakMod == 0) {
+                    speak(selectedText)
                 } else {
-                    showDialogFragment(BookmarkDialog(bookmark))
+                    lifecycleScope.launch {
+                        binding.readView.aloudStartSelect()
+                    }
                 }
-                return true
             }
+
+            // R.id.menu_bookmark 不在这里处理：创建划线已经由 TextActionMenu 接管
+            // （onEntryClick 直接调 onTextHighlightCreate 并原地转成划线面板），
+            // 菜单不会再把这个 itemId 传下来。
 
             R.id.menu_replace -> {
                 val scopes = arrayListOf<String>()
@@ -1137,6 +1268,26 @@ class ReadBookActivity :
 
             R.id.menu_dict -> {
                 showDialogFragment(DictDialog(selectedText))
+                return true
+            }
+
+            // 划词问 AI：把选中原文 + 书名作为上下文带进对话页。
+            //
+            // 为什么要带书名：同一个问题「他为什么这么做」在不同书里答案完全不同，
+            // 只给一段原文时模型只能猜上下文。书名是成本最低、收益最直接的一条线索。
+            // 原文用「」包住，避免模型把书名和正文混在一起理解。
+            R.id.menu_ask_ai -> {
+                val bookName = ReadBook.book?.name
+                val contextText = buildString {
+                    if (!bookName.isNullOrBlank()) {
+                        append("当前书籍：《").append(bookName).append("》\n")
+                    }
+                    val text = selectedText.trim()
+                    if (text.isNotEmpty()) {
+                        append("用户选中的原文：\n「").append(text).append("」")
+                    }
+                }.trim()
+                AiChatActivity.start(this, contextText.ifBlank { null })
                 return true
             }
 
@@ -1348,12 +1499,155 @@ class ReadBookActivity :
         }.getOrNull() ?: value
     }
 
+    /** 菜单已关闭：放掉这条划线，[selectedText] 回退成读选区 */
+    override fun onTextActionMenuClosed() {
+        activeTextHighlight = null
+    }
+
+    /**
+     * 手指按在正文上、且此刻没有选区：如果划线菜单还开着就关掉（点空白关闭）。
+     *
+     * ## 为什么放在这里而不是改 popup 的 isOutsideTouchable
+     * 菜单窗口刻意保持 `isOutsideTouchable = false`。置 true 会让窗口变成 touch-modal，
+     * 而备注框展开时菜单窗口是 focusable 的、输入法是另一个窗口，部分设备会把
+     * 「点输入法面板」也判成窗外触摸，正在输入的备注当场被关掉。
+     * 保持 false 则 [ReadView] 能照常收到菜单外的按下，关闭判定落在宿主侧，可控。
+     *
+     * ## 与 [onTouch] 的分工
+     * [onTouch] 只挂在两个选区手柄上，入口还有 `if (!readView.isTextSelected) return false`；
+     * 划线面板打开时选区早已撤销，那条路必然失效——这正是「只有删掉划线才能关菜单」的原因。
+     * 本方法挂在 ACTION_DOWN 的无选区分支，补上了缺失的那一半。
+     *
+     * 不会误关：落在菜单矩形内的触摸归菜单窗口，到不了 [ReadView]。
+     * `dismiss()` 对已关闭的窗口是空操作，与其它关闭路径重复触发也没有副作用。
+     */
+    override fun dismissTextActionMenuOnTouch() {
+        if (textActionMenu.isShowing) {
+            textActionMenu.dismiss()
+        }
+    }
+
     /**
      * 文本选择菜单操作完成
      */
     override fun onMenuActionFinally() = binding.run {
         textActionMenu.dismiss()
         readView.cancelSelect()
+    }
+
+    // ─────────────── 划线操作（菜单内完成，不弹窗） ───────────────
+    //
+    // 四个回调都只做两件事：落库、让当前章重排版。
+    // 重排版是必须的——Max 的高亮样式是在**排版期**并进字符样式数组的
+    // （TextChapterLayout.mergeBookmarkStyles），已排好的页面不会自己变色，
+    // 与 BookmarkDialog 保存后走的是同一条通道（UP_CONFIG 的 5）。
+
+    /**
+     * 点击已有划线或划线末端的备注标识：原地把菜单换成划线操作面板。
+     *
+     * @param x 点击位置 X（视图坐标，与 [showTextActionMenu] 的锚点同口径）
+     * @param y 点击位置 Y（视图坐标）
+     */
+    override fun onClickBookmark(bookmark: Bookmark, x: Float, y: Float) = binding.run {
+        // 点划线时不该停留在文字选择态：选区那层蓝色高亮会盖住面板里刚改的颜色
+        cancelTextSelectionForHighlight()
+        // 选区撤掉之后 getSelectText() 就是空的，先把这段划线的原文挂上，
+        // 第一层菜单的复制 / 朗读 / 搜索才有东西可用。
+        // 顺序在 dismiss 之后：cancelTextSelectionForHighlight 可能连带关掉旧菜单，
+        // 那里的关闭回调会把这个字段清空
+        activeTextHighlight = bookmark
+        val navigationBarHeight =
+            if (!ReadBookConfig.hideNavigationBar && navigationBarGravity == Gravity.BOTTOM) {
+                binding.navigationBar.height
+            } else {
+                0
+            }
+        textActionMenu.showTextHighlight(
+            binding.textMenuPosition,
+            binding.root.height + navigationBarHeight,
+            x.toInt(),
+            y.toInt(),
+            bookmark,
+        )
+    }
+
+    /**
+     * 菜单内点「书签」：把当前选区存成一条文字高亮。
+     *
+     * 挂起函数，[TextActionMenu] 在自己的协程里调用；返回后菜单不关，
+     * 直接转成划线面板，用户接着改备注 / 样式 / 颜色。
+     *
+     * @return null 表示没有有效选区（脏区间退化成位置书签的情况由
+     *   [io.legado.app.ui.book.read.page.ContentTextView.createBookmark] 决定）
+     */
+    override suspend fun onTextHighlightCreate(): Bookmark? {
+        val bookmark = binding.readView.curPage.createBookmark() ?: return null
+        withContext(IO) {
+            appDb.bookmarkDao.insert(bookmark)
+        }
+        // 选区已经变成划线了，把蓝色选择层撤掉，新划线的颜色才看得见
+        cancelTextSelectionForHighlight()
+        notifyHighlightChanged()
+        return bookmark
+    }
+
+    /** 划线被改（备注 / 样式 / 颜色）。菜单可能还开着，这里不要 dismiss */
+    override fun onTextHighlightUpdate(bookmark: Bookmark) {
+        lifecycleScope.launch {
+            withContext(IO) {
+                appDb.bookmarkDao.insert(bookmark)
+            }
+            notifyHighlightChanged()
+        }
+    }
+
+    /** 划线被删。菜单会自行关闭，这里只管落库与重排版 */
+    override fun onTextHighlightDelete(bookmark: Bookmark) {
+        lifecycleScope.launch {
+            withContext(IO) {
+                appDb.bookmarkDao.delete(bookmark)
+            }
+            notifyHighlightChanged()
+        }
+    }
+
+    /**
+     * 取消文字选择并收起两个端点手柄，但**不关菜单**。
+     *
+     * 与 [onCancelSelect] 的差别就是少一次 dismiss：划线面板要留在原地继续操作，
+     * 而选择层必须让位给真正的划线颜色。
+     */
+    private fun cancelTextSelectionForHighlight() {
+        val view = binding.readView
+        if (!view.isTextSelected) return
+        view.dismissSelectionMagnifier()
+        // 抑制开关的理由见 keepTextActionMenuOnCancelSelect 注释：
+        // cancelSelect 会回调到 onCancelSelect，那里默认要关菜单
+        keepTextActionMenuOnCancelSelect = true
+        try {
+            view.cancelSelect()
+        } finally {
+            keepTextActionMenuOnCancelSelect = false
+        }
+        binding.cursorLeft.invisible()
+        binding.cursorRight.invisible()
+    }
+
+    /**
+     * 通知阅读页当前章重排版。
+     *
+     * UP_CONFIG 的 5 走 `ReadBook.loadContent(forceReload = true)`，
+     * 与 BookmarkDialog.notifyReaderRefresh() 完全同一条通道。
+     *
+     * 必须重排版而不是只 invalidate：Max 的高亮样式是在排版期并进字符样式数组的，
+     * 只重画拿到的是旧样式。6（upContent）理论上够用且更轻（书签查询在排版协程里，
+     * 重排就会重新查），但 BookmarkDialog 走的一直是 5，这里保持一致以免两处行为分叉。
+     *
+     * 代价是连续点色块时会连着触发几次整章重排版。可接受：这与在弹窗里改样式再保存
+     * 是同一种开销，而且面板不关，用户能看到每次改动的实际效果。
+     */
+    private fun notifyHighlightChanged() {
+        postEvent(EventBus.UP_CONFIG, arrayListOf(5))
     }
 
     private fun speak(text: String) {
@@ -1452,6 +1746,16 @@ class ReadBookActivity :
             ReadBook.readAloud()
         }
         loadStates = true
+        // 段评自动缓存挂在「排版完成」这一刻，而不是开章那一刻：按钮清单只能从
+        // 排好的列里取（见 ReviewButtonCollector），开章时正文还没解析。
+        // TextChapter 自己带着 BookChapter（textChapter.chapter），不必再查库；
+        // 少一次数据库往返，也就少一处「查回来的章节和排版的章节不是同一版」的隐患。
+        val textChapter = ReadBook.curTextChapter
+        ReviewAutoCache.onChapterLayoutReady(
+            book = ReadBook.book,
+            chapter = textChapter?.chapter,
+            textChapter = textChapter,
+        )
     }
 
     /**
@@ -1851,6 +2155,75 @@ class ReadBookActivity :
     }
 
     /**
+     * 点击段评气泡。
+     *
+     * ## 两条路，一个体验
+     *
+     * 1. 本地有快照 → 直接把 HTML 喂给 [BottomWebViewDialog] 离线渲染。断网、书源失效、
+     *    评论被删都不影响，翻页也快。
+     * 2. 没有快照 → 退回书源自己的 click 脚本，等价于用户「点了一下气泡」。
+     *    与改造前完全一致，所以**这个功能不可能让本来能看评论的用户变得看不了**。
+     *
+     * ## 为什么判断放在这里
+     *
+     * 「有没有快照」需要书与章节，而 [io.legado.app.ui.book.read.page.ContentTextView]
+     * 只拿到一个列对象。所以视图层只负责转发，全部决策在宿主。
+     *
+     * ## 快照读的是主键，不是地址
+     *
+     * [reviewKey] 是 click 脚本原文，写入与读出用的都是它。绝不能拿气泡的 src 去查——
+     * 那个 URL 只含评论条数，同章两段条数相同时会撞，会把别人的评论渲染到这一段上。
+     */
+    override fun onClickReview(reviewKey: String) {
+        val book = ReadBook.book ?: return
+        val source = ReadBook.bookSource ?: return
+        Coroutine.async(lifecycleScope, IO) {
+            val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, ReadBook.durChapterIndex)
+                ?: return@async
+            val snapshot = ReviewSnapshotStore.get(book, chapter.url, reviewKey)
+            if (snapshot != null && snapshot.isRenderable) {
+                withContext(Main) {
+                    showSnapshot(snapshot, source)
+                }
+            } else {
+                // 没有快照：交回书源。result 传 reviewKey——真实点击时它是气泡的 src，
+                // 但排版层只保留了改写后的 bubble://，原始 src 已经拿不到了；
+                // 绝大多数 click 脚本不读 result，读的那部分也只用于拼参数。
+                val java = SourceLoginJsExtensions(this@ReadBookActivity, source, BookType.text)
+                runScriptWithContext {
+                    source.evalJS(reviewKey) {
+                        put("java", java)
+                        put("book", book)
+                        put("chapter", chapter)
+                        put("result", reviewKey)
+                    }
+                }
+            }
+        }.onError {
+            AppLog.put("打开段评出错\n${it.localizedMessage}", it, true)
+        }
+    }
+
+    /**
+     * 用离线 HTML 打开评论页。
+     *
+     * [BottomWebViewDialog] 在 `html` 非空时走 `loadDataWithBaseURL`，第二个参数仍传
+     * 快照里记录的真实地址——这样页面里的相对路径资源、`location.href` 判断、
+     * 以及「在浏览器中打开」之类的按钮都还指向正确的站点。
+     */
+    private fun showSnapshot(snapshot: ReviewSnapshot, source: BookSource) {
+        showDialogFragment(
+            BottomWebViewDialog(
+                sourceKey = source.getKey(),
+                bookType = BookType.text,
+                url = snapshot.url,
+                html = snapshot.html,
+                title = snapshot.chapterTitle.ifBlank { snapshot.title },
+            )
+        )
+    }
+
+    /**
      * 朗读按钮
      */
     override fun onClickReadAloud() {
@@ -2243,6 +2616,13 @@ class ReadBookActivity :
         binding.readView.onDestroy()
         ReadBook.unregister(this)
         stopAutoShelfTimer(accumulate = false)
+        // 退出阅读页就把自动缓存停掉：它会在后台自发抓网页，用户已经不看这本书了，
+        // 没有理由继续花他的流量。onPause 不取消——切出去看一眼微信再回来，
+        // 这一章本该缓存上的，取消后又不会自动重试（attempted 已记录）。
+        // 配置变更（旋屏、深色模式切换）也不取消：那次重建之后用户还在读同一章。
+        if (!isChangingConfigurations) {
+            ReviewAutoCache.cancel()
+        }
         handler.removeCallbacksAndMessages(null) // 清理Handler消息
         if (!ReadBook.inBookshelf && !isChangingConfigurations) {
             viewModel.removeFromBookshelf(null)
@@ -2304,6 +2684,15 @@ class ReadBookActivity :
                 }
             }
             refreshReadAloudMiniBar()
+        }
+        // 用户拖动朗读进度条传送：立即把阅读视角对齐到新位置，
+        // 不依赖后续的渐进式跟随（拖动后引擎可能处于暂停态，那时不会有进度事件）。
+        observeEvent<Int>(EventBus.READ_ALOUD_SEEK_SYNC) {
+            lifecycleScope.launch(IO) {
+                if (isCurrentBookReadAloudBook()) {
+                    syncReadAloudProgress(allowChapterMismatch = true)
+                }
+            }
         }
         observeEvent<Boolean>(PreferKey.keepLight) {
             upScreenTimeOut()

@@ -444,6 +444,71 @@ object ExoPlayerHelper {
     }
 
     /**
+     * 把一章**已缓存**的媒体导出成可播放文件（主清单第 21 项：音频书导出缓存为音频）
+     *
+     * 缓存目录里没有现成的 mp3：media3 的 SimpleCache 按媒体地址分片存块，文件名是地址的
+     * 散列，不能直接拷。这里用只读的 [CacheDataSource] 把地址的完整字节流读出来，交给调用方
+     * 写进目标文件。
+     *
+     * 三条硬约束：
+     * 1. **绝不联网**：禁用 upstream，缓存不完整直接抛错；BLOCK_ON_CACHE 只控制缓存锁等待。
+     *    导出是离线动作，用户以为在导缓存、实际却重新下载一遍全本，是最坏的行为。
+     * 2. **只认调用方给的地址**：章节表的 `resourceUrl` 可能已被目录刷新清空或换了签名，
+     *    地址由 CacheManifestHelper.cachedMediaUrls 找回并校验过；本函数不再自己解析，
+     *    避免两处各有一套"哪个地址才算数"的判断。
+     * 3. **多段首尾相接**：一章可能是 JSON 数组里的多段音频，逐段累加写入同一个文件，
+     *    与播放侧 [ConcatenatingMediaSource2] 的拼接语义一致。
+     *
+     * @param urls 整章已缓存的媒体地址（渐进式；自适应流由调用方提前跳过）
+     * @param book 书籍（决定读 audio_media 还是 video_media 目录）
+     * @param output 目标输出流，调用方负责关闭
+     * @param checkActive 每个读取块前检查调用方是否取消；抛错时由调用方清理新建目标
+     * @return 写入的总字节数；任一段缺少完整缓存或没有写入时返回 -1
+     */
+    fun exportCachedMediaTo(
+        urls: List<String>,
+        book: Book,
+        output: java.io.OutputStream,
+        checkActive: () -> Unit = {},
+    ): Long {
+        if (urls.isEmpty()) return -1
+        val cacheDir = mediaBookCacheDir(book, book.isVideo)
+        if (!cacheDir.exists()) return -1
+        val cache = simpleCache(cacheDir, cacheMaxBytes(cacheDir))
+        val dataSource = CacheDataSource.Factory()
+            .setCache(cache)
+            .setCacheReadDataSourceFactory(FileDataSource.Factory())
+            // 只读缓存；FLAG_BLOCK_ON_CACHE 本身并不能禁止上游网络请求。
+            .setUpstreamDataSourceFactory(null)
+            .setCacheWriteDataSinkFactory(null)
+            .setFlags(CacheDataSource.FLAG_BLOCK_ON_CACHE)
+            .createDataSource()
+        var total = 0L
+        try {
+            urls.forEach { target ->
+                checkActive()
+                // 没缓存完整（被 LRU 淘汰 / 只边播边写了一半）的地址不导
+                if (!isMediaUrlCached(cache, target, cacheDir)) return -1
+                dataSource.open(DataSpec(target.toUri()))
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    checkActive()
+                    val read = dataSource.read(buffer, 0, buffer.size)
+                    if (read == -1) break
+                    if (read > 0) {
+                        output.write(buffer, 0, read)
+                        total += read
+                    }
+                }
+                runCatching { dataSource.close() }
+            }
+        } finally {
+            runCatching { dataSource.close() }
+        }
+        return if (total > 0) total else -1
+    }
+
+    /**
      * 从该书已缓存的一组地址里挑出能当"章节播放地址"用的那个
      *
      * HLS 下载会留下播放列表 + 大量切片两类 key：切片地址不能当章节地址（播放与再缓存都要从列表

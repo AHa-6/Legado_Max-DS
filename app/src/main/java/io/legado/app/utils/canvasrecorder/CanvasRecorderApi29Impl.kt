@@ -10,7 +10,9 @@ import io.legado.app.utils.canvasrecorder.pools.PicturePool
 import io.legado.app.utils.canvasrecorder.pools.RenderNodePool
 
 @RequiresApi(Build.VERSION_CODES.Q)
-class CanvasRecorderApi29Impl : BaseCanvasRecorder() {
+class CanvasRecorderApi29Impl(
+    private val clipToBounds: Boolean = true,
+) : BaseCanvasRecorder() {
 
     private var renderNode: RenderNode? = null
     private var picture: Picture? = null
@@ -20,7 +22,10 @@ class CanvasRecorderApi29Impl : BaseCanvasRecorder() {
 
     private fun init() {
         if (renderNode == null) {
-            renderNode = renderNodePool.obtain()
+            renderNode = renderNodePool.obtain().apply {
+                // 池中的节点可能被不同种类的缓存复用，每次取出都恢复调用方的裁切要求。
+                setClipToBounds(this@CanvasRecorderApi29Impl.clipToBounds)
+            }
         }
         if (picture == null) {
             picture = picturePool.obtain()

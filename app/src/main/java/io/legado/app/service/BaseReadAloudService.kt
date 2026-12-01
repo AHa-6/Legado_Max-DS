@@ -48,6 +48,7 @@ import io.legado.app.help.MediaHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.glide.ImageLoader
+import io.legado.app.help.tts.TtsCacheManager
 import io.legado.app.lib.permission.Permissions
 import io.legado.app.lib.permission.PermissionsCompat
 import io.legado.app.model.ReadAloud
@@ -155,11 +156,28 @@ abstract class BaseReadAloudService : BaseService(),
         @JvmStatic
         var activePreviewText: String? = null
             private set
-
         @Volatile
         @JvmStatic
         var pendingChapterSwitchIndex: Int? = null
             private set
+
+        /**
+         * 引擎当前朗读进度快照。只有引擎自己能发布（[publishReadAloudProgress]），
+         * 面板/沉浸页只读。null 表示尚未产生有效进度（未开始朗读或刚切引擎）。
+         */
+        @Volatile
+        @JvmStatic
+        var readAloudProgress: ReadAloudProgress? = null
+            private set
+
+        /**
+         * 发布朗读进度并广播。引擎推进光标后必须调用，这是 UI 拿到进度的唯一入口。
+         */
+        fun publishReadAloudProgress(progress: ReadAloudProgress) {
+            readAloudProgress = progress
+            postEvent(EventBus.READ_ALOUD_PROGRESS, progress)
+        }
+
 
         fun isPlay(): Boolean {
             return isRun && !pause
@@ -432,7 +450,13 @@ abstract class BaseReadAloudService : BaseService(),
         }
         paragraphStartPos = pos
         updateActivePreviewText()
+        publishParagraphProgress()
         preloadNextSessionTextChapter(textChapter.chapter.index)
+        // 朗读到新章节时顺带预取接下来几章（受 AppConfig.ttsCacheAutoPreload 开关控制）。
+        // 放在这里而不是 changeChapter：翻页、跳章、恢复进度最终都会走到 prepareReadAloud，
+        // 挂在这一处能覆盖所有「开始念新章节」的入口，且不会重复触发（内部有任务在跑就返回）。
+        // 注意别用 `?: return`：那会跳过下面的 play()，让朗读停在原地。
+        sessionBook?.let { TtsCacheManager.autoPreload(it, textChapter.chapter.index) }
         lifecycleScope.launch(Main) {
             if (play) play() else pageChanged = true
         }
@@ -495,6 +519,16 @@ abstract class BaseReadAloudService : BaseService(),
     }
     internal var contentList = emptyList<String>()
     internal var nowSpeak: Int = 0
+
+    /**
+     * 当前朗读会话的书。
+     *
+     * 子类需要它来查「这本书的分角色配置」（配置按 bookUrl 存）。
+     * 原本是 private，改成 protected 而不是新增字段，避免两份 book 状态不同步：
+     * 切章时 [sessionBook] 会被 `apply { durChapterIndex = ... }` 改写，
+     * 另存一份副本的话切章后拿到的还是旧章节信息。
+     */
+    protected val currentSessionBook: Book? get() = sessionBook
     internal var readAloudNumber: Int = 0
     internal var textChapter: TextChapter? = null
     internal var pageIndex = 0
@@ -565,6 +599,8 @@ abstract class BaseReadAloudService : BaseService(),
     override fun onDestroy() {
         super.onDestroy()
         preloadNextTextChapterJob?.cancel()
+        // 朗读服务结束就别再偷偷占 TTS 配额了
+        TtsCacheManager.stopAutoPreload()
         if (useWakeLock) {
             wakeLock.release()
             wifiLock?.release()
@@ -614,6 +650,18 @@ abstract class BaseReadAloudService : BaseService(),
             IntentAction.upTtsSpeechRate -> upSpeechRate(true)
             IntentAction.prevParagraph -> prevP()
             IntentAction.nextParagraph -> nextP()
+            IntentAction.seekReadAloudProgress -> seekToReadAloudProgress(
+                intent.getIntExtra("chapterIndex", -1),
+                intent.getIntExtra("position", -1),
+                intent.getBooleanExtra("syncView", false)
+            )
+
+            IntentAction.setTtsCastMode -> {
+                val bookUrl = intent.getStringExtra("bookUrl")
+                if (sessionBook?.bookUrl == bookUrl && textChapter != null) {
+                    onTtsCastModeChanged(intent.getBooleanExtra("enabled", false))
+                }
+            }
             IntentAction.prev -> prevChapter()
             IntentAction.next -> nextChapter()
             IntentAction.addTimer -> addTimer()
@@ -700,8 +748,99 @@ abstract class BaseReadAloudService : BaseService(),
 
     abstract fun upSpeechRate(reset: Boolean = false)
 
-    fun upTtsProgress(progress: Int) {
+    protected open fun onTtsCastModeChanged(enabled: Boolean) = Unit
+
+    fun upTtsProgress(progress: Int, syncView: Boolean = false) {
+        publishParagraphProgress()
         updateSessionProgress(progress)
+        if (syncView) {
+            postEvent(EventBus.READ_ALOUD_SEEK_SYNC, progress)
+        }
+    }
+
+    /**
+     * 发布当前段落进度快照。引擎推进光标（或换章/换段/传送）后必须调用，
+     * 面板时间条只依赖这里广播的 [ReadAloudProgress]，不自己反推位置。
+     */
+    protected fun publishParagraphProgress() {
+        val chapter = textChapter ?: return
+        if (contentList.isEmpty() || nowSpeak !in contentList.indices) return
+        publishReadAloudProgress(
+            ReadAloudProgress(
+                chapterIndex = chapter.chapter.index,
+                position = nowSpeak,
+                total = contentList.size,
+                kind = ReadAloudProgress.Kind.PARAGRAPH
+            )
+        )
+    }
+
+    /**
+     * 拖动进度条传送。引擎是位置权威：UI 只下发目标朗读单元下标，
+     * 目标页与起始字符由引擎按自己的段落映射换算。
+     *
+     * @param chapterIndex 目标章节下标；与当前朗读章节不一致时视为陈旧拖动，忽略
+     * @param position 目标朗读单元下标
+     * @param syncView 是否为用户显式传送，true 时显示侧对齐到新位置
+     */
+    protected open fun seekToReadAloudProgress(
+        chapterIndex: Int,
+        position: Int,
+        syncView: Boolean = false
+    ) {
+        val chapter = textChapter ?: run {
+            stopReadAloudOnInvalidPosition("朗读传送失败：章节缺失")
+            return
+        }
+        if (chapter.chapter.index != chapterIndex) {
+            AppLog.putDebug(
+                "忽略陈旧朗读传送：请求章节=$chapterIndex, 当前章节=${chapter.chapter.index}"
+            )
+            publishParagraphProgress()
+            return
+        }
+        if (position !in contentList.indices) {
+            stopReadAloudOnInvalidPosition(
+                "朗读传送段落越界：段落=$position, 总数=${contentList.size}"
+            )
+            return
+        }
+        val paragraphs = chapter.getParagraphs(readAloudByPage)
+        val paragraph = paragraphs.getOrNull(position) ?: run {
+            stopReadAloudOnInvalidPosition(
+                "朗读段落映射不一致：朗读单元=${contentList.size}, 排版段落=${paragraphs.size}, 目标=$position"
+            )
+            return
+        }
+        val targetPageIndex = chapter.getPageIndexByCharIndex(paragraph.chapterPosition)
+        if (targetPageIndex !in 0 until chapter.pageSize) {
+            stopReadAloudOnInvalidPosition(
+                "朗读传送页码无效：页=$targetPageIndex, 段落=$position"
+            )
+            return
+        }
+        val resumeAfterSeek = !pause
+        playStop()
+        nowSpeak = position
+        readAloudNumber = paragraph.chapterPosition
+        paragraphStartPos = 0
+        pageIndex = targetPageIndex
+        AppLog.putDebug(
+            "朗读传送：章节=$chapterIndex, 段落=$position, 章节位置=$readAloudNumber, 页=$pageIndex"
+        )
+        upTtsProgress(readAloudNumber + 1, syncView)
+        updateActivePreviewText()
+        if (resumeAfterSeek) {
+            play()
+        }
+    }
+
+    /** 传送失败时停掉朗读服务，避免停在半初始化状态。 */
+    protected fun stopReadAloudOnInvalidPosition(message: String) {
+        AppLog.putDebug(message)
+        lifecycleScope.launch(Main) {
+            stopSelf()
+        }
     }
 
     private fun prevP() {

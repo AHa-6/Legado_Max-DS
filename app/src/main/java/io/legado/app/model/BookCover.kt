@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
+import android.util.Size
 import androidx.annotation.Keep
 import com.bumptech.glide.Glide
 import com.bumptech.glide.RequestBuilder
@@ -28,6 +29,7 @@ import io.legado.app.help.DefaultData
 import io.legado.app.help.config.CoverHtmlTemplateConfig
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.glide.BlurTransformation
+import io.legado.app.help.glide.BookInfoBackdropBlurTransformation
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.help.glide.OkHttpModelLoader
 import io.legado.app.model.analyzeRule.AnalyzeRule
@@ -63,8 +65,14 @@ import androidx.core.graphics.drawable.toDrawable
 @Keep
 @Suppress("ConstPropertyName")
 object BookCover {
-
     private const val coverRuleConfigKey = "legadoCoverRuleConfig"
+
+    /** 详情页背景的降采样宽度；位图模糊也用于不支持 RenderEffect 的 API 23–30。 */
+    private const val BLUR_DECODE_SIZE = 384
+
+    /** Toolkit.blur 接受的半径上限。 */
+    private const val BLUR_RADIUS_MAX = 25
+
     private val coverGalleryRepository by lazy { CoverGalleryRepository() }
 
     const val configFileName = "coverRule.json"
@@ -261,25 +269,46 @@ object BookCover {
     }
 
     /**
-     * 加载模糊封面
-     * 
-     * 用于书籍详情页背景等场景，对封面进行高斯模糊处理，
-     * 并带有1.5秒的淡入动画效果
-     * 
-     * @param context 上下文
-     * @param path 封面图片路径或URL
-     * @param loadOnlyWifi 是否仅在WiFi下加载
-     * @param sourceOrigin 源来源标识
-     * @return Glide请求构建器
+     * 加载模糊封面。
+     *
+     * [md3Style] 开启详情页降采样；[backdropSize] 是竖屏背景实测像素尺寸，
+     * 传入时先按显示比例裁切，再将显示端 24dp 换算到位图模糊半径。
+     * 不传尺寸的详情页（横屏）保留 384×384、先模糊再裁切和 1500ms 淡入；
+     * 其他页面按视图尺寸解码，保持原有模糊行为。位图路径兼容 API 23–30。
      */
     fun loadBlur(
         context: Context,
         path: String?,
         loadOnlyWifi: Boolean = false,
         sourceOrigin: String? = null,
+        md3Style: Boolean = false,
+        backdropSize: Size? = null,
     ): RequestBuilder<Drawable> {
-        val loadBlur = ImageLoader.load(context, defaultDrawable)
-            .transform(BlurTransformation(25), CenterCrop())
+        val useMeasuredBackdrop = md3Style && backdropSize != null
+        fun prepare(request: RequestBuilder<Drawable>): RequestBuilder<Drawable> {
+            if (md3Style && backdropSize != null) {
+                require(backdropSize.width > 0 && backdropSize.height > 0)
+                // 先限制解码宽，避免窄窗所需半径超过 Toolkit 25px 后被截断成更弱的模糊。
+                val displayRadius = 24f * context.resources.displayMetrics.density
+                val maxDecodeWidth = (backdropSize.width.toFloat() * BLUR_RADIUS_MAX /
+                    displayRadius).toInt().coerceAtLeast(1)
+                val decodeWidth = minOf(BLUR_DECODE_SIZE, maxDecodeWidth)
+                val decodeHeight = (decodeWidth.toFloat() * backdropSize.height /
+                    backdropSize.width + 0.5f).toInt().coerceAtLeast(1)
+                val decodeRadius = (displayRadius * decodeWidth /
+                    backdropSize.width + 0.5f).toInt().coerceIn(1, BLUR_RADIUS_MAX)
+                return request.override(decodeWidth, decodeHeight).transform(
+                    CenterCrop(), BookInfoBackdropBlurTransformation(decodeRadius),
+                )
+            }
+            val sizedRequest = if (md3Style) {
+                request.override(BLUR_DECODE_SIZE, BLUR_DECODE_SIZE)
+            } else {
+                request
+            }
+            return sizedRequest.transform(BlurTransformation(BLUR_RADIUS_MAX), CenterCrop())
+        }
+        val loadBlur = prepare(ImageLoader.load(context, defaultDrawable))
         if (AppConfig.useDefaultCover) {
             return loadBlur
         }
@@ -287,10 +316,8 @@ object BookCover {
         if (sourceOrigin != null) {
             options = options.set(OkHttpModelLoader.sourceOriginOption, sourceOrigin)
         }
-        return ImageLoader.load(context, path)
-            .apply(options)
-            .transform(BlurTransformation(25), CenterCrop())
-            .transition(DrawableTransitionOptions.withCrossFade(1500))
+        return prepare(ImageLoader.load(context, path).apply(options))
+            .transition(DrawableTransitionOptions.withCrossFade(if (useMeasuredBackdrop) 800 else 1500))
             .thumbnail(loadBlur)
     }
 

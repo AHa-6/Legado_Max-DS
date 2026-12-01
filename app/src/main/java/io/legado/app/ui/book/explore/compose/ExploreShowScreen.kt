@@ -3,13 +3,18 @@ package io.legado.app.ui.book.explore.compose
 import io.legado.app.lib.theme.eInkGrayscale
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -24,7 +29,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import io.legado.app.R
@@ -134,29 +138,32 @@ private fun ExploreShowTopBar(
         },
     )
 
+    // 顶栏刷新态：footer 或顶部翻页任一在加载即视为"正在刷新"，
+    // 此时按钮换成转圈，避免连点触发 refreshCurrent 把列表反复清空
+    val isRefreshing = controller.footer.isLoading || controller.topFooter.isLoading
+
+    // 顶栏形态：满宽贴边（[AppPageTopBar]），不再用悬浮卡片（[AppPageCompactTopBar]）。
+    //
+    // 悬浮卡片形态靠「四周留白 + 四角圆角 + 描边」在页面背景上浮一层，本意是贴 NG 的
+    // 玻璃顶栏。但书源页的顶栏是主色实心块（topBarColors.containerColor = primary），
+    // 一块高饱和绿色再缩成圆角卡片、四周还露出壁纸，视觉上就成了「一格独立浮窗」，
+    // 与下方列表完全脱节（2026-11-19 用户截图反馈「与周围格格不入」）。
+    // 满宽形态是 `pageTopBarBackground`：铺满横幅、只圆底边两角，色块与页面自然连成一片。
     AppPageTopBar(
         title = controller.pageTitle,
         onBackClick = actions.onBackClick,
         modifier = modifier,
         actions = {
-            if (controller.layoutMode != EXPLORE_LAYOUT_LIST) {
-                IconButton(
-                    onClick = {
-                        actions.onColumnPick(controller.effectiveColumnCount()) {
-                            controller.selectColumnCount(it)
-                        }
-                    },
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_view_quilt),
-                        contentDescription = stringResource(R.string.select_column_count),
-                    )
-                }
-            }
+            // 页码芯片：满宽顶栏里本就贴着右缘，内容内缩压到最小即可；
+            // 高度保持 48dp 下限（accessibility.md §15.3：点击热区不得低于 48dp）
             TextButton(
                 onClick = {
                     actions.onPagePick(controller.currentPage) { controller.skipPageTo(it) }
                 },
+                contentPadding = PaddingValues(
+                    horizontal = AppDimens.compactTopBarChipPaddingHorizontal,
+                ),
+                modifier = Modifier.height(AppDimens.compactTopBarChipHeight),
             ) {
                 Text(
                     text = stringResource(R.string.menu_page, controller.currentPage),
@@ -164,8 +171,29 @@ private fun ExploreShowTopBar(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            // 不设 enabled=false：禁用态会把 LocalContentColor 换成灰色，转圈几乎看不见。
+            // 防重复点击靠 onClick 里的 isRefreshing 判空即可
+            IconButton(
+                onClick = { if (!isRefreshing) controller.refreshCurrent() },
+                modifier = Modifier.size(AppDimens.compactTopBarIconTouchSize),
+            ) {
+                if (isRefreshing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(AppDimens.compactTopBarProgressSize),
+                        strokeWidth = AppDimens.compactTopBarProgressStroke,
+                    )
+                } else {
+                    Icon(
+                        Icons.Default.Refresh,
+                        contentDescription = stringResource(R.string.refresh),
+                    )
+                }
+            }
             Box {
-                IconButton(onClick = { showOverflowMenu = true }) {
+                IconButton(
+                    onClick = { showOverflowMenu = true },
+                    modifier = Modifier.size(AppDimens.compactTopBarIconTouchSize),
+                ) {
                     Icon(
                         Icons.Default.MoreVert,
                         contentDescription = stringResource(R.string.more),
@@ -176,6 +204,18 @@ private fun ExploreShowTopBar(
                     expanded = showOverflowMenu,
                     onDismissRequest = { showOverflowMenu = false },
                 ) {
+                    // 列数选择原先占顶栏一个图标位，窄条放不下，挪到溢出菜单首项
+                    if (controller.layoutMode != EXPLORE_LAYOUT_LIST) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.select_column_count)) },
+                            onClick = {
+                                showOverflowMenu = false
+                                actions.onColumnPick(controller.effectiveColumnCount()) {
+                                    controller.selectColumnCount(it)
+                                }
+                            },
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.add_all_to_shelf)) },
                         onClick = {

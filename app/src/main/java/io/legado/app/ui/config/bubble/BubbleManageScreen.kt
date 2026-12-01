@@ -1,11 +1,22 @@
 package io.legado.app.ui.config.bubble
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -15,7 +26,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -36,6 +50,8 @@ import io.legado.app.ui.config.widget.ConfigMenuItem
 import io.legado.app.ui.config.widget.ConfigMultiSelectTextAction
 import io.legado.app.ui.config.widget.ConfigUrlImportDialog
 import io.legado.app.ui.config.widget.rememberConfigManageState
+import io.legado.app.ui.theme.AppDimens
+import io.legado.app.ui.theme.composePanelShape
 import io.legado.app.ui.widget.components.VerticalScrollbar
 import io.legado.app.ui.widget.components.dialog.AppConfirmDialog
 import java.text.SimpleDateFormat
@@ -70,6 +86,7 @@ fun BubbleManageScreen(
     val state = rememberConfigManageState()
     val items by viewModel.items.collectAsState()
     val activeDirName by viewModel.activeDirName.collectAsState()
+    val forceSoftwareBubble by viewModel.forceSoftwareBubble.collectAsState()
     val draft by viewModel.draft.collectAsState()
     val urlHistory by viewModel.urlHistory.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -144,22 +161,35 @@ fun BubbleManageScreen(
             )
         },
     ) { contentPadding ->
-        BubbleList(
-            items = items,
-            state = state,
-            activeDirName = activeDirName,
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(contentPadding),
-            onApply = viewModel::applyEntry,
-            onEdit = viewModel::startEdit,
-            onDelete = { pendingDelete = listOf(it) },
-            onToTop = { viewModel.toTopEntries(listOf(it)) },
-            onExport = { viewModel.exportZip(listOf(it)) },
-            onShare = viewModel::shareJson,
-            onLongClick = { state.enterMultiSelect(it.dirName) },
-            onToggleSelect = { state.toggleSelection(it.dirName) },
-        )
+        ) {
+            // 旧版（View 实现）在摘要下方有一行「强制使用软件气泡」开关，
+            // 上游 Compose 重写时丢失，这里补回：没有它，气泡样式无法应用到
+            // 正文图片形式的段评入口上（AppConfig.forceSoftwareParagraphBubble 无写入入口）
+            ForceSoftwareBubbleRow(
+                checked = forceSoftwareBubble,
+                onCheckedChange = viewModel::setForceSoftwareBubble,
+            )
+            BubbleList(
+                items = items,
+                state = state,
+                activeDirName = activeDirName,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .weight(1f),
+                onApply = viewModel::applyEntry,
+                onEdit = viewModel::startEdit,
+                onDelete = { pendingDelete = listOf(it) },
+                onToTop = { viewModel.toTopEntries(listOf(it)) },
+                onExport = { viewModel.exportZip(listOf(it)) },
+                onShare = viewModel::shareJson,
+                onLongClick = { state.enterMultiSelect(it.dirName) },
+                onToggleSelect = { state.toggleSelection(it.dirName) },
+            )
+        }
     }
 
     draft?.let { config ->
@@ -282,7 +312,9 @@ private fun BubbleCard(
         onToggleSelect = onToggleSelect,
         actions = {
             ConfigActionButton(
-                text = stringResource(R.string.apply),
+                // 应用后按钮文案变为「已应用」：纯标识（标题右侧圆点）只表达状态，
+                // 文字反馈落在按钮本身上，两处不再重复出现同样的文字胶囊
+                text = stringResource(if (isCurrent) R.string.applied else R.string.apply),
                 onClick = onApply,
                 highlighted = isCurrent,
             )
@@ -297,7 +329,12 @@ private fun BubbleCard(
                     if (!isBuiltin) {
                         add(ConfigMenuItem(stringResource(R.string.to_top), onToTop))
                     }
-                    add(ConfigMenuItem(stringResource(R.string.apply), onApply))
+                    add(
+                        ConfigMenuItem(
+                            stringResource(if (isCurrent) R.string.applied else R.string.apply),
+                            onApply,
+                        )
+                    )
                     if (!isBuiltin) {
                         add(ConfigMenuItem(stringResource(R.string.edit), onEdit))
                         add(ConfigMenuItem(stringResource(R.string.export_str), onExport))
@@ -310,4 +347,51 @@ private fun BubbleCard(
             )
         },
     )
+}
+
+/**
+ * 列表上方的「强制使用软件气泡」开关行。
+ *
+ * 对应旧版 View 实现里的 `createForceSoftwareBubbleRow()`：打开后，正文中以图片
+ * 形式存在的段评入口也按当前气泡包样式渲染（渲染链路在 TextChapterLayout，
+ * 读取 `AppConfig.forceSoftwareParagraphBubble`）。样式与配置编辑弹窗的行组件同族
+ * （surfaceVariant 面板 + 令牌内边距），整行可点击，命中区高度不低于 48dp。
+ */
+@Composable
+private fun ForceSoftwareBubbleRow(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .heightIn(min = 48.dp)
+            .clip(composePanelShape())
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .clickable { onCheckedChange(!checked) }
+            .padding(
+                horizontal = AppDimens.panelRowHorizontalPadding,
+                vertical = AppDimens.panelRowVerticalPadding,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(R.string.bubble_force_software),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = stringResource(R.string.bubble_force_software_summary),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        Spacer(Modifier.width(AppDimens.panelRowTitleSpacing))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
 }

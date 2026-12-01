@@ -17,6 +17,7 @@ import io.legado.app.data.entities.BookProgress
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.BookmarkSourceMigrator
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isLocalModified
@@ -29,6 +30,7 @@ import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.model.SourceCallBack
 import io.legado.app.model.localBook.LocalBook
+import io.legado.app.model.webBook.PartialChapterList
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.ui.book.read.page.entities.TextChapter
@@ -101,8 +103,8 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             }
             val index = intent.getIntExtra("index", -1)
             val chapterPos = intent.getIntExtra("chapterPos", -1)
-            if (index >= 0 && chapterPos >= 0) { // 从书签打开的正文，有进度传递
-                ReadBook.saveCurrentBookProgress() // 启用恢复进度提示
+            if (index >= 0 && chapterPos >= 0) { //从书签打开的正文，有进度传递
+                ReadBook.saveCurrentBookProgress() //启用恢复进度提示
                 openChapter(index, chapterPos)
             }
         }.onSuccess {
@@ -357,7 +359,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
      */
     fun syncBookProgress(
         book: Book,
-        alertSync: ((progress: BookProgress) -> Unit)? = null,
+        alertSync: ((progress: BookProgress) -> Unit)? = null
     ) {
         if (!AppConfig.syncBookProgress) return
         execute {
@@ -370,10 +372,8 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                 return@onSuccess
             }
             if (progress.durChapterIndex < book.durChapterIndex ||
-                (
-                    progress.durChapterIndex == book.durChapterIndex &&
-                        progress.durChapterPos < book.durChapterPos
-                    )
+                (progress.durChapterIndex == book.durChapterIndex
+                        && progress.durChapterPos < book.durChapterPos)
             ) {
                 alertSync?.invoke(progress)
             } else if (progress.durChapterIndex < book.simulatedTotalChapterNum()) {
@@ -391,7 +391,14 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
         changeSourceCoroutine?.cancel()
         changeSourceCoroutine = execute {
             ReadBook.upMsg(context.getString(R.string.loading))
-            ReadBook.book?.migrateTo(book, toc)
+            val oldBook = ReadBook.book
+            oldBook?.migrateTo(book, toc)
+            // 书签（划线）按章节名重新挂到新目录：必须在旧 book 被替换、
+            // 新目录还没落库之前做，此时 book 里还是旧书名/作者（换源不改这两项），
+            // 而 toc 已经是新目录。
+            if (oldBook != null) {
+                BookmarkSourceMigrator.remapForBook(oldBook, toc)
+            }
             book.removeType(BookType.updateError)
             ReadBook.book?.delete()
             appDb.bookDao.insert(book)
@@ -438,7 +445,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
                     bookSource = source,
                     book = book,
                     bookChapter = chapter,
-                    nextChapterUrl = nextChapter.url,
+                    nextChapterUrl = nextChapter.url
                 )
                 book to toc
             }.take(1).onEach { (book, toc) ->
@@ -461,11 +468,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     fun removeFromBookshelf(success: (() -> Unit)?) {
         val book = ReadBook.book
         Coroutine.async {
-            book?.let {
-                it.delete()
-                // 移出书架要连缓存一起清，否则清单会让这份缓存一直留在磁盘上
-                BookHelp.clearCache(it)
-            }
+            book?.delete()
         }.onSuccess {
             success?.invoke()
         }
@@ -496,7 +499,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             appDb.bookChapterDao.getChapterList(
                 book.bookUrl,
                 ReadBook.durChapterIndex,
-                book.totalChapterNum,
+                book.totalChapterNum
             ).forEach { chapter ->
                 BookHelp.delContent(book, chapter)
             }
@@ -546,7 +549,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
      */
     fun searchResultPositions(
         textChapter: TextChapter,
-        searchResult: SearchResult,
+        searchResult: SearchResult
     ): Array<Int> {
         // calculate search result's pageIndex
         val pages = textChapter.pages
@@ -620,9 +623,7 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             val book = ReadBook.book ?: return@execute
             val textChapter = ReadBook.curTextChapter ?: return@execute
             BookHelp.setRemoveSameTitle(
-                book,
-                textChapter.chapter,
-                !textChapter.sameTitleRemoved,
+                book, textChapter.chapter, !textChapter.sameTitleRemoved
             )
             ReadBook.loadContent(ReadBook.durChapterIndex)
         }
@@ -700,4 +701,5 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
             ReadAloud.stop(context)
         }
     }
+
 }

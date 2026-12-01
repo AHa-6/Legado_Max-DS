@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.readRecord.components
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,7 +36,8 @@ fun SummaryCard(
     activeDays: Int,
     currentStreak: Int,
     longestStreak: Int,
-    bookCount: Int
+    bookCount: Int,
+    onClick: (() -> Unit)? = null
 ) {
     val shape = RoundedCornerShape(16.dp)
     val isDarkBackground = MaterialTheme.colorScheme.background.luminance() < 0.18f
@@ -56,7 +58,8 @@ fun SummaryCard(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 12.dp)
-            .shadow(if (isDarkBackground) 0.dp else 8.dp, shape, clip = false),
+            .shadow(if (isDarkBackground) 0.dp else 8.dp, shape, clip = false)
+            .clickable(enabled = onClick != null) { onClick?.invoke() },
         shape = shape,
         color = cardColor,
         border = border
@@ -151,9 +154,9 @@ fun SummaryCard(
 
 @Composable
 private fun StatItem(
+    modifier: Modifier = Modifier,
     label: String,
     value: String,
-    modifier: Modifier = Modifier,
     valueStyle: TextStyle = MaterialTheme.typography.titleMedium
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary

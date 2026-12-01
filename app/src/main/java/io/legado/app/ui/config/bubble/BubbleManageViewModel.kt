@@ -5,6 +5,7 @@ import androidx.core.graphics.toColorInt
 import io.legado.app.R
 import io.legado.app.base.BaseViewModel
 import io.legado.app.constant.EventBus
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.BubblePackageManager
 import io.legado.app.help.http.newCallResponseBody
 import io.legado.app.help.http.okHttpClient
@@ -45,6 +46,29 @@ class BubbleManageViewModel(application: Application) : BaseViewModel(applicatio
 
     private val _urlHistory = MutableStateFlow<List<String>>(emptyList())
     val urlHistory: StateFlow<List<String>> = _urlHistory.asStateFlow()
+
+    /**
+     * 「强制使用软件气泡」开关。
+     *
+     * 上游 Compose 重写时漏掉了旧版 `createForceSoftwareBubbleRow()`，导致
+     * [io.legado.app.help.config.AppConfig.forceSoftwareParagraphBubble] 只剩
+     * 阅读页的读取方、没有写入入口——气泡包里配好的样式无法被应用到段评图片上。
+     * 这里把它接回 UI 状态流。
+     */
+    private val _forceSoftwareBubble = MutableStateFlow(AppConfig.forceSoftwareParagraphBubble)
+    val forceSoftwareBubble: StateFlow<Boolean> = _forceSoftwareBubble.asStateFlow()
+
+    /**
+     * 切换「强制使用软件气泡」并立即通知阅读页刷新。
+     *
+     * 与旧版 View 实现一致：写偏好后调用 [notifyBubbleChanged]（清图片缓存 + 发事件），
+     * 否则已打开的阅读页要等重进才生效。
+     */
+    fun setForceSoftwareBubble(enabled: Boolean) {
+        AppConfig.forceSoftwareParagraphBubble = enabled
+        _forceSoftwareBubble.value = enabled
+        notifyBubbleChanged()
+    }
 
     private val _events = Channel<BubbleEvent>(Channel.UNLIMITED)
     val events = _events.receiveAsFlow()

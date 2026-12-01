@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -24,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,6 +54,7 @@ import io.legado.app.ui.theme.composePanelShape
  * @param showBuiltinBadge 是否显示「内置」标签
  * @param leading 前置插槽，通常为预览图或图标
  * @param trailing 尾部插槽，通常为分享/删除图标按钮
+ * @param onClick 非多选模式下点击卡片的回调；为 null 时点击无反应（保持既有调用点行为）
  * @param onLongClick 长按回调；传 `null` 表示不支持进入多选
  * @param onToggleSelect 多选模式下点击切换选中
  * @param actions 快捷操作按钮行
@@ -67,6 +71,7 @@ fun ConfigManageCard(
     showBuiltinBadge: Boolean = false,
     leading: (@Composable () -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     onToggleSelect: () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
@@ -89,7 +94,13 @@ fun ConfigManageCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .combinedClickable(
-                    onClick = { if (isMultiSelectMode) onToggleSelect() },
+                    onClick = {
+                        if (isMultiSelectMode) {
+                            onToggleSelect()
+                        } else {
+                            onClick?.invoke()
+                        }
+                    },
                     onLongClick = { if (!isMultiSelectMode) onLongClick?.invoke() },
                 )
                 .padding(AppDimens.manageCardPadding),
@@ -120,10 +131,7 @@ fun ConfigManageCard(
                     }
                     if (isCurrent) {
                         Spacer(Modifier.width(AppDimens.panelRowTitleSpacing))
-                        ConfigBadge(
-                            text = stringResource(R.string.applied),
-                            highlighted = true,
-                        )
+                        ConfigAppliedDot()
                     }
                 }
                 if (summary.isNotBlank()) {
@@ -194,4 +202,27 @@ fun ConfigBadge(
             maxLines = 1,
         )
     }
+}
+
+/**
+ * 卡片标题右侧的「已应用」纯标识（主色实心圆点，无文字）。
+ *
+ * 此前是带「已应用」文字的胶囊，与操作行里的「已应用」按钮文案重复，一行出现两次同样的字。
+ * 现在状态由圆点表达，文字只留给可点的操作按钮；语义仍通过无障碍描述保留。
+ */
+@Composable
+fun ConfigAppliedDot(
+    modifier: Modifier = Modifier,
+) {
+    // stringResource 必须在 Composable 上下文调用，semantics lambda 不是，先提出来
+    val appliedLabel = stringResource(R.string.applied)
+    Box(
+        modifier = modifier
+            .size(AppDimens.manageAppliedDotSize)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary)
+            .semantics {
+                contentDescription = appliedLabel
+            },
+    )
 }

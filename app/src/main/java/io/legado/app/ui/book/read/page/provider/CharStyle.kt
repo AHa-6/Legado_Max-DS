@@ -54,6 +54,43 @@ data class CharStyle(
     val lineSpacingBottom: Float = 0f,
     /** 高亮字体路径，空串表示跟随阅读字体 */
     val font: String = "",
+
+    // ── 书签（用户手划的线）专用的第二套样式 ────────────────────────────
+    // 与上面那组规则字段分开存，是「划线能与高亮规则共存」的关键。
+    //
+    // 共用同一组字段时，同一字符只能留下一个 underlineMode / bgColor：用户先有「波浪线」
+    // 的高亮规则、再手划一条波浪线，两边的 underlineMode 都是 3，合并后无法分辨是两件事，
+    // 表现为手划线把规则高亮吃掉（或反过来）。NG 靠「规则与书签各走一趟独立绘制」天然共存，
+    // 本地是逐字列存样式、只有一趟绘制，所以要把两套值分开保存，绘制时各画一遍。
+    //
+    // 这几个字段**不参与** [mergedWith]（那是规则之间的字段级合并），
+    // 只由 [withBookmark] 写入，见 TextChapterLayout.bookmarkCharStyle。
+
+    /** 书签背景色（已压过透明度） */
+    val bookmarkBgColor: Int? = null,
+    /** 书签下划线样式，0 表示这条书签不是下划线类 */
+    val bookmarkUnderlineMode: Int = 0,
+    /** 书签下划线颜色 */
+    val bookmarkUnderlineColor: Int = 0,
+    /** 书签下划线粗细 */
+    val bookmarkUnderlineWidth: Float = 1.5f,
+    /**
+     * 「这条划线的末端带备注」时，在本字符右侧让出的空档宽度（px）。
+     *
+     * 与 [letterSpacingAfter] 分开存，是为了不混淆两件事：那个是规则声明的命中字距，
+     * 用于规则高亮的段落留白；这个纯粹是给备注气泡腾位置。两者若共用字段，
+     * 规则合并逻辑（[mergedWith] 里对 maxOf 的处理）会把它们搅在一起，且 [hasLetterSpacing]
+     * 会因此变真，间接影响规则命中段的边界判定。
+     *
+     * **为什么必须有这个字段**：旧实现（含 NG）只在绘制期给后文 translate，
+     * 排版期仍按满宽排字。行末附近的标识会把后面几个字推出画布，`clipRect` 又把它们裁掉，
+     * 表现为「有备注的那一行末尾缺字」（问题 #10）。
+     * 让位量必须参与断行，这一行才会自己少排一个字、为气泡留出真实位置。
+     *
+     * 只写在划线末字符上（见 TextChapterLayout.applyNoteMarkSpacing），
+     * 与 [matchEndsHere] 无关：气泡只在该字符右侧出现一次。
+     */
+    val noteMarkSpacer: Float = 0f,
 ) {
 
     /** 是否设置了命中字距：只影响排版留白，不影响字形绘制 */
@@ -98,12 +135,65 @@ data class CharStyle(
     }
 
     /**
+     * 把一条书签的样式并到本字符上（保留已有规则样式）。
+     *
+     * 与 [mergedWith] 的区别：那个是**规则之间**的字段级合并，两边抢同一组字段；
+     * 这个只往书签专用字段里写，规则字段一律不动，因此「规则背景 + 书签波浪线」
+     * 这类组合在绘制期能被分别画出来，谁都不会盖掉谁。
+     */
+    fun withBookmark(style: CharStyle): CharStyle = copy(
+        bookmarkBgColor = style.bookmarkBgColor ?: bookmarkBgColor,
+        bookmarkUnderlineMode = if (style.bookmarkUnderlineMode != 0) {
+            style.bookmarkUnderlineMode
+        } else {
+            bookmarkUnderlineMode
+        },
+        bookmarkUnderlineColor = if (style.bookmarkUnderlineMode != 0) {
+            style.bookmarkUnderlineColor
+        } else {
+            bookmarkUnderlineColor
+        },
+        bookmarkUnderlineWidth = if (style.bookmarkUnderlineMode != 0) {
+            style.bookmarkUnderlineWidth
+        } else {
+            bookmarkUnderlineWidth
+        },
+        // 备注让位也走这条通道：它由划线末端决定，与规则字距无关，只在这里写入
+        noteMarkSpacer = maxOf(noteMarkSpacer, style.noteMarkSpacer),
+    )
+
+    /**
      * 字段级合并重叠规则的样式，与旧 Span 实现中 extractHighlightStyle
      * 对多个重叠 Span 各取所需的行为保持一致：
      * 下划线字段取最后一条带下划线的规则，背景取最后一条带背景的规则，
      * 字色取最后一条指定了字色的规则。
      */
     fun mergedWith(later: CharStyle): CharStyle {
+        val merged = mergeRuleFields(later)
+        // 书签字段不属于规则，合并规则时原样带过去，否则规则重叠一次就把手划线抹掉
+        return merged.copy(
+            bookmarkBgColor = later.bookmarkBgColor ?: bookmarkBgColor,
+            bookmarkUnderlineMode = if (later.bookmarkUnderlineMode != 0) {
+                later.bookmarkUnderlineMode
+            } else {
+                bookmarkUnderlineMode
+            },
+            bookmarkUnderlineColor = if (later.bookmarkUnderlineMode != 0) {
+                later.bookmarkUnderlineColor
+            } else {
+                bookmarkUnderlineColor
+            },
+            bookmarkUnderlineWidth = if (later.bookmarkUnderlineMode != 0) {
+                later.bookmarkUnderlineWidth
+            } else {
+                bookmarkUnderlineWidth
+            },
+            // 备注让位同理：规则重叠时不能把已算好的让位量抹成 0
+            noteMarkSpacer = maxOf(noteMarkSpacer, later.noteMarkSpacer),
+        )
+    }
+
+    private fun mergeRuleFields(later: CharStyle): CharStyle {
         if (later.underlineMode != 0 &&
             later.bgImage.isNotEmpty() &&
             later.bgColor != null &&
@@ -171,7 +261,8 @@ internal fun Array<CharStyle?>?.matchSpacingWidths(size: Int): FloatArray? {
     for (index in 0 until minOf(size, this.size)) {
         val style = this[index] ?: continue
         val extra = (if (style.matchStartsHere) style.letterSpacingBefore else 0f) +
-            (if (style.matchEndsHere) style.letterSpacingAfter else 0f)
+            (if (style.matchEndsHere) style.letterSpacingAfter else 0f) +
+            style.noteMarkSpacer
         if (extra <= 0f) continue
         val array = result ?: FloatArray(size).also { result = it }
         array[index] = extra
@@ -200,7 +291,9 @@ internal fun Array<CharStyle?>?.lineSpacingAfter(charIndex: Int, isLineEnd: Bool
     val styles = this ?: return 0f
     val style = styles.getOrNull(charIndex) ?: return 0f
     val continuesToNext = isLineEnd && styles.getOrNull(charIndex + 1) != null
-    return style.spacingAfter(isLineEnd, continuesToNext)
+    // 备注让位无条件生效：气泡就挂在本字符右侧，跟折行与否无关
+    // （折行时锚点字符必然是本行末字符，让位仍要落在行内，否则气泡会跑到行外去）
+    return style.spacingAfter(isLineEnd, continuesToNext) + style.noteMarkSpacer
 }
 
 /**

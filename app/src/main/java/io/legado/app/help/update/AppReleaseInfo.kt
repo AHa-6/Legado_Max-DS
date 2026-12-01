@@ -26,7 +26,7 @@ enum class AppVariant {
     OFFICIAL,
     BETA_LEGACY,    // 兼容版 - io.legado.app - 可覆盖原版
     BETA_COEXIST,   // 共存版 - io.legado.app.yuedu.a - 测试版的共存包
-    BETA_RELEASE,   // 测试版 - io.legado.app.yuedu - 原包名测试版
+    BETA_RELEASE,   // 测试版 - io.legado.app.dieshu - 蝶书主包名（release 构建带 .release 后缀）
     UNKNOWN;
 
     fun isBeta(): Boolean {

@@ -11,7 +11,6 @@ import androidx.room.TypeConverters
 import com.google.gson.JsonElement
 import com.google.gson.JsonSerializationContext
 import com.google.gson.JsonSerializer
-import com.google.gson.annotations.SerializedName
 import io.legado.app.constant.AppPattern
 import io.legado.app.constant.BookSourceType
 import io.legado.app.data.entities.rule.BookInfoRule
@@ -102,9 +101,6 @@ data class BookSource(
     var ruleContent: ContentRule? = null,
     // 段评规则
     var ruleReview: ReviewRule? = null,
-    // 纯 JavaScript 单文件书源主脚本，非空时优先使用脚本抓取流程（不走规则解析链）
-    @SerializedName("mainJs")
-    var mainJs: String? = null,
     @ColumnInfo(defaultValue = "0")
     var eventListener: Boolean = false, // 是否监听事件来执行回调规则
     @ColumnInfo(defaultValue = "0")
@@ -167,12 +163,26 @@ data class BookSource(
         return rule
     }
 
-//    fun getReviewRule(): ReviewRule {
-//        ruleReview?.let { return it }
-//        val rule = ReviewRule()
-//        ruleReview = rule
-//        return rule
-//    }
+    /**
+     * 取段评规则。与 [getContentRule] 同一套「懒创建」语义：
+     * 没配过就返回一个空规则对象，供编辑界面直接写字段。
+     *
+     * 注意：本方法只保证对象存在，不代表书源真的声明了段评。
+     * 判断「这个源支持段评」要看 [ruleReview] 的关键字段是否非空
+     * （见 [hasReviewRule]）。
+     */
+    fun getReviewRule(): ReviewRule {
+        ruleReview?.let { return it }
+        val rule = ReviewRule()
+        ruleReview = rule
+        return rule
+    }
+
+    /** 书源是否真的声明了段评能力。空规则对象不算。 */
+    val hasReviewRule: Boolean
+        get() = ruleReview?.let {
+            !it.reviewUrl.isNullOrBlank() || !it.contentRule.isNullOrBlank()
+        } == true
 
     fun getDisPlayNameGroup(): String {
         return if (bookSourceGroup.isNullOrBlank()) {
@@ -261,7 +271,6 @@ data class BookSource(
                 && equal(variableComment, source.variableComment)
                 && equal(concurrentRate, source.concurrentRate)
                 && equal(jsLib, source.jsLib)
-                && equal(mainJs, source.mainJs)
                 && equal(header, source.header)
                 && equal(loginUrl, source.loginUrl)
                 && equal(loginUi, source.loginUi)
@@ -331,10 +340,12 @@ data class BookSource(
             GSON.fromJsonObject<ContentRule>(json).getOrNull()
 
         @TypeConverter
-        fun stringToReviewRule(json: String?): ReviewRule? = null
+        fun reviewRuleToString(reviewRule: ReviewRule?): String =
+            GSON.toJson(reviewRule)
 
         @TypeConverter
-        fun reviewRuleToString(reviewRule: ReviewRule?): String = "null"
+        fun stringToReviewRule(json: String?): ReviewRule? =
+            GSON.fromJsonObject<ReviewRule>(json).getOrNull()
 
     }
 }

@@ -114,6 +114,8 @@ object LifecycleHelp : Application.ActivityLifecycleCallbacks {
         LogUtils.d(TAG, "${activity::class.simpleName} onStart")
         if (startedActivityCount == 0) {
             enteredFromExternal = true
+            // 0 → 1：整个 App 从「无可见界面」变为前台。定时任务的前台修复要在这时做，
+            // 因为只有前台才有豁免去起服务；后台阶段只能重装闹钟。
         }
         startedActivityCount++
         // 墨水屏渲染：Activity 窗口统一按灰阶合成（见 EInkRender.applyRootLayer）。
@@ -146,6 +148,10 @@ object LifecycleHelp : Application.ActivityLifecycleCallbacks {
     override fun onActivityStopped(activity: Activity) {
         LogUtils.d(TAG, "${activity::class.simpleName} onStop")
         startedActivityCount = (startedActivityCount - 1).coerceAtLeast(0)
+        if (startedActivityCount == 0) {
+            // 1 → 0：整个 App 退到后台。此后起服务不再有前台豁免，
+            // 定时任务必须切回「只装闹钟」的后台模式。
+        }
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {

@@ -24,7 +24,6 @@ import io.github.rosemoe.sora.widget.EditorSearcher
 import io.github.rosemoe.sora.widget.EditorSearcher.SearchOptions
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
-import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.ActivityCodeEditBinding
 import io.legado.app.help.config.AppConfig
@@ -33,9 +32,7 @@ import io.legado.app.lib.dialogs.AndroidAlertBuilder
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.dialogs.selector
-import io.legado.app.model.jsSource.JsSourceUpsert
 import io.legado.app.ui.about.AppLogDialog
-import io.legado.app.ui.book.source.debug.BookSourceDebugActivity
 import io.legado.app.ui.book.source.manage.SourceContentSearchDialog
 import io.legado.app.ui.code.config.ChangeThemeDialog
 import io.legado.app.ui.code.config.SettingsDialog
@@ -45,10 +42,8 @@ import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.setOnApplyWindowInsetsListenerCompat
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.showHelp
-import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
-import kotlinx.coroutines.launch
 
 /**
  * 代码编辑活动
@@ -59,11 +54,6 @@ class CodeEditActivity :
     VMBaseActivity<ActivityCodeEditBinding, CodeEditViewModel>(),
     KeyboardToolPop.CallBack, ChangeThemeDialog.CallBack, SettingsDialog.CallBack {
     companion object {
-        /**
-         * 传入该 extra 表示「直接编辑某个 JS 书源的主脚本」：
-         * 初始文本来自数据库，保存时由本页调用 JsSourceUpsert 写库并结束页面。
-         */
-        const val EXTRA_JS_SOURCE_URL = "jsSourceUrl"
         private var isInitialized = false
         private var findText = ""
         private var replaceText = ""
@@ -78,7 +68,6 @@ class CodeEditActivity :
     private val editorSearcher: EditorSearcher by lazy { editor.searcher }
     private var searchOptions: SearchOptions? = null
     private var menuSaveBtn: MenuItem? = null
-    private var menuDebugBtn: MenuItem? = null
 
     private val isDark
         get() = AppConfig.editTemeAuto && ThemeConfig.isDarkTheme()
@@ -102,7 +91,6 @@ class CodeEditActivity :
                 setText(viewModel.initialText)
                 editable = viewModel.writable
                 menuSaveBtn?.isVisible = viewModel.writable
-                menuDebugBtn?.isVisible = viewModel.jsSourceUrl != null
                 requestFocus()
                 postDelayed({
                     val pos = cursor.indexer.getCharPosition(viewModel.cursorPosition)
@@ -138,11 +126,6 @@ class CodeEditActivity :
     private fun save(check: Boolean) {
         if (!viewModel.writable) return super.finish()
         val text = editor.text.toString()
-        // JS 书源编辑模式：保存 = 写库，不把文本回传给调用方
-        if (viewModel.jsSourceUrl != null) {
-            saveJsSource(text, check)
-            return
-        }
         val cursorPos = editor.cursor?.left ?: 0
         // 获取当前编辑的字段标识和板块标识，用于返回时告诉调用者更新哪个字段
         val fieldKey = viewModel.fieldKey
@@ -189,74 +172,6 @@ class CodeEditActivity :
                 setResult(RESULT_OK, result)
                 super.finish()
             }
-        }
-    }
-
-    /**
-     * 保存 JS 书源主脚本。
-     *
-     * 写库前会重新执行脚本提取 `config`（[JsSourceUpsert.save]），校验不过就留在编辑页并提示原因，
-     * 避免把跑不起来的脚本存进书源列表；成功时把书源 URL 回传给列表页刷新。
-     *
-     * @param script 编辑器当前内容
-     * @param check 是否为「返回键退出」路径（true 时先确认是否放弃修改）
-     */
-    private fun saveJsSource(script: String, check: Boolean) {
-        if (script == viewModel.initialText) {
-            super.finish()
-            return
-        }
-        if (check) {
-            alert(R.string.exit) {
-                setMessage(R.string.exit_no_save)
-                positiveButton(R.string.yes)
-                negativeButton(R.string.no) { super.finish() }
-            }
-            return
-        }
-        val sourceUrl = viewModel.jsSourceUrl ?: return
-        lifecycleScope.launch {
-            runCatching { JsSourceUpsert.save(script, sourceUrl) }
-                .onSuccess {
-                    viewModel.initialText = script
-                    setResult(RESULT_OK, Intent().putExtra("origin", it.bookSourceUrl))
-                    super.finish()
-                }
-                .onFailure {
-                    toastOnUi(
-                        getString(R.string.js_source_save_failed)
-                            .format(it.localizedMessage.orEmpty())
-                    )
-                    AppLog.put("JS书源保存失败:${it.localizedMessage}", it)
-                }
-        }
-    }
-
-    /**
-     * 调试当前 JS 书源（仅 jsSourceUrl 模式下可见）。
-     *
-     * 先把编辑器当前内容写库（校验不过会提示原因并留在编辑页），再打开
-     * [BookSourceDebugActivity]（与书源编辑页的调试入口同款流程）。
-     * 调试读的是库里已保存的脚本，所以有未保存改动时必须先落库。
-     */
-    private fun debugJsSource() {
-        val sourceUrl = viewModel.jsSourceUrl ?: return
-        val script = editor.text.toString()
-        lifecycleScope.launch {
-            runCatching { JsSourceUpsert.save(script, sourceUrl) }
-                .onSuccess {
-                    viewModel.initialText = script
-                    startActivity<BookSourceDebugActivity> {
-                        putExtra("key", it.bookSourceUrl)
-                    }
-                }
-                .onFailure {
-                    toastOnUi(
-                        getString(R.string.js_source_save_failed)
-                            .format(it.localizedMessage.orEmpty())
-                    )
-                    AppLog.put("JS书源调试保存失败:${it.localizedMessage}", it)
-                }
         }
     }
 
@@ -318,9 +233,6 @@ class CodeEditActivity :
         menuInflater.inflate(R.menu.code_edit_activity, menu)
         menuSaveBtn = menu.findItem(R.id.menu_save).apply {
             isVisible = viewModel.writable
-        }
-        menuDebugBtn = menu.findItem(R.id.menu_debug).apply {
-            isVisible = viewModel.jsSourceUrl != null
         }
         return super.onCompatCreateOptionsMenu(menu)
     }
@@ -474,7 +386,6 @@ class CodeEditActivity :
         when (item.itemId) {
             R.id.menu_search -> search()
             R.id.menu_save -> save(false)
-            R.id.menu_debug -> debugJsSource()
             R.id.menu_format_code -> viewModel.formatCode(editor)
             R.id.menu_change_theme -> showDialogFragment(ChangeThemeDialog())
             R.id.menu_grammar -> showGrammarSelectDialog()

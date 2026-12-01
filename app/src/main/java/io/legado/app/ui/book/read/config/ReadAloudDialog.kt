@@ -18,12 +18,16 @@ import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.getPrimaryTextColor
+import io.legado.app.help.ai.TtsCastStore
+import io.legado.app.help.tts.TtsCacheManager
 import io.legado.app.model.ReadAloud
 import io.legado.app.model.ReadBook
 import io.legado.app.service.BaseReadAloudService
+import io.legado.app.service.ReadAloudProgress
 import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.widget.seekbar.SeekBarChangeListener
 import io.legado.app.utils.*
+import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 
 
@@ -31,6 +35,10 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
     SpeakEngineDialog.CallBack {
     private val callBack: CallBack? get() = activity as? CallBack
     private val binding by viewBinding(DialogReadAloudBinding::bind)
+    /** 面板最近一次收到的进度快照，拖动结束后以它为准下发传送意图。 */
+    private var displayedReadProgress: ReadAloudProgress? = null
+    /** 用户正在拖动进度条：期间引擎推送不覆盖滑块，避免手指被抢。 */
+    private var trackingReadProgress = false
     private val speakEngineSummary: String
         get() {
             val ttsEngine = ReadAloud.ttsEngine
@@ -94,6 +102,8 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
             tvMainMenu.setTextColor(textColor)
             ivToBackstage.setColorFilter(textColor)
             tvToBackstage.setTextColor(textColor)
+            ivCache.setColorFilter(textColor)
+            tvCache.setTextColor(textColor)
             ivSetting.setColorFilter(textColor)
             tvSetting.setTextColor(textColor)
             cbTtsFollowSys.setTextColor(textColor)
@@ -103,6 +113,7 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
     }
 
     private fun initData() = binding.run {
+        upTtsCastMode()
         upPlayState()
         upTimerText(BaseReadAloudService.timeMinute)
         cbTtsFollowSys.isChecked = requireContext().getPrefBoolean("ttsFollowSys", true)
@@ -110,6 +121,7 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
         upSeekTimer()
         upSkipActionState()
         upSpeakEngineSummary()
+        upReadProgress()
     }
 
     private fun initEvent() = binding.run {
@@ -152,6 +164,22 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
         }
         llCatalog.setOnClickListener { callBack?.openChapterList() }
         llToBackstage.setOnClickListener { callBack?.finish() }
+        llCache.setOnClickListener { showTtsCachePanel() }
+        // 模式切换：写配置（按书存）后通知服务。
+        //
+        // 只写配置不通知服务时，配置会「下次播放才生效」；只通知服务不写配置时，
+        // 下次进页面单选按钮会跳回旧值。两件事都要做，且顺序不能反 ——
+        // 服务侧重建播放计划时会重新读 `TtsCastStore.get(bookUrl)`，
+        // 先落盘再下发，服务读到的才是新值。
+        rgTtsCastMode.setOnCheckedChangeListener { _, checkedId ->
+            val bookUrl = ReadBook.book?.bookUrl ?: return@setOnCheckedChangeListener
+            val enabled = checkedId == R.id.rb_tts_cast_multi
+            if (TtsCastStore.get(bookUrl).enabled == enabled) return@setOnCheckedChangeListener
+            TtsCastStore.setEnabled(bookUrl, enabled)
+            // 服务是否在播由 `ReadAloud.setTtsCastMode` 内部判定：
+            // 没在播时它直接返回，用户只是在改「下次播放用哪种模式」。
+            ReadAloud.setTtsCastMode(requireContext(), bookUrl, enabled)
+        }
         cbTtsFollowSys.setOnCheckedChangeListener { _, isChecked ->
             AppConfig.ttsFlowSys = isChecked
             upTtsSpeechRateEnabled(!isChecked)
@@ -207,6 +235,40 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
                 ReadAloud.setTimer(requireContext(), seekTimer.progress)
             }
         })
+        seekReadProgress.setOnSeekBarChangeListener(object : SeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                when (displayedReadProgress?.kind) {
+                    ReadAloudProgress.Kind.PARAGRAPH -> {
+                        tvDurTime.text =
+                            getString(R.string.read_aloud_paragraph_progress, progress + 1)
+                    }
+
+                    ReadAloudProgress.Kind.TIME -> {
+                        tvDurTime.text = formatTime(progress)
+                    }
+
+                    null -> Unit
+                }
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar) {
+                trackingReadProgress = true
+            }
+
+            override fun onStopTrackingTouch(seekBar: SeekBar) {
+                trackingReadProgress = false
+                val progress = displayedReadProgress ?: return
+                if (seekBar.progress != progress.position) {
+                    ReadAloud.seekToProgress(
+                        requireContext(),
+                        progress.chapterIndex,
+                        seekBar.progress,
+                        syncView = true
+                    )
+                }
+            }
+        })
     }
 
     private fun upTtsSpeechRateEnabled(enabled: Boolean) {
@@ -217,6 +279,25 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
             ivTtsSpeechReduce.isEnabled = enabled
             ivTtsSpeechAdd.isEnabled = enabled
         }
+    }
+
+    /**
+     * 把书级配置回填到单选按钮。
+     *
+     * 用 `isChecked` 而不是 `check()`：`check()` 会触发 `OnCheckedChangeListener`，
+     * 而监听器里的逻辑是「用户改了才写库并通知服务」。初始化阶段触发会把
+     * 「读出来的值」当成「用户的选择」写回去，若此时服务在播，还会白跑一次
+     * 播放计划重建（多角色下意味着重新合成整章音频）。
+     *
+     * 数据回填在 `initData()` 里完成，而 `initEvent()` 在其后才挂监听器，
+     * 本来就安全；用 `isChecked` 是双保险 —— 将来若有人调换两者顺序，
+     * 不会静默引入一次额外重建。
+     */
+    private fun upTtsCastMode() = binding.run {
+        val bookUrl = ReadBook.book?.bookUrl
+        val multi = bookUrl != null && TtsCastStore.get(bookUrl).enabled
+        rbTtsCastMulti.isChecked = multi
+        rbTtsCastSingle.isChecked = !multi
     }
 
     private fun upPlayState() {
@@ -280,6 +361,51 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
             ReadAloud.pause(requireContext())
             ReadAloud.resume(requireContext())
         }
+    }
+
+    /**
+     * 批量预缓存面板入口。
+     *
+     * 语境是「正在朗读」：默认从当前朗读到的章节开始往后缓存，
+     * 这样点开就是一串「接下来会播到的内容」，而不是从头选。
+     * 引擎不是在线 TTS 时直接提示——批量缓存只能靠 HTTP 接口合成，
+     * 系统 TTS 要走另一套 synthesizeToFile 回调桥接，暂未实现。
+     */
+    private fun showTtsCachePanel() {
+        val book = ReadBook.book ?: return
+        if (!TtsCacheProgressDialog.isSupported(book)) {
+            toastOnUi(R.string.tts_cache_only_http)
+            return
+        }
+        val current = if (BaseReadAloudService.activeChapterIndex >= 0) {
+            BaseReadAloudService.activeChapterIndex
+        } else {
+            ReadBook.durChapterIndex
+        }
+        // 已经有任务在跑就直接看进度，别再弹一次范围选择
+        if (TtsCacheManager.isRunning) {
+            showTtsCacheProgress()
+            return
+        }
+        showDialogFragment(
+            TtsCacheDialog(book, current + 1) { startChapter, chapterCount ->
+                if (TtsCacheManager.start(book, startChapter, chapterCount)) {
+                    toastOnUi(R.string.tts_cache_started)
+                    showTtsCacheProgress()
+                }
+            }
+        )
+    }
+
+    /** 进度面板：任务在跑时反复点「缓存」格都落到这里。 */
+    private fun showTtsCacheProgress() {
+        val book = ReadBook.book ?: return
+        showDialogFragment(
+            TtsCacheProgressDialog(book) {
+                // 面板里的「开始下载」：重新走一遍范围选择
+                showTtsCachePanel()
+            }
+        )
     }
 
     private fun showTimeTimerDialog() {
@@ -356,6 +482,75 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
     override fun observeLiveBus() {
         observeEvent<Int>(EventBus.ALOUD_STATE) { upPlayState() }
         observeEvent<Int>(EventBus.READ_ALOUD_DS) { binding.seekTimer.progress = it }
+        observeEvent<ReadAloudProgress>(EventBus.READ_ALOUD_PROGRESS) { progress ->
+            if (ReadAloud.isProgressForSelectedEngine(progress)) {
+                updateReadProgress(progress)
+            }
+        }
+    }
+
+    /** 面板打开时先按当前引擎取一次进度；取不到则显示待定占位。 */
+    private fun upReadProgress() {
+        val progress = ReadAloud.progressForSelectedEngine()
+        if (progress != null) {
+            updateReadProgress(progress)
+        } else {
+            showPendingProgress()
+        }
+    }
+
+    private fun showPendingProgress() = binding.run {
+        displayedReadProgress = null
+        trackingReadProgress = false
+        panelProgress.visible()
+        seekReadProgress.isEnabled = false
+        seekReadProgress.max = 1
+        seekReadProgress.progress = 0
+        if (ReadAloud.selectedProgressKind() == ReadAloudProgress.Kind.TIME) {
+            tvDurTime.setText(R.string.read_aloud_time_pending)
+            tvAllTime.setText(R.string.read_aloud_time_pending)
+        } else {
+            tvDurTime.setText(R.string.read_aloud_paragraph_pending)
+            tvAllTime.setText(R.string.read_aloud_paragraph_pending)
+        }
+    }
+
+    private fun updateReadProgress(progress: ReadAloudProgress) = binding.run {
+        displayedReadProgress = progress
+        panelProgress.visible()
+        when (progress.kind) {
+            ReadAloudProgress.Kind.PARAGRAPH -> {
+                tvDurTime.text = getString(
+                    R.string.read_aloud_paragraph_progress, progress.position + 1
+                )
+                tvAllTime.text = getString(R.string.read_aloud_paragraph_progress, progress.total)
+                seekReadProgress.max = progress.total - 1
+                seekReadProgress.isEnabled = progress.total > 1
+            }
+
+            ReadAloudProgress.Kind.TIME -> {
+                tvDurTime.text = formatTime(progress.position)
+                tvAllTime.text = formatTime(progress.total)
+                seekReadProgress.max = progress.total
+                seekReadProgress.isEnabled = progress.total > 0
+            }
+        }
+        if (!trackingReadProgress) {
+            seekReadProgress.progress = progress.position.coerceIn(0, seekReadProgress.max)
+        }
+    }
+
+    /** 毫秒转 mm:ss；超过一小时自动补上小时段。 */
+    private fun formatTime(milliseconds: Int): String {
+        val totalSeconds = (milliseconds / 1000).coerceAtLeast(0)
+        val hours = totalSeconds / 3600
+        val minutes = totalSeconds % 3600 / 60
+        val seconds = totalSeconds % 60
+        return if (hours > 0) {
+            String.format("%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format("%02d:%02d", minutes, seconds)
+        }
     }
 
     interface CallBack {

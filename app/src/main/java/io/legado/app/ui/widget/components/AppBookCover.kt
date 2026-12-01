@@ -104,6 +104,18 @@ fun AppBookCover(
     sourceOrigin: String? = null,
     cornerRadius: Dp = AppDimens.bookCoverCornerRadius,
     loadOnlyWifi: Boolean = false,
+    /**
+     * 封面加载完成后回报**真实图片**的宽高比（width / height）。默认封面、HTML 模板封面、
+     * 加载失败回退默认封面这三种情况都不回调 —— 它们的比例由模板决定，不代表真实封面。
+     *
+     * 加这个参数的起因：md3 详情页的封面高度按真实宽高比自适应
+     * （`bookInfoCoverHeightDp`，112dp 宽 clamp 到 124.4~218.3dp），本仓此前是写死 5:7，
+     * 遇到竖长/横宽的封面会被 `ContentScale.Crop` 裁掉一部分。用户第 6 条要求
+     * 「照抄 md3 别抄不全」，这是其中一处。
+     *
+     * 不设成必填：现有 10 余个调用点都不关心比例，加默认 null 可零改动接入。
+     */
+    onImageAspectRatio: ((Float) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     // 图集取图是"库查询 + 文件读取"（顺序模式还要回写缓存）：必须按取图身份记忆。
@@ -161,6 +173,17 @@ fun AppBookCover(
         drawable = shown
         startIfAnimatable(shown)
         loadFailed = loaded == null
+        // 回报真实封面的宽高比（问题 #6 的「照抄 md3」项）：
+        // 只有「真实图片加载成功」才回报 —— 默认封面 / HTML 模板 / 回退默认封面
+        // 的比例由模板决定，报上去会让详情页按模板比例撑高封面框。
+        if (onImageAspectRatio != null && loaded != null && !htmlCover && !useDefaultCover) {
+            val w = loaded.intrinsicWidth
+            val h = loaded.intrinsicHeight
+            // intrinsic 可能是 -1（矢量 / 未解码），必须挡掉，否则会算出负比例
+            if (w > 0 && h > 0) {
+                onImageAspectRatio.invoke(w.toFloat() / h.toFloat())
+            }
+        }
     }
 
     Box(

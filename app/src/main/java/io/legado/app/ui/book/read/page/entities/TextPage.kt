@@ -15,6 +15,7 @@ import io.legado.app.ui.book.read.page.ContentTextView
 import io.legado.app.ui.book.read.page.entities.TextChapter.Companion.emptyTextChapter
 import io.legado.app.ui.book.read.page.entities.column.TextBaseColumn
 import io.legado.app.ui.book.read.page.entities.column.TextColumn
+import io.legado.app.ui.book.read.page.entities.column.textLengthInChapter
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
 import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
 import io.legado.app.utils.canvasrecorder.recordIfNeeded
@@ -281,10 +282,11 @@ data class TextPage(
         }
         val columns = textLines[maxIndex].columns
         for (index in 0 until columnIndex) {
-            val column = columns[index]
-            if (column is TextBaseColumn) {
-                length += column.charData.length
-            }
+            // 用共享口径数字符宽度：行内图片/段评在 text 里也各占一个占位字符，
+            // 只数 TextBaseColumn 会让每张图片之后的所有偏移都少一格，
+            // 写进书签的 chapterPos 与排版层的 chapterPosition 就对不上了
+            // （渲染侧 mergeBookmarkStyles、备注标识定位都以 chapterPosition 为准）。
+            length += columns[index].textLengthInChapter()
         }
         return length
     }
@@ -308,15 +310,15 @@ data class TextPage(
     }
 
     fun draw(view: ContentTextView, canvas: Canvas, relativeOffset: Float) {
-        if (AppConfig.optimizeRender && !hasAnimatedContent) {
-            render(view)
-            canvas.withTranslation(0f, relativeOffset) {
+        canvas.withTranslation(0f, relativeOffset) {
+            // 有无备注均走同一条正文缓存路径，避免切换后改变行装饰的裁切行为。
+            if (AppConfig.optimizeRender && !hasAnimatedContent) {
+                render(view)
                 canvasRecorder.draw(this)
-            }
-        } else {
-            canvas.withTranslation(0f, relativeOffset) {
+            } else {
                 drawPage(view, this)
             }
+            drawNoteMarks(this)
         }
     }
 
@@ -335,6 +337,9 @@ data class TextPage(
         }
     }
 
+    /** 本页是否有带备注的划线标识，供页面交互查询。 */
+    fun hasNoteMarks(): Boolean = lines.any { it.noteMark != null }
+
     private fun drawPage(view: ContentTextView, canvas: Canvas) {
         for (i in lines.indices) {
             val line = lines[i]
@@ -344,11 +349,24 @@ data class TextPage(
         }
     }
 
+    private fun drawNoteMarks(canvas: Canvas) {
+        // 正文缓存重放完成后再画标识，缓存里只保存正文和装饰。
+        for (i in lines.indices) {
+            val line = lines[i]
+            if (line.noteMark == null) continue
+            canvas.withTranslation(0f, line.lineTop) {
+                line.drawNoteMarkOverlay(this)
+            }
+        }
+    }
+
     fun render(view: ContentTextView): Boolean {
         if (!isCompleted) return false
-        if (hasAnimatedContent) return false
-        return canvasRecorder.recordIfNeeded(view.width, renderHeight + 10.dpToPx()) {
-            // 高度留余，避免图片过高时被截断 下划线最远10dp
+        if (hasAnimatedContent || !canvasRecorder.needRecord()) return false
+        val decorationBottom = lines.maxOfOrNull { it.getRenderBottom() } ?: renderHeight.toFloat()
+        val recordingHeight = maxOf(renderHeight + 10.dpToPx(), ceil(decorationBottom).toInt())
+        return canvasRecorder.recordIfNeeded(view.width, recordingHeight) {
+            // 保留图片的原有余量，并按实际规则装饰扩展缓存底边。
             drawPage(view, this)
         }
     }

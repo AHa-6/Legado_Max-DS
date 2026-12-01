@@ -4,6 +4,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -28,7 +29,7 @@ import io.legado.app.ui.theme.AppDimens
  * 网格行高因此整齐——与书架网格书名的 `minLines = 2` 同款。
  */
 private const val RSS_GRID_NAME_TEXT_SIZE = 13
-private const val RSS_GRID_NAME_LINE_HEIGHT = 16
+private const val RSS_GRID_NAME_LINE_HEIGHT = 17
 private const val RSS_GRID_NAME_MIN_LINES = 2
 private const val RSS_GRID_NAME_MAX_LINES = 2
 
@@ -66,7 +67,10 @@ internal fun RssGridCell(
                 onLongClick = onLongClick,
             )
             .semantics(mergeDescendants = true) { role = Role.Button }
-            .padding(AppDimens.rssGridItemPadding),
+            .padding(
+                horizontal = AppDimens.rssGridCellPaddingHorizontal,
+                vertical = AppDimens.rssGridCellPaddingVertical,
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         icon()
@@ -74,7 +78,10 @@ internal fun RssGridCell(
             text = name,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = AppDimens.rssGridNameSpacing),
+                .padding(top = AppDimens.rssGridNameSpacing)
+                // 最小高度放在文字层（同 NG 的 heightIn(min = 34.dp)）：单行名称也占两行高，
+                // 网格各行等高，翻页时不会因为名称一行/两行而上下跳
+                .heightIn(min = AppDimens.rssGridNameMinHeight),
             color = MaterialTheme.colorScheme.onSurface,
             fontSize = RSS_GRID_NAME_TEXT_SIZE.sp,
             lineHeight = RSS_GRID_NAME_LINE_HEIGHT.sp,

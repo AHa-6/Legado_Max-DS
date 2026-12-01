@@ -585,10 +585,36 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefInt(PreferKey.tocPartialLoadInterval, value)
         }
 
+    /**
+     * 旧版段评总开关。**已废弃，没有任何消费者读取它。**
+     *
+     * 曾经用来在调试包里试水段评功能，后来段评改成按书源 `hasReviewRule` 判定 +
+     * 用户级的 [autoCacheReview] 自动缓存开关，这个总开关就没有意义了。全仓搜索
+     * 只剩这里和 [PreferKey.enableReview] 的定义，没有任何地方读它。
+     *
+     * 之所以不删：`PreferKey.enableReview` 已经写进用户的偏好文件和备份包里，
+     * 删掉键定义不影响读取（读的是字符串），但保留字段可以避免将来清理备份时报
+     * 「未知键」。也**不要**为了「让这个开关看起来能开」去放开 [BuildConfig.DEBUG]
+     * 判断——那只会让一个什么都不做的开关变成可以点的开关。
+     */
+    @Deprecated("段评总开关已废弃，改由书源 hasReviewRule + autoCacheReview 控制")
     var enableReview: Boolean
         get() = BuildConfig.DEBUG && appCtx.getPrefBoolean(PreferKey.enableReview, false)
         set(value) {
             appCtx.putPrefBoolean(PreferKey.enableReview, value)
+        }
+
+    /**
+     * 打开章节时自动把这一章的段评缓存到本地。
+     *
+     * 默认关闭，刻意不给 `BuildConfig.DEBUG` 之外的门槛也不默认开：这个功能每翻一章
+     * 都会自发抓几个网页，移动网络下是用户的真金白银。开关本身放在「其他设置」里，
+     * 由用户显式打开（见 [io.legado.app.help.review.ReviewAutoCache]）。
+     */
+    var autoCacheReview: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.autoCacheReview, false)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.autoCacheReview, value)
         }
 
     var threadCount: Int
@@ -1005,6 +1031,36 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
     val updateToVariant get() = appCtx.getPrefString(PreferKey.updateToVariant, "default_version")
 
     val streamReadAloudAudio get() = appCtx.getPrefBoolean(PreferKey.streamReadAloudAudio, false)
+
+    /**
+     * 语速是否参与 TTS 缓存 key。
+     *
+     * 默认开启：用户调过语速后，旧语速的缓存文件不该再被命中
+     * （否则会出现「调了语速但没生效」的错觉）。关掉可以省空间。
+     */
+    var ttsCacheKeySpeed: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.ttsCacheKeySpeed, true)
+        set(value) = appCtx.putPrefBoolean(PreferKey.ttsCacheKeySpeed, value)
+
+    /**
+     * 音色是否参与 TTS 缓存 key。
+     *
+     * 多角色朗读必须开启，否则同一句文本被不同角色说出来时会互相覆盖。
+     * 单角色用户可以关掉，减少重复合成。
+     */
+    var ttsCacheKeyVoice: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.ttsCacheKeyVoice, true)
+        set(value) = appCtx.putPrefBoolean(PreferKey.ttsCacheKeyVoice, value)
+
+    /** 打开书籍后是否自动预缓存后续章节。 */
+    var ttsCacheAutoPreload: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.ttsCacheAutoPreload, false)
+        set(value) = appCtx.putPrefBoolean(PreferKey.ttsCacheAutoPreload, value)
+
+    /** 自动预缓存的章节数。 */
+    var ttsCachePreloadChapterCount: Int
+        get() = appCtx.getPrefInt(PreferKey.ttsCachePreloadChapterCount, 3)
+        set(value) = appCtx.putPrefInt(PreferKey.ttsCachePreloadChapterCount, value)
 
     val readAloudFloatingUi get() = appCtx.getPrefBoolean(PreferKey.readAloudFloatingUi, false)
 

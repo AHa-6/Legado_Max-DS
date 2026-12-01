@@ -15,6 +15,8 @@ object IntentAction {
     const val nextParagraph = "nextParagraph"
     const val upTtsSpeechRate = "upTtsSpeechRate"
     const val upTtsProgress = "upTtsProgress"
+    const val seekReadAloudProgress = "seekReadAloudProgress"
+    const val setTtsCastMode = "setTtsCastMode"
     const val adjustProgress = "adjustProgress"
     const val setSpeed = "setSpeed"
     const val prev = "prev"
@@ -23,5 +25,6 @@ object IntentAction {
     const val init = "init"
     const val remove = "remove"
     const val stopPlay = "stopPlay"
+    /** 定时任务：重算并重建下一次唤醒 */
     const val refreshSchedule = "refreshSchedule"
 }

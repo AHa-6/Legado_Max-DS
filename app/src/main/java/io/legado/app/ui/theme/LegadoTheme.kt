@@ -10,6 +10,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.ThemeStateStore
@@ -119,6 +120,21 @@ private fun buildLegadoColorScheme(
     val surfaceContainerHigh = lerp(background, elevationTarget, if (isLight) 0.075f else 0.18f)
     val surfaceContainerHighest = lerp(background, elevationTarget, if (isLight) 0.10f else 0.24f)
 
+    // ---- Container 系列 ----
+    // primaryContainer 以前没配，于是回落成 material3 的**基线紫**（#EADDFF），
+    // 与蝶书的「背景色 + 主色 + 强调色」三元组无关 —— 用户看到的「有的地方是紫的」
+    // 就是它（目录页当前章的字数胶囊用的正是 primaryContainer）。
+    //
+    // 取值：从 background 向 primary 过渡，容器才带主题色相而不是判紫色。
+    // 比例（浅色 14%、深色 22%）比 surfaceContainer 略高，容器才看得出是「带色块」；
+    // 再高就会和正文抢对比度，也会让「按钮与背景融为一体」（主清单第 4 条）。
+    //
+    // ⚠️ secondaryContainer / tertiaryContainer 刻意**保持原样**（= surfaceVariant）：
+    // 它们被 `bookInfoSeedOverlay` 当作详情页封面蒙层的基色
+    //（`lerp(secondaryContainer, seed, 0.42f)`），改色会连带改掉刚验收过的详情页观感。
+    // 那一组本来也不是紫色，没有修正必要。
+    val primaryContainer = lerp(background, primary, if (isLight) 0.14f else 0.22f)
+
     return if (isLight) {
         lightColorScheme(
             primary = primary,
@@ -127,6 +143,7 @@ private fun buildLegadoColorScheme(
             background = background,
             surface = surface,
             surfaceVariant = surfaceVariant,
+            primaryContainer = primaryContainer,
             secondaryContainer = surfaceVariant,
             tertiaryContainer = surfaceVariant,
             outline = outline,
@@ -136,6 +153,11 @@ private fun buildLegadoColorScheme(
             onBackground = onBackground,
             onSurface = onBackground,
             onSurfaceVariant = onSurfaceVariant,
+            // 容器色的前景必须跟着容器色算，不能沿用 onPrimary：
+            // 容器是「背景 + 主色」的中浅混合，明暗可能与纯主色相反
+            onPrimaryContainer = readableOnContainer(primaryContainer),
+            onSecondaryContainer = readableOnContainer(surfaceVariant),
+            onTertiaryContainer = readableOnContainer(surfaceVariant),
             error = Color(0xFFE53935),
             onError = Color.White,
             surfaceContainerLowest = surfaceContainerLowest,
@@ -152,6 +174,7 @@ private fun buildLegadoColorScheme(
             background = background,
             surface = surface,
             surfaceVariant = surfaceVariant,
+            primaryContainer = primaryContainer,
             secondaryContainer = surfaceVariant,
             tertiaryContainer = surfaceVariant,
             outline = outline,
@@ -161,6 +184,9 @@ private fun buildLegadoColorScheme(
             onBackground = onBackground,
             onSurface = onBackground,
             onSurfaceVariant = onSurfaceVariant,
+            onPrimaryContainer = readableOnContainer(primaryContainer),
+            onSecondaryContainer = readableOnContainer(surfaceVariant),
+            onTertiaryContainer = readableOnContainer(surfaceVariant),
             error = Color(0xFFFF5252),
             onError = Color.Black,
             surfaceContainerLowest = surfaceContainerLowest,
@@ -171,3 +197,13 @@ private fun buildLegadoColorScheme(
         )
     }
 }
+
+/**
+ * 容器色上的前景色。
+ *
+ * 与 `BookInfoCoverSeed.readableOn` 同一套明度判据，但这里明暗两侧都用「不透明纯黑白」：
+ * 容器色本身已经是低饱和的中浅色，用 87% 黑/97% 白会让小字（目录页 9sp 字数胶囊）
+ * 在放大后发灰。面积小的文字优先保对比度。
+ */
+private fun readableOnContainer(background: Color): Color =
+    if (background.luminance() > 0.5f) Color.Black else Color.White

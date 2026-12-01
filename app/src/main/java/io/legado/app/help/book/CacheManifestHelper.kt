@@ -5,6 +5,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.exoplayer.ExoPlayerHelper
+import io.legado.app.help.exoplayer.mediaMimeTypeOfUrl
 import io.legado.app.help.globalExecutor
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
@@ -243,6 +244,58 @@ object CacheManifestHelper {
             .filter { it.isNotBlank() }
             .distinct()
             .firstOrNull { isMediaCached(it, book) }
+    }
+
+    /**
+     * 该章节**整章**都有缓存的媒体地址列表
+     *
+     * [cachedMediaUrl] 只返回一个地址，服务的是「这章还能不能离线播」的判定；导出却要把各段
+     * 首尾相接写成**一个**文件，多段音频（`resourceUrl` 是 JSON 数组）必须拿到全部段 ——
+     * 只取第一段会导出一个残章，听感上还以为是缓存坏了。
+     *
+     * 候选顺序与 [cachedMediaUrl] 相同（章节表地址 → 清单记录 → 缓存正文），
+     * 取第一份「每一段都在缓存里」的列表。自适应段（m3u8 / mpd / ism）不查缓存：
+     * 缓存里必然有播放列表，这里不拦，交给导出侧按「需要转码」跳过并计数，
+     * 日志才能区分「没下过」与「下了但合不了」。
+     *
+     * @return 整章可用的地址列表；整章没有完整缓存时返回 null
+     */
+    fun cachedMediaUrls(
+        book: Book,
+        chapter: BookChapter,
+        manifest: CacheBookManifest? = read(book),
+    ): List<String>? {
+        if (!book.isAudio && !book.isVideo) return null
+        val recorded = manifest?.let { manifestMediaUrl(it, chapter) }
+        val candidates = ArrayList<List<String>>()
+        listOfNotNull(chapter.resourceUrl, recorded)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .forEach { raw ->
+                val urls = ExoPlayerHelper.mediaUrlsOf(raw)
+                if (urls.isNotEmpty()) candidates += urls
+            }
+        cachedContentMediaUrls(book, chapter)?.let { candidates += it }
+        return candidates.firstOrNull { urls ->
+            urls.all { url -> mediaMimeTypeOfUrl(url) != null || isMediaCached(url, book) }
+        }
+    }
+
+    /**
+     * 缓存正文里记着的全部媒体地址（多段音频的每一段都在里面）
+     *
+     * 与 [contentMediaUrl] 的区别：这里要求**每一段**都能在缓存里查到，
+     * 多段只命中一段不算 —— 否则会把一个不完整的地址组当成可用。
+     */
+    private fun cachedContentMediaUrls(book: Book, chapter: BookChapter): List<String>? {
+        val file = File(BookHelp.getCacheDir(book), chapter.getFileName())
+        if (!file.isFile) return null
+        val content = runCatching { file.readText() }.getOrNull() ?: return null
+        val urls = ExoPlayerHelper.mediaUrlsOf(content)
+        if (urls.isEmpty()) return null
+        return urls.takeIf { list ->
+            list.all { url -> mediaMimeTypeOfUrl(url) != null || isMediaCached(url, book) }
+        }
     }
 
     /**

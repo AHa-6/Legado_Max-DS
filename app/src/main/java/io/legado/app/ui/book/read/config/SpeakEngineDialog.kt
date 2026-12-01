@@ -22,6 +22,7 @@ import io.legado.app.databinding.DialogRecyclerViewBinding
 import io.legado.app.databinding.ItemHttpTtsBinding
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.tts.TtsEngineStore
 import io.legado.app.help.source.SourceRecycleBinHelp
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.lib.dialogs.alert
@@ -115,6 +116,42 @@ requireContext().sendToClip(text)
                     .getOrNull()?.value.isNullOrEmpty()
                 cbName.setOnClickListener {
                     upTts(GSON.toJson(SelectItem("系统默认", "")))
+                }
+            }
+        }
+        // ── 内置脚本引擎（微软翻译）──────────────────────────────────
+        //
+        // 它不是一个「选择项」，而是一个**开关**：开启后朗读走内置引擎，
+        // 与用户在下面选的 httpTts / 系统 TTS 互斥。
+        // 放在列表最上面是因为它是零配置可用的默认方案 —— 新用户不需要先去找书源。
+        adapter.addHeaderView {
+            ItemHttpTtsBinding.inflate(layoutInflater, recyclerView, false).apply {
+                sysTtsViews.add(cbName)
+                ivEdit.gone()
+                ivMenuDelete.gone()
+                labelSys.visible()
+                labelSys.text = "内置"
+                cbName.text = getString(R.string.tts_builtin_microsoft)
+                cbName.tag = TtsEngineStore.MICROSOFT_TRANSLATOR_ID
+                cbName.isChecked = TtsEngineStore.isBuiltinEnabled()
+                cbName.setOnClickListener {
+                    val next = !TtsEngineStore.isBuiltinEnabled()
+                    TtsEngineStore.setBuiltinEnabled(next)
+                    if (next) {
+                        // 启用内置引擎时把 httpTts 选择清掉：两者同时「选中」会让
+                        // 上面那段互斥逻辑看起来没生效，实际播放却走内置分支。
+                        //
+                        // 必须传合法的 `SelectItem` JSON 而不是空串：`upTts` 内部用
+                        // `GSON.fromJsonObject<SelectItem<String>>(tts)` 解析后比对 tag，
+                        // 空串会解析失败、返回 null，结果是所有单选项都变成未选中，
+                        // 连「系统默认」都不再高亮 —— 看上去像整个列表坏了。
+                        upTts(GSON.toJson(SelectItem("系统默认", "")))
+                    } else {
+                        // 关闭内置引擎：保持当前 httpTts 选择不变，按原逻辑刷新高亮
+                        upTts(ttsEngine ?: GSON.toJson(SelectItem("系统默认", "")))
+                    }
+                    callBack?.upSpeakEngineSummary()
+                    dismissAllowingStateLoss()
                 }
             }
         }

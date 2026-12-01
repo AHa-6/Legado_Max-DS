@@ -38,7 +38,6 @@ import io.legado.app.ui.book.search.SearchActivity
 import io.legado.app.ui.book.source.debug.BookSourceDebugActivity
 import io.legado.app.ui.book.source.usedapi.SourceUsedApiActivity
 import io.legado.app.ui.code.CodeEditActivity
-import io.legado.app.utils.StartActivityContract
 import io.legado.app.ui.code.CodeEditLauncher
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.login.SourceLoginActivity
@@ -65,7 +64,6 @@ import io.legado.app.utils.showHelp
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import io.legado.app.model.debug.ToastContext
-import io.legado.app.model.login.isLoginUiV2
 import io.legado.app.model.debug.ToastSourceType
 import io.legado.app.model.debug.ToastRuleType
 import io.legado.app.utils.viewbindingdelegate.viewBinding
@@ -116,19 +114,6 @@ class BookSourceEditActivity :
     // 避免后者误触发调用方（详情页/换源对话框/阅读页）的刷新逻辑。
     private var initialSource: BookSource? = null
 
-    /**
-     * JS 书源兜底重定向。
-     *
-     * 本页不渲染任何内容，只把代码编辑页的结果（RESULT_OK / 取消）原样转给调用方，
-     * 保证详情页、阅读页、换源对话框等依赖 ActivityResult 的入口行为不变。
-     */
-    private val jsSourceEditRedirect = registerForActivityResult(
-        StartActivityContract(CodeEditActivity::class.java),
-    ) { result ->
-        setResult(result.resultCode, result.data)
-        finish()
-    }
-
     // 二维码扫描结果回调：用于从二维码导入书源
     private val qrCodeResult = registerForActivityResult(QrCodeResult()) {
         it ?: return@registerForActivityResult
@@ -157,8 +142,6 @@ class BookSourceEditActivity :
      * 初始化视图、加载数据、绑定书源
      */
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        // JS 单文件书源没有规则字段可填：任何入口进来都直接转到代码编辑页
-        if (savedInstanceState == null && redirectToJsEditorIfNeeded(intent)) return
         softKeyboardTool.attachToWindow(window)
         initView()
         viewModel.initData(intent) {
@@ -186,51 +169,9 @@ class BookSourceEditActivity :
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // singleTask 复用时同样要拦住 JS 源：直接转代码编辑页
-        if (redirectToJsEditorIfNeeded(intent)) return
         if (viewModel.bookSource != null) {
             locateFieldFromIntent(intent)
         }
-    }
-
-    /**
-     * 长代码截断开关在"其他设置"里切换后，回到本页时刷新列表让超长字段
-     * 在"截断预览 ↔ 全文"间切换。仅对比开关值、变化时整体重 bind：
-     * bind 的 unchanged 优化会跳过未受影响字段，成本可忽略。
-     */
-    override fun onResume() {
-        super.onResume()
-        val truncateEnabled = AppConfig.sourceEditTruncateLongText
-        if (truncateOnLastResume != null && truncateOnLastResume != truncateEnabled) {
-            adapter.notifyDataSetChanged()
-            // 重 bind 会把 tag3 清空但 bind 流程不触发高亮，双层 post 等布局完成后
-            // 给可见字段恢复语法高亮（与 scrollToEntity 的双层 post 手法一致）
-            binding.recyclerView.post {
-                binding.recyclerView.post {
-                    adapter.highlightVisibleItems()
-                }
-            }
-        }
-        truncateOnLastResume = truncateEnabled
-    }
-
-    // 上次可见时的截断开关值；null 表示尚未走过 onResume，不参与比较
-    private var truncateOnLastResume: Boolean? = null
-
-    /**
-     * JS 单文件书源（mainJs 非空）一律转代码编辑页。
-     *
-     * @return true 表示已重定向，本页不要再做任何初始化
-     */
-    private fun redirectToJsEditorIfNeeded(sourceIntent: Intent): Boolean {
-        val sourceUrl = sourceIntent.getStringExtra(BookSourceEditLauncher.EXTRA_SOURCE_URL)
-            ?: return false
-        if (sourceUrl.isBlank()) return false
-        if (!BookSourceEditLauncher.isJsSource(sourceUrl)) return false
-        jsSourceEditRedirect.launch {
-            putExtra(CodeEditActivity.EXTRA_JS_SOURCE_URL, sourceUrl)
-        }
-        return true
     }
 
     /**
@@ -256,10 +197,7 @@ class BookSourceEditActivity :
      * 菜单打开前动态调整菜单项可见性
      */
     override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
-        menu.findItem(R.id.menu_login)?.isVisible =
-            !getSource().loginUrl.isNullOrBlank() || getSource().isLoginUiV2()
-        // 只有单文件 JS 书源才有可编辑的 mainJs 脚本
-        menu.findItem(R.id.menu_edit_js)?.isVisible = !getSource().mainJs.isNullOrBlank()
+        menu.findItem(R.id.menu_login)?.isVisible = !getSource().loginUrl.isNullOrBlank()
         menu.findItem(R.id.menu_auto_complete)?.isChecked = viewModel.autoComplete
         return super.onMenuOpened(featureId, menu)
     }
@@ -279,10 +217,7 @@ class BookSourceEditActivity :
             val tabKey = data?.getStringExtra("tabKey")
             val cursorPosition = data?.getIntExtra("cursorPosition", -1) ?: -1
             
-            if (text != null && tabKey == "js" && fieldKey == "mainJs") {
-                // JS 单文件书源的主脚本没有对应的规则输入框，直接写回当前编辑中的书源
-                viewModel.bookSource?.mainJs = text
-            } else if (text != null && !fieldKey.isNullOrEmpty() && !tabKey.isNullOrEmpty()) {
+            if (text != null && !fieldKey.isNullOrEmpty() && !tabKey.isNullOrEmpty()) {
                 updateEditEntityValue(tabKey, fieldKey, text, cursorPosition)
             } else if (!fieldKey.isNullOrEmpty() && !tabKey.isNullOrEmpty()) {
                 scrollToField(tabKey, fieldKey, cursorPosition)
@@ -445,27 +380,6 @@ class BookSourceEditActivity :
     }
 
     /**
-     * 编辑单文件 JS 书源的主脚本。
-     *
-     * 复用全屏代码编辑器，返回后写回 [BookSourceEditViewModel.bookSource]，
-     * 由既有保存流程一起落库（保存时会带上 mainJs 列）。
-     */
-    private fun openJsSourceEdit() {
-        val source = getSource()
-        val script = source.mainJs ?: return
-        val intent = Intent(this, CodeEditActivity::class.java).apply {
-            CodeEditLauncher.putText(this, script)
-            putExtra("title", "${source.bookSourceName}.js")
-            putExtra("cursorPosition", 0)
-            putExtra("sourceType", "bookSource")
-            putExtra("sourceKey", source.bookSourceUrl)
-            putExtra("fieldKey", "mainJs")
-            putExtra("tabKey", "js")
-        }
-        textEditLauncher.launch(intent)
-    }
-
-    /**
      * 处理全屏编辑按钮点击
      * 将当前光标焦点的文本框内容打开到 CodeEditActivity 进行全屏编辑
      */
@@ -516,8 +430,6 @@ class BookSourceEditActivity :
     override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
             R.id.menu_fullscreen_edit -> onFullEditClicked()
-
-            R.id.menu_edit_js -> openJsSourceEdit()
 
             R.id.menu_edit_json -> showSourceJsonEdit()
 

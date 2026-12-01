@@ -71,7 +71,7 @@ object AppConst {
                 appInfo.appVariant = when {
                     packageName == "io.legado.app.yuedu.a" -> AppVariant.BETA_COEXIST
                     packageName == "io.legado.app" -> AppVariant.BETA_LEGACY
-                    packageName == "io.legado.app.yuedu" -> AppVariant.BETA_RELEASE
+                    packageName == "io.legado.app.dieshu" -> AppVariant.BETA_RELEASE
                     isBeta -> AppVariant.BETA_RELEASE
                     isOfficial -> AppVariant.OFFICIAL
                     else -> AppVariant.UNKNOWN

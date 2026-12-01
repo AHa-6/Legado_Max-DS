@@ -12,8 +12,6 @@ import android.net.http.SslError
 import android.os.Bundle
 import android.os.SystemClock
 
-import android.view.Menu
-import android.view.MenuItem
 import android.view.View
 import android.view.WindowManager
 import android.webkit.ConsoleMessage
@@ -33,6 +31,10 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient.FileChooserParams
 import androidx.activity.addCallback
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
 import androidx.core.view.size
@@ -53,7 +55,6 @@ import io.legado.app.help.http.text
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.lib.theme.accentColor
-import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.ui.association.OnLineImportActivity
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.login.SourceLoginActivity
@@ -67,7 +68,6 @@ import io.legado.app.utils.keepScreenOn
 import io.legado.app.utils.longSnackbar
 import io.legado.app.utils.openUrl
 import io.legado.app.utils.setOnApplyWindowInsetsListenerCompat
-import io.legado.app.utils.setTintMutate
 import io.legado.app.utils.share
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.splitNotBlank
@@ -85,6 +85,7 @@ import java.util.regex.PatternSyntaxException
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.rss.article.ReadRecordDialog
 import io.legado.app.ui.rss.source.edit.RssSourceEditActivity
+import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.dialog.CookieViewerDialog
 import io.legado.app.utils.StartActivityContract
 import kotlinx.coroutines.runBlocking
@@ -124,8 +125,18 @@ class ReadRssActivity :
     private lateinit var pooledWebView: PooledWebView
     private lateinit var currentWebView: WebView
 
-    private var starMenuItem: MenuItem? = null
-    private var ttsMenuItem: MenuItem? = null
+    /**
+     * 顶栏状态：Compose 侧读这些 state 决定标题、星标、朗读图标与「登录」行。
+     *
+     * 仍由 viewModel 原有的 `upStarMenuData` / `upTtsMenuData` / `upTitleData` 触发写入
+     * （数据源不变，只把「写 MenuItem」换成「写 state」）——这样 ViewModel 的契约不用动，
+     * 换掉的只是渲染层。
+     */
+    private var topBarTitle by mutableStateOf("")
+    private var topBarStarred by mutableStateOf(false)
+    private var topBarStarVisible by mutableStateOf(false)
+    private var topBarTtsPlaying by mutableStateOf(false)
+    private var topBarLoginVisible by mutableStateOf(false)
     private var isFullscreen = false
     private var wasScreenOff = false
     private var customWebViewCallback: WebChromeClient.CustomViewCallback? = null
@@ -285,7 +296,12 @@ class ReadRssActivity :
         binding.webViewContainer.addView(currentWebView)
         viewModel.upStarMenuData.observe(this) { upStarMenu() }
         viewModel.upTtsMenuData.observe(this) { upTtsMenu(it) }
-        viewModel.upTitleData.observe(this) { binding.titleBar.title = it }
+        viewModel.upTitleData.observe(this) {
+            topBarTitle = it
+            // rssSource 是 initData 里才赋值的，登录入口可见性在这里一并刷新
+            topBarLoginVisible = !viewModel.rssSource?.loginUrl.isNullOrBlank()
+        }
+        initTopBar()
         initView()
         initWebView()
         initLiveData()
@@ -389,25 +405,42 @@ class ReadRssActivity :
         }
     }
 
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.rss_read, menu)
-        return super.onCompatCreateOptionsMenu(menu)
+    /**
+     * 装载 Compose 顶栏。
+     *
+     * 用 `DisposeOnViewTreeLifecycleDestroyed`：本页会在同一个 Activity 里反复换 WebView
+     * （PooledWebView），但顶栏只有一份，跟随视图树生命周期销毁即可，不必在 onDestroy 手拆。
+     */
+    private fun initTopBar() {
+        binding.composeTopBar.setViewCompositionStrategy(
+            ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed,
+        )
+        binding.composeTopBar.setContent {
+            LegadoTheme {
+                ReadRssTopBar(
+                    title = topBarTitle,
+                    starred = topBarStarred,
+                    starVisible = topBarStarVisible,
+                    ttsPlaying = topBarTtsPlaying,
+                    loginVisible = topBarLoginVisible,
+                    // 返回键走 dispatcher：网页有历史时先退网页，退到底才关页面。原来 TitleBar 的
+                    // 返回键是直接 supportFinishAfterTransition()，点一下就把整页关掉，与系统返回键
+                    // 行为不一致；NG 这里是 `onBackPressedDispatcher.onBackPressed()`。
+                    onBack = { onBackPressedDispatcher.onBackPressed() },
+                    onAction = ::onTopBarAction,
+                )
+            }
+        }
     }
 
-    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
-        starMenuItem = menu.findItem(R.id.menu_rss_star)
-        ttsMenuItem = menu.findItem(R.id.menu_aloud)
-        upStarMenu()
-        return super.onPrepareOptionsMenu(menu)
-    }
-
-    override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
-        menu.findItem(R.id.menu_login)?.isVisible = !viewModel.rssSource?.loginUrl.isNullOrBlank()
-        return super.onMenuOpened(featureId, menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+    /**
+     * 顶栏动作分发。
+     *
+     * 动作 id 仍是 `R.menu.rss_read` 里那批 `menu_*`：菜单从 XML 搬进 Compose，但 id 常量
+     * 一个没改，Compose 侧的 `onAction` 与这里的 `when` 用同一套常量对照，改动作时不会漏。
+     */
+    private fun onTopBarAction(itemId: Int) {
+        when (itemId) {
             R.id.menu_rss_refresh -> refresh()
 
             R.id.menu_rss_search -> showFindBar()
@@ -449,7 +482,6 @@ class ReadRssActivity :
             R.id.menu_web_debug -> toggleEruda()
             R.id.menu_read_record -> showDialogFragment(ReadRecordDialog(viewModel.rssSource?.sourceUrl))
         }
-        return super.onCompatOptionsItemSelected(item)
     }
 
     override fun updateFavorite(title: String?, group: String?) {
@@ -636,28 +668,15 @@ class ReadRssActivity :
     }
 
     private fun upStarMenu() {
-        starMenuItem?.isVisible = viewModel.rssArticle != null
-        if (viewModel.rssStar != null) {
-            starMenuItem?.setIcon(R.drawable.ic_star)
-            starMenuItem?.setTitle(R.string.in_favorites)
-        } else {
-            starMenuItem?.setIcon(R.drawable.ic_star_border)
-            starMenuItem?.setTitle(R.string.out_favorites)
-        }
-        starMenuItem?.icon?.setTintMutate(primaryTextColor)
+        topBarStarVisible = viewModel.rssArticle != null
+        topBarStarred = viewModel.rssStar != null
+        // 登录入口可见性原来在 onMenuOpened 里算；菜单现在常驻在 Compose 侧，「打开菜单」
+        // 这个时机没了，改在这里——它正好与 rssSource 就绪（initData）同一时机。
+        topBarLoginVisible = !viewModel.rssSource?.loginUrl.isNullOrBlank()
     }
 
     private fun upTtsMenu(isPlaying: Boolean) {
-        lifecycleScope.launch {
-            if (isPlaying) {
-                ttsMenuItem?.setIcon(R.drawable.ic_stop_black_24dp)
-                ttsMenuItem?.setTitle(R.string.aloud_stop)
-            } else {
-                ttsMenuItem?.setIcon(R.drawable.ic_volume_up)
-                ttsMenuItem?.setTitle(R.string.read_aloud)
-            }
-            ttsMenuItem?.icon?.setTintMutate(primaryTextColor)
-        }
+        topBarTtsPlaying = isPlaying
     }
 
     private fun toggleEruda() {
@@ -1009,9 +1028,9 @@ class ReadRssActivity :
                     url != BLANK_HTML &&
                     !url.contains(title)
                 ) {
-                    binding.titleBar.title = title
+                    topBarTitle = title
                 } else {
-                    binding.titleBar.title = viewModel.upTitleData.value
+                    topBarTitle = viewModel.upTitleData.value.orEmpty()
                 }
             }
             viewModel.rssSource?.injectJs?.let {

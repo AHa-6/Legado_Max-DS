@@ -172,7 +172,8 @@ fun ApplicationThemeScreen(
                     onToggleSelect = { state.toggleSelection(item.id) },
                     actions = {
                         ConfigActionButton(
-                            text = stringResource(R.string.apply),
+                            // 与其余管理页一致：应用后按钮文案变为「已应用」，标题右侧只留纯标识圆点
+                            text = stringResource(if (isCurrent) R.string.applied else R.string.apply),
                             onClick = { viewModel.apply(item) },
                             highlighted = isCurrent,
                         )

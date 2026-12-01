@@ -8,11 +8,13 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import androidx.preference.ListPreference
 import androidx.preference.Preference
+import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
 import io.legado.app.base.BasePrefDialogFragment
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
+import io.legado.app.data.entities.Book
 import io.legado.app.help.IntentHelp
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.dialogs.SelectItem
@@ -21,6 +23,7 @@ import io.legado.app.lib.prefs.fragment.PreferenceFragment
 import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.model.ReadAloud
+import io.legado.app.model.ReadBook
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.utils.GSON
 import io.legado.app.utils.StringUtils
@@ -29,6 +32,10 @@ import io.legado.app.utils.postEvent
 import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.setLayout
 import io.legado.app.utils.showDialogFragment
+import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class ReadAloudConfigDialog : BasePrefDialogFragment() {
     private val readAloudPreferTag = "readAloudPreferTag"
@@ -105,8 +112,49 @@ class ReadAloudConfigDialog : BasePrefDialogFragment() {
             when (preference.key) {
                 PreferKey.ttsEngine -> showDialogFragment(SpeakEngineDialog())
                 "sysTtsConfig" -> IntentHelp.openTTSSetting()
+                "ttsCastConfig" -> openCastConfig()
             }
             return super.onPreferenceTreeClick(preference)
+        }
+
+        /**
+         * 打开分角色朗读配置。
+         *
+         * 配置按 `bookUrl` 存，因此必须先知道「哪本书」。优先用朗读服务当前在读的书
+         * （从朗读面板进来的常规路径），没有服务实例时回退到阅读页的 [ReadBook.book]
+         * （用户先点开一本书、从主界面进设置预先配置的场景）。
+         *
+         * 两者都没有就没法配置：`childFragmentManager` 在这里属于设置弹窗自己，
+         * 用 activity 的 `supportFragmentManager` 才能让配置弹窗盖在设置之上。
+         */
+        private fun openCastConfig() {
+            val activeUrl = BaseReadAloudService.activeBookUrl
+            // 正在朗读时以服务端为准：后台朗读 A 书、阅读页可能已经换到 B 书，
+            // 那时用户点「分角色朗读」想调的是正在出声的那本
+            val current = ReadBook.book
+            if (activeUrl != null && activeUrl != current?.bookUrl) {
+                lifecycleScope.launch {
+                    val loaded = withContext(Dispatchers.IO) { appDb.bookDao.getBook(activeUrl) }
+                    if (loaded == null) {
+                        requireContext().toastOnUi(R.string.tts_cast_no_book)
+                    } else {
+                        showCastDialog(loaded)
+                    }
+                }
+                return
+            }
+            if (current == null) {
+                requireContext().toastOnUi(R.string.tts_cast_no_book)
+                return
+            }
+            showCastDialog(current)
+        }
+
+        private fun showCastDialog(book: Book) {
+            TtsCastConfigDialog(book, book.durChapterIndex).show(
+                requireActivity().supportFragmentManager,
+                "ttsCastConfigDialog",
+            )
         }
 
         override fun onSharedPreferenceChanged(

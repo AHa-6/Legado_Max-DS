@@ -19,6 +19,10 @@ import androidx.preference.Preference
 import com.jeremyliao.liveeventbus.LiveEventBus
 import io.legado.app.R
 import io.legado.app.constant.EventBus
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+import io.legado.app.help.debug.LeakCanaryStorage
 import io.legado.app.constant.PreferKey
 import io.legado.app.databinding.DialogEditCodeBinding
 import io.legado.app.databinding.DialogEditTextBinding
@@ -56,11 +60,39 @@ import io.legado.app.utils.showDialogFragment
 import splitties.init.appCtx
 
 /**
+ * 设置页要展示的分组。
+ *
+ * 三级设置把「主界面 + 增强功能」与「其它设置」拆成两页之后，两条入口共用同一份
+ * [R.xml.pref_config_other]：复制第二份 XML 会随上游改动漂（一边改一边漏），
+ * 因此改为运行时按 section 摘掉不属于本页的顶层节点，页面结构只有一处来源。
+ */
+internal enum class OtherConfigSection(val titleRes: Int) {
+    /** 原样展示全部（「我的」页等直入口仍走这里） */
+    ALL(R.string.other_setting),
+
+    /** 界面布局：主界面入口 + 增强功能 */
+    INTERFACE(R.string.interface_layout),
+
+    /** 通用：语言 + 其它设置 */
+    GENERAL(R.string.settings_general),
+}
+
+/**
  * 其它设置
  */
-class OtherConfigFragment : PreferenceFragment(),
+open class OtherConfigFragment : PreferenceFragment(),
     SharedPreferences.OnSharedPreferenceChangeListener,
     MenuProvider {
+
+    /**
+     * 本页展示哪一段：由子类覆盖，默认全部。
+     *
+     * 用 `internal` 而不是 `protected`：枚举 [OtherConfigSection] 本身是 internal，
+     * Kotlin 的可见性暴露检查只放行 private 成员，protected 成员暴露 internal 类型会
+     * 报 EXPOSED_PROPERTY_TYPE（"protected property exposes its internal type"）。
+     * 这两个子页都只在本模块内继承，internal 已足够。
+     */
+    internal open val section: OtherConfigSection get() = OtherConfigSection.ALL
 
     private val viewModel by activityViewModels<ConfigViewModel>()
     private val packageManager = appCtx.packageManager
@@ -79,6 +111,7 @@ class OtherConfigFragment : PreferenceFragment(),
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         putPrefBoolean(PreferKey.processText, isProcessTextEnabled())
         addPreferencesFromResource(R.xml.pref_config_other)
+        applySectionFilter()
         upPreferenceSummary(PreferKey.userAgent, AppConfig.userAgent)
         upPreferenceSummary(PreferKey.preDownloadNum, AppConfig.preDownloadNum.toString())
         upPreferenceSummary(PreferKey.backwardPreDownloadNum, AppConfig.backwardPreDownloadNum.toString())
@@ -100,10 +133,28 @@ class OtherConfigFragment : PreferenceFragment(),
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        activity?.setTitle(R.string.other_setting)
+        activity?.setTitle(section.titleRes)
         preferenceManager.sharedPreferences?.registerOnSharedPreferenceChangeListener(this)
         listView.setEdgeEffectColor(primaryColor)
         activity?.addMenuProvider(this, viewLifecycleOwner)
+    }
+
+    /**
+     * 按 [section] 摘掉不属于本页的顶层节点。
+     *
+     * 依赖 pref_config_other.xml 里三个分类的 key（category_main / category_enhanced /
+     * category_other）与语言项的 key（language）。findPreference 找不到就静默跳过，
+     * 以后改 XML 也不会因为少一个 key 把整页炸掉。
+     */
+    private fun applySectionFilter() {
+        val hiddenKeys = when (section) {
+            OtherConfigSection.ALL -> return
+            OtherConfigSection.INTERFACE -> listOf("language", "category_other")
+            OtherConfigSection.GENERAL -> listOf("category_main", "category_enhanced")
+        }
+        hiddenKeys.forEach { key ->
+            findPreference<Preference>(key)?.let { preferenceScreen.removePreference(it) }
+        }
     }
 
     override fun onDestroy() {
@@ -171,8 +222,35 @@ class OtherConfigFragment : PreferenceFragment(),
             "blockRuleManage" -> showBlockRuleConfig()
             "localPassword" -> alertLocalPassword()
             PreferKey.shrinkDatabase -> shrinkDatabase()
+
+            // 导出泄漏库：一次性动作，放在点击回调里而不是偏好变化里
+            // （`onSharedPreferenceChanged` 只对会落盘的键生效，普通 Preference 不会触发它）。
+            "exportLeakCanaryDumps" -> exportLeakDumps()
         }
         return super.onPreferenceTreeClick(preference)
+    }
+
+
+    /**
+     * 把 LeakCanary 的堆转储文件导出到公共下载目录。
+     *
+     * 权限不足时不弹系统授权页，只提示用户去哪开：
+     * 「所有文件访问」在 Android 11+ 只能跳设置页手动开，
+     * 而且这个入口位于 debug 设置里，用户本来就知道自己在干什么。
+     */
+    private fun exportLeakDumps() {
+        if (!LeakCanaryStorage.canWriteExternal()) {
+            toastOnUi(getString(R.string.export_leak_dumps_need_permission))
+            return
+        }
+        lifecycleScope.launch {
+            val files = withContext(Dispatchers.IO) { LeakCanaryStorage.exportInternalDumps() }
+            if (files.isEmpty()) {
+                toastOnUi(getString(R.string.export_leak_dumps_empty))
+            } else {
+                toastOnUi(getString(R.string.export_leak_dumps_done, files.size))
+            }
+        }
     }
 
     override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {

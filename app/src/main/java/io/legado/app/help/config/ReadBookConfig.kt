@@ -77,7 +77,10 @@ object ReadBookConfig {
 
     @Synchronized
     fun getConfig(index: Int): Config {
-        if (configList.size < 5) {
+        // 2026-11-13 用户要求去掉排版配置的最低数量限制：原先这里是 `size < 5` 就整套
+        // resetAll()，配合 deleteDur 的 `size > 5` 等于把「删到五套以下」判成非法操作。
+        // 现在只在配置真的空缺时回落到默认预设，删除后剩余几套都照常可用。
+        if (configList.isEmpty()) {
             resetAll()
         }
         return configList.getOrNull(index) ?: configList[0]
@@ -166,8 +169,12 @@ object ReadBookConfig {
     }
 
     fun deleteDur(): Boolean {
-        if (configList.size > 5) {
-            val removeIndex = styleSelect
+        // 2026-11-13 用户要求去掉最低数量限制：原先是 `size > 5`，内置的前五套排版
+        // 一律删不掉（界面上就是「数量已是最少,不能删除」）。
+        // 现在只保证「至少留下一套」——零套时 durConfig 的 `configList[styleSelect]`
+        // 会直接越界，阅读页没有任何排版参数可用；需要回到出厂预设请用「恢复」入口。
+        if (configList.size > 1) {
+            val removeIndex = styleSelect.coerceIn(0, configList.lastIndex)
             configList.removeAt(removeIndex)
             if (removeIndex <= readStyleSelect) {
                 readStyleSelect -= 1
@@ -175,6 +182,10 @@ object ReadBookConfig {
             if (removeIndex <= comicStyleSelect) {
                 comicStyleSelect -= 1
             }
+            // 删掉的是末尾那套时，这几个索引会指到新列表之外，钳回最后一项
+            val lastIndex = configList.lastIndex
+            readStyleSelect = readStyleSelect.coerceIn(0, lastIndex)
+            comicStyleSelect = comicStyleSelect.coerceIn(0, lastIndex)
             return true
         }
         return false

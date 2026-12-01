@@ -50,3 +50,20 @@ fun Int.toDurationTime(): String {
         "%02d:%02d".format(minutes, seconds)
     }
 }
+
+/**
+ * 视频时长格式化（毫秒 -> H:MM:SS 或 MM:SS）。
+ * 语义对齐 NG 的 videoTime：用于视频选集面板的时长标签。
+ */
+fun videoTime(duration: Long): String {
+    val totalSeconds = duration / 1000
+    val hours = totalSeconds / 3600
+    val minutes = (totalSeconds % 3600) / 60
+    val seconds = totalSeconds % 60
+
+    return if (hours > 0) {
+        "%d:%02d:%02d".format(hours, minutes, seconds)
+    } else {
+        "%02d:%02d".format(minutes, seconds)
+    }
+}

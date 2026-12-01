@@ -19,10 +19,14 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.CacheManifestHelper
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.book.getExportFileName
 import io.legado.app.help.book.isLocalModified
+import io.legado.app.help.book.isVideo
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.exoplayer.ExoPlayerHelper
+import io.legado.app.help.exoplayer.mediaMimeTypeOfUrl
 import io.legado.app.model.ReadBook
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.ui.book.cache.CacheActivity
@@ -69,7 +73,6 @@ import me.ag2s.epublib.util.ResourceUtil
 import splitties.init.appCtx
 import splitties.systemservices.notificationManager
 import java.nio.charset.Charset
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.min
 
@@ -198,11 +201,17 @@ class ExportBookService : BaseService() {
                                 exportConfig.epubSize,
                             ).export(exportConfig.path, book)
                         }
+                    } else if (exportConfig.type == "audio") {
+                        // 音视频书：缓存是 media3 分片，导出成可直接播放的媒体文件（主清单第 21 项）
+                        exportAudio(exportConfig.path, book)
                     } else {
                         exportTxt(exportConfig.path, book)
                     }
-                    AppLog.put("《${book.name}》导出成功")
-                    exportMsg[book.bookUrl] = getString(R.string.export_success)
+                    // 导出器自己写了更具体的提示（如"没有可导出的音频缓存"）就不要覆盖成"成功"
+                    if (!exportMsg.containsKey(book.bookUrl)) {
+                        AppLog.put("《${book.name}》导出成功")
+                        exportMsg[book.bookUrl] = getString(R.string.export_success)
+                    }
                 } catch (e: Throwable) {
                     ensureActive()
                     exportMsg[bookUrl] = e.localizedMessage ?: "ERROR"
@@ -231,10 +240,151 @@ class ExportBookService : BaseService() {
 
     private data class SrcData(
         val chapterTitle: String,
-        val chapterIndex: Int,
-        val imageIndex: Int,
+        val index: Int,
         val src: String,
     )
+
+    /**
+     * 导出音视频书的离线缓存为媒体文件（主清单第 21 项）
+     *
+     * 单曲用书名和作者，多曲增加去重后的章节名；按整本目录的非卷标题条目计数。
+     * 单段 MP3 可写入本地原始封面，音频不重编码；其余格式和多段章节保持原始复制。
+     * 地址不直接读 `chapter.resourceUrl`：它会被目录刷新清空或换成新签名，而缓存是按
+     * **缓存当时的地址**做 key 的 —— 统一由 CacheManifestHelper.cachedMediaUrls 找回，
+     * 多段章节也能拿到完整的一组地址。
+     *
+     * 只导渐进式（mp3/m4a/aac/flac/mp4…）：HLS/DASH 的缓存是播放列表 + 切片，合成为单文件
+     * 需要转码，不在导出器职责内 —— 这类章节跳过并计入日志，不产出坏文件。
+     *
+     * 进度沿用 [exportProgress] 的语义（已完成章数），通知栏文案复用同一套，
+     * 不再为音频导出去改 UI（用户要的是能力，不是新面板）。
+     */
+    private suspend fun exportAudio(path: String, book: Book) {
+        exportMsg.remove(book.bookUrl)
+        postEvent(EventBus.EXPORT_BOOK, book.bookUrl)
+        val fileDoc = FileDoc.fromDir(path)
+        val chapters = appDb.bookChapterDao.getChapterList(book.bookUrl).filterNot { it.isVolume }
+        val fileNames = AudioExportFileNames.create(book.name, book.getRealAuthor(), chapters.map { it.title })
+        val context = currentCoroutineContext()
+        val occupiedNames = fileDoc.list()?.map { it.name.lowercase(java.util.Locale.ROOT) }
+            ?.toMutableSet() ?: mutableSetOf()
+        // 选名后仍须创建新文件，不能让 createFileIfNotExist 复用并截断既有导出。
+        fun createTarget(stem: String, extension: String): FileDoc {
+            while (true) {
+                context.ensureActive()
+                val fileName = AudioExportFileNames.available(stem, extension) {
+                    it.lowercase(java.util.Locale.ROOT) in occupiedNames
+                }
+                if (fileDoc.isContentScheme) {
+                    val document = fileDoc.asDocumentFile()!!.createFile(
+                        FileUtils.getMimeType(fileName), fileName
+                    ) ?: throw java.io.IOException("Cannot create audio export file")
+                    occupiedNames.add(fileName.lowercase(java.util.Locale.ROOT))
+                    occupiedNames.add(document.name.orEmpty().lowercase(java.util.Locale.ROOT))
+                    return FileDoc.fromDocumentFile(document)
+                }
+                val directory = fileDoc.asFile()!!
+                if (!directory.isDirectory && !directory.mkdirs()) {
+                    throw java.io.IOException("Cannot create audio export directory")
+                }
+                val file = java.io.File(directory, fileName)
+                // 本地文件必须独占创建；若选名后被其他写入者占用，重选而不打开旧文件。
+                if (file.createNewFile()) {
+                    occupiedNames.add(fileName.lowercase(java.util.Locale.ROOT))
+                    return FileDoc.fromFile(file)
+                }
+                occupiedNames.add(fileName.lowercase(java.util.Locale.ROOT))
+            }
+        }
+        var coverLoaded = false
+        var cover: Mp3CoverArt.Cover? = null
+        var coverWritten = 0
+        // 清单读一次就够：逐章找回地址时不再重复 stat + 解析（内部还按 mtime 记忆了解析结果）
+        val manifest = CacheManifestHelper.read(book)
+        val total = chapters.size
+        var exported = 0
+        var noCache = 0
+        var adaptive = 0
+        chapters.forEachIndexed { index, chapter ->
+            // forEachIndexed 的 lambda 不是 CoroutineScope，直接 ensureActive() 会因
+            // receiver 不匹配而编译失败；用 currentCoroutineContext() 取当前协程上下文
+            currentCoroutineContext().ensureActive()
+            exportProgress[book.bookUrl] = index
+            postEvent(EventBus.EXPORT_BOOK, book.bookUrl)
+            // 整章都有缓存的那组地址（含多段），找不到说明这章没下过或已被 LRU 淘汰
+            val mediaUrls = CacheManifestHelper.cachedMediaUrls(book, chapter, manifest)
+            if (mediaUrls == null) {
+                noCache++
+                return@forEachIndexed
+            }
+            // 自适应流（m3u8 / mpd / ism）无转码不可合成单文件：跳过并计数
+            if (mediaUrls.any { mediaMimeTypeOfUrl(it) != null }) {
+                adaptive++
+                return@forEachIndexed
+            }
+            val extension = mediaFileExtension(mediaUrls.first())
+            val canWriteCover = !book.isVideo && extension == "mp3" && mediaUrls.size == 1
+            if (canWriteCover && !coverLoaded) {
+                coverLoaded = true
+                cover = runCatching { AudioExportCover.load(book) }.getOrElse {
+                    currentCoroutineContext().ensureActive()
+                    AppLog.put("《${book.name}》音频封面读取失败，保留原音频封面", it)
+                    null
+                }
+            }
+            val doc = createTarget(fileNames[index], extension)
+            var changedCover = false
+            val written = runCatching {
+                doc.openOutputStream().getOrThrow().use { out ->
+                    val coverStream = cover?.takeIf { canWriteCover }?.let {
+                        Mp3CoverArt.CoverOutputStream(out, it, AudioExportCover::imageSize)
+                    }
+                    val count = ExoPlayerHelper.exportCachedMediaTo(
+                        mediaUrls, book, coverStream ?: out, checkActive = { context.ensureActive() }
+                    )
+                    coverStream?.finish()
+                    changedCover = coverStream?.changed == true
+                    count
+                }
+            }.getOrElse {
+                // 异常时沿用空文件清理逻辑；封面读取缺失不会让音频导出失败。
+                AppLog.put("《${book.name}》音频章节导出失败：${chapter.title}", it)
+                -1L
+            }
+            if (written > 0) {
+                exported++
+                if (changedCover) coverWritten++
+            } else {
+                noCache++
+                // 只清理本轮独占新建的失败文件，不触碰目录里原有的导出。
+                runCatching { doc.delete() }
+            }
+            // 复制中途取消时先清理本轮目标，再把取消信号交回服务生命周期。
+            context.ensureActive()
+        }
+        exportProgress.remove(book.bookUrl)
+        postEvent(EventBus.EXPORT_BOOK, book.bookUrl)
+        AppLog.put(
+            "《${book.name}》音频导出：成功 $exported 章 / 跳过 $adaptive 章流媒体 / " +
+                "$noCache 章无缓存（共 $total 章），$coverWritten 章写入原图封面"
+        )
+        if (exported == 0) {
+            exportMsg[book.bookUrl] = getString(R.string.export_audio_empty)
+        }
+    }
+
+    /**
+     * 从媒体地址推断文件扩展名
+     *
+     * 只取路径部分（去掉 query / fragment，签名参数里常带点号），长度 2~5 且全为字母数字才认，
+     * 认不出按 mp3 —— 音频书源绝大多数是 mp3/m4a，猜错的代价只是文件名后缀，播放器仍按内容识别。
+     */
+    private fun mediaFileExtension(url: String): String {
+        val path = url.substringBefore('?').substringBefore('#')
+        val ext = path.substringAfterLast('.', "")
+        return ext.lowercase().takeIf { it.length in 2..5 && it.all { c -> c.isLetterOrDigit() } }
+            ?: "mp3"
+    }
 
     private suspend fun exportTxt(path: String, book: Book) {
         exportMsg.remove(book.bookUrl)
@@ -260,11 +410,11 @@ class ExportBookService : BaseService() {
                     val vFile = BookHelp.getImage(book, it.src)
                     if (vFile.exists()) {
                         fileDoc.createFileIfNotExist(
-                            "${it.imageIndex}-${MD5Utils.md5Encode16(it.src)}.jpg",
+                            "${it.index}-${MD5Utils.md5Encode16(it.src)}.jpg",
                             subDirs = arrayOf(
                                 imageBookDir,
                                 "images",
-                                it.chapterTitle.toImageChapterDir(it.chapterIndex),
+                                it.chapterTitle.toImageChapterDir(it.index),
                             ),
                         ).writeFile(vFile)
                     }
@@ -336,9 +486,7 @@ class ExportBookService : BaseService() {
                 while (matcher.find()) {
                     matcher.group(1)?.let {
                         val src = NetworkUtils.getAbsoluteURL(chapter.url, it)
-                        // imageIndex 取图片所在行号，仅用于同章内命名；目录归属用的是 chapterIndex，
-                        // 不能混用，否则每张图都会生成一个独立的章节目录
-                        srcList.add(SrcData(chapter.title, chapter.index, index, src))
+                        srcList.add(SrcData(chapter.title, index, src))
                     }
                 }
             }
@@ -902,8 +1050,8 @@ class ExportBookService : BaseService() {
 private fun String.toImageChapterDir(index: Int): String {
     val title = toSafeFileName().trim()
     return if (title.isEmpty()) {
-        "%05d".format(Locale.ROOT, index)
+        "%05d".format(index)
     } else {
-        "%05d_%s".format(Locale.ROOT, index, title)
+        "%05d_%s".format(index, title)
     }
 }

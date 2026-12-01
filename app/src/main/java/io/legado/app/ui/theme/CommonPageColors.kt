@@ -134,6 +134,27 @@ fun Modifier.pageTopBarBackground(colors: PageTopBarColors): Modifier {
         .drawTopBarWallpaper(colors)
 }
 
+/**
+ * 顶栏卡片形态的背景（theme-styles.md §7.7.1 的悬浮变体）。
+ *
+ * 与 [pageTopBarBackground] 同源：阴影/容器色/壁纸全部取 [PageTopBarColors]，
+ * 不在调用点另配色。两点差异：
+ * - 不带 fillMaxWidth：宽度由调用方的内缩 padding 决定，卡片才能两侧留白；
+ * - 四角圆角：原版只圆底边两角（满宽贴边），悬浮卡片必须四角都圆才不像断头板。
+ *
+ * 圆角以配置值为准但不低于 [AppDimens.compactTopBarCornerRadius]：
+ * 顶栏样式非 regular 时 colors.cornerRadius 恒为 0，悬浮卡片若真用直角会像一块贴上去的色块。
+ */
+@Composable
+fun Modifier.pageTopBarCardBackground(colors: PageTopBarColors): Modifier {
+    val shape = RoundedCornerShape(colors.cornerRadius.coerceAtLeast(AppDimens.compactTopBarCornerRadius))
+    return this
+        .shadow(colors.shadowElevation, shape, clip = false)
+        .clip(shape)
+        .background(colors.containerColor)
+        .drawTopBarWallpaper(colors)
+}
+
 @Composable
 private fun Modifier.drawTopBarWallpaper(colors: PageTopBarColors): Modifier {
     val wallpaper = colors.wallpaperFile
@@ -205,6 +226,37 @@ private fun rememberTopBarConfigVersion(): Int {
 
 @Composable
 fun pageCardContainerColor(): Color = MaterialTheme.colorScheme.surfaceVariant
+
+/**
+ * 输入框 / 弹层这类「面片」控件的底色（问题 #16：搜索框与「更多」弹窗太灰）。
+ *
+ * 为什么不复用 [pageCardContainerColor]：那个值是 `surfaceVariant`，而 `surfaceVariant`
+ * 在 [io.legado.app.ui.theme.buildColorScheme] 里算的是「背景向**文字色**靠 5%/14%」——
+ * 也就是浅色主题下一律**变暗**。色相上它是背景 + 一点点黑，饱和度没抬起来，铺在
+ * 大面积背景上就是一块灰扑扑的板子。搜索框、下拉菜单这类控件在版式里是「主体控件」
+ * 而不是「次要分组容器」，用变暗的灰板压不住视觉重心，用户看到的就是「太灰」。
+ *
+ * 这里改成向**白**（深色主题向黑）提亮：浅色下是纸面上略亮一点的卡片，深色下是比背景
+ * 略亮一档的浮层，两个方向都是「离屏幕更近」的观感，与 iOS/MIUI 一类系统控件的做法一致。
+ * 提亮幅度按明暗分开：浅色 0.55（背景本身就是浅色，提太多会失去边界的可见性），
+ * 深色 0.10（深色下哪怕 0.10 也已经明显，再高就和正文抢注意力）。
+ *
+ * 墨水屏主题不走提亮：电子纸上「提亮」= 变白，会把控件糊成一片纯白；
+ * 检测到玻璃/墨水屏基调时退回 [pageCardContainerColor]，靠描边区分层次。
+ */
+@Composable
+fun pageInputContainerColor(): Color {
+    val scheme = MaterialTheme.colorScheme
+    val background = scheme.background
+    val isLight = background.luminance() >= 0.5f
+    if (glassIsEInk) return scheme.surfaceVariant
+    // 先向白提亮：浅色下是纸面上更亮的一层，深色下是比背景高一档的浮层。
+    // 再混入一点点主色：这一步才是「不发灰」的关键——纯中性灰在任何主题下都与背景
+    // 只是明度差，看起来像脏了一块的纸；掺入 6% 主色后同一块面片带上主题色相，
+    // 读起来是「有色控件」而不是「灰板子」。
+    val lifted = lerp(background, Color.White, if (isLight) 0.55f else 0.10f)
+    return lerp(lifted, scheme.primary, 0.06f)
+}
 
 @Composable
 fun pageCardElevatedContainerColor(): Color {
@@ -293,3 +345,117 @@ fun pageMutedIconTint(): Color {
  */
 @Composable
 fun pageTopBarContainerColor(): Color = MaterialTheme.colorScheme.secondary
+
+/**
+ * ========== 设置面板材质（对齐 NG 的静态玻璃配方） ==========
+ *
+ * 这组颜色决定「我的」、视频设置等页面的面板观感，取值刻意照搬 NG 在其
+ * `NgSettingsCardSurface` 里对 API < 31 设备使用的那一套：
+ *
+ * - 容器：**单层**半透明白（昼 `#70FFFFFF` / 夜 `#3AFFFFFF`）。
+ * - 描边：细发丝线（昼 `#5AFFFFFF` / 夜 `#26FFFFFF`），只用来勾出边界。
+ * - 图标底：#66FFFFFF / 夜 #33FFFFFF，配圆角方块做成 NG 那种「色块图标」。
+ *
+ * ## 为什么不再叠五层
+ * API 31 以下没有 RenderEffect / RuntimeShader，真模糊做不出来。用多层半透明去
+ * 「假装」玻璃时，每层都自带 alpha，叠在壁纸上会把背景压成一块脏灰；而且渐变方向
+ * 与壁纸内容无关，看上去像污渍而不是玻璃。NG 在同样这些设备上走的就是
+ * 「一层薄雾 + 一道细边」，观感反而干净——面板好不好看与它是不是大面板无关，
+ * 差别只在这套材质配方。
+ */
+
+/** 墨水屏：不做任何半透明叠加，直接用不透明底色保证可读性 */
+private val glassIsEInk: Boolean get() = AppConfig.isEInkMode
+
+/** 夜间主题 */
+private val glassIsNight: Boolean get() = AppConfig.isNightTheme
+
+/**
+ * 面板容器色：单层薄雾。
+ *
+ * 昼 #70FFFFFF（alpha 112/255）、夜 #3AFFFFFF（alpha 58/255），与 NG 的
+ * `ng_settings_item` 同值；墨水屏退回不透明 surface。
+ */
+@Composable
+fun glassPanelContainerTopColor(): Color {
+    if (glassIsEInk) return MaterialTheme.colorScheme.surface
+    return Color.White.copy(alpha = if (glassIsNight) 58f / 255f else 112f / 255f)
+}
+
+/**
+ * 面板容器色下半部分。
+ *
+ * 与 [glassPanelContainerTopColor] 取同一个值——原来这里做的是「顶亮底深」的对角渐变，
+ * 正是那股脏灰感的来源之一，现在刻意压成平色，只靠描边和圆角表达材质。
+ */
+@Composable
+fun glassPanelContainerBottomColor(): Color = glassPanelContainerTopColor()
+
+/** 面板描边色（发丝线）：昼 #5AFFFFFF / 夜 #26FFFFFF */
+@Composable
+fun glassPanelBorderColor(): Color {
+    if (glassIsEInk) return MaterialTheme.colorScheme.outline
+    return Color.White.copy(alpha = if (glassIsNight) 38f / 255f else 90f / 255f)
+}
+
+/**
+ * 表面光泽色。
+ *
+ * 固定透明：NG 的设置卡片不画顶部光泽，这一层在深色壁纸上尤其容易显出「油膜」感。
+ */
+@Composable
+fun glassPanelSurfaceGlossColor(): Color = Color.Transparent
+
+/**
+ * 边缘高光色。
+ *
+ * 固定透明：斜向高光是叠层时代最主要的一层「假反光」，NG 的设置卡片没有任何高光描边。
+ */
+@Composable
+fun glassPanelHighlightColor(): Color = Color.Transparent
+
+/**
+ * 深度边缘色。
+ *
+ * 固定透明：底部暗色带是为了营造厚度，但它把卡片下沿糊成一条脏边，NG 不用。
+ */
+@Composable
+fun glassPanelDepthEdgeColor(): Color = Color.Transparent
+
+/**
+ * 行首图标底色（做成圆角色块，NG 的标志性观感）。
+ *
+ * 昼 #66FFFFFF；夜间用容器色系（对应 NG 的 selectedContainer），墨水屏用 surfaceVariant。
+ */
+@Composable
+fun glassPanelIconContainerColor(): Color = when {
+    glassIsEInk -> MaterialTheme.colorScheme.surfaceVariant
+    glassIsNight -> MaterialTheme.colorScheme.secondaryContainer
+    else -> Color.White.copy(alpha = 102f / 255f)
+}
+
+/**
+ * 行首图标前景色。
+ *
+ * 昼间走页面强调色（对应 NG 的 `colors.primary`）；夜间走 onSecondaryContainer；
+ * 墨水屏走 onSurfaceVariant。
+ */
+@Composable
+fun glassPanelIconContentColor(): Color = when {
+    glassIsEInk -> MaterialTheme.colorScheme.onSurfaceVariant
+    glassIsNight -> MaterialTheme.colorScheme.onSecondaryContainer
+    else -> MaterialTheme.colorScheme.primary
+}
+
+/**
+ * 面板内行分隔线颜色。
+ *
+ * 面板底已经是半透明白，行分隔线若用 Material 的 `outlineVariant`（本身偏灰）会显出一条
+ * 比外框更重的灰线，把薄雾切成一块块硬格子。这里改成与描边同源的一点点白，
+ * 在昼夜两种底色上都只是「轻轻一道」。
+ */
+@Composable
+fun glassPanelDividerColor(): Color {
+    if (glassIsEInk) return MaterialTheme.colorScheme.outlineVariant
+    return Color.White.copy(alpha = if (glassIsNight) 22f / 255f else 54f / 255f)
+}

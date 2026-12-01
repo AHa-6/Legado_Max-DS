@@ -2,6 +2,7 @@ package io.legado.app.ui.widget.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,12 +26,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
-import io.legado.app.ui.theme.pageCardContainerColor
+import io.legado.app.ui.theme.pageInputContainerColor
 
 /**
  * 通用搜索栏（theme-styles.md §14.2 脚手架项）
@@ -46,6 +49,9 @@ import io.legado.app.ui.theme.pageCardContainerColor
  * @param showClearButton 是否显示右侧清除按钮
  * @param onClear 点击清除按钮回调（null 时不渲染；默认为清空 query）
  * @param modifier Modifier
+ * @param containerColor 输入区底色（默认 [pageCardContainerColor]；顶栏等自定义底色场景可覆写）
+ * @param contentPadding 输入区外边距（默认列表页的 16/8；嵌进顶栏等窄条场景传 `PaddingValues(0.dp)`）
+ * @param cornerRadius 输入区圆角（默认列表卡片档 8dp；顶栏 36dp 高的小控件传 10dp 更接近药丸收角）
  */
 @Composable
 fun AppSearchBar(
@@ -54,16 +60,17 @@ fun AppSearchBar(
     hint: String,
     modifier: Modifier = Modifier,
     showClearButton: Boolean = true,
+    containerColor: Color = pageInputContainerColor(),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+    cornerRadius: Dp = 8.dp,
     onClear: (() -> Unit)? = { onQueryChange("") }
 ) {
-    val containerColor = pageCardContainerColor()
-
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(contentPadding)
             .height(36.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(cornerRadius))
             .background(containerColor)
     ) {
         Row(

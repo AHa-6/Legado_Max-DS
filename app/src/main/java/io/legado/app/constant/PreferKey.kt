@@ -50,6 +50,8 @@ object PreferKey {
     const val nextKeys = "nextKeyCodes"
     const val showDiscovery = "showDiscovery"
     const val enableReview = "enableReview"
+    /** 开章自动缓存段评；默认关（会产生自发流量），见 AppConfig.autoCacheReview。 */
+    const val autoCacheReview = "autoCacheReview"
     const val showRss = "showRss"
     const val debugMode = "debugMode" // 调试模式开关，控制"我的"页面调试工具入口显示
     const val debugLogFloatingBall = "debugLogFloatingBall" // 调试日志悬浮球开关，控制应用内悬浮球显示
@@ -200,6 +202,11 @@ object PreferKey {
     const val welcomeShowTextDark = "welcomeShowTextDark"
     const val welcomeShowIcon = "welcomeShowIcon"
     const val welcomeShowIconDark = "welcomeShowIconDark"
+    /** 夜间启动页显示时间（日间沿用 welcomeShowTime） */
+    const val welcomeShowTimeDark = "welcomeShowTimeDark"
+    /** 开屏管理：当前选中的日间/夜间开屏目录名 */
+    const val welcomePackageDay = "welcomePackageDay"
+    const val welcomePackageNight = "welcomePackageNight"
     const val pageTouchSlop = "pageTouchSlop"
     const val pageTouchClick = "pageTouchClick"
 
@@ -219,7 +226,6 @@ object PreferKey {
     const val ttsTimer = "ttsTimer"
     const val noAnimScrollPage = "noAnimScrollPage"
     const val webDavDeviceName = "webDavDeviceName"
-    const val autoTaskService = "autoTaskService"
     const val webServiceWakeLock = "webServiceWakeLock"
     const val webServiceToken = "webServiceToken"
     const val webServiceAuthEnabled = "webServiceAuthEnabled"
@@ -254,6 +260,10 @@ object PreferKey {
     const val optimizeRender = "optimizeRender"
     const val updateToVariant = "updateToVariant"
     const val streamReadAloudAudio = "streamReadAloudAudio"
+    const val ttsCacheKeySpeed = "ttsCacheKeySpeed"
+    const val ttsCacheKeyVoice = "ttsCacheKeyVoice"
+    const val ttsCacheAutoPreload = "ttsCacheAutoPreload"
+    const val ttsCachePreloadChapterCount = "ttsCachePreloadChapterCount"
     const val readAloudFloatingUi = "readAloudFloatingUi"
     const val pauseReadAloudWhilePhoneCalls = "pauseReadAloudWhilePhoneCalls"
     const val readAloudByMediaButton = "readAloudByMediaButton"
@@ -412,4 +422,38 @@ object PreferKey {
 
     /** 被关闭的智能标签规则 id 集合（黑名单，未记录即开启） */
     const val smartTagsDisabledRules = "smartTagsDisabledRules"
+
+    /**
+     * 「我的 → 书签」书架层的版式：list / grid。
+     *
+     * 存在全局偏好而不是随 Activity 的 SavedState：版式是用户的长期选择，
+     * 每次从「我的」进来都该是他上次选的那种，进程被重建也不该退回默认。
+     */
+    const val bookmarkBooksLayout = "bookmarkBooksLayout"
+
+    // ── AI ──────────────────────────────────────────────────────
+    /** AI 供应商/模型配置，整段 JSON 数组（见 AiConfigStore） */
+    const val aiProviders = "aiProviders"
+
+    /** AI 净化选用的模型引用，JSON（AiModelRef） */
+    const val aiPurifyModel = "aiPurifyModel"
+
+    /** 听书分角色选用的模型引用，JSON（AiModelRef） */
+    const val aiCastingModel = "aiCastingModel"
+
+    /** 章节净化：进入章节时自动净化 */
+    const val aiPurifyAutoChapter = "aiPurifyAutoChapter"
+
+    /** 章节净化：净化结果自动写回缓存（否则只预览） */
+    const val aiPurifyAutoApply = "aiPurifyAutoApply"
+
+    // ── 听书多角色 ──────────────────────────────────────────────
+    /** 分角色配置的键前缀，后接 bookUrl 哈希；一书记一段 */
+    const val ttsCastPrefix = "ttsCast_"
+
+    /** 多角色朗读全局开关（未按书设置时的默认值） */
+    const val ttsCastEnabled = "ttsCastEnabled"
+
+    /** AI 识别角色后是否自动分配音色（关闭则只提示角色列表） */
+    const val ttsCastAutoAssign = "ttsCastAutoAssign"
 }

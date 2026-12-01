@@ -71,23 +71,14 @@ internal object MySettingsCatalog {
         MySettingsSection(
             titleRes = R.string.setting,
             rows = listOf(
-                MySettingsRow(
-                    key = "web_dav_setting",
-                    iconRes = R.drawable.ic_cfg_backup,
-                    titleRes = R.string.backup_restore,
-                    summaryRes = R.string.web_dav_set_import_old
-                ),
-                MySettingsRow(
-                    key = "theme_setting",
-                    iconRes = R.drawable.ic_cfg_theme,
-                    titleRes = R.string.theme_setting,
-                    summaryRes = R.string.theme_setting_s
-                ),
+                // 三级结构：一级「我的」只留一个总入口，分项全部收进 SettingsMenuFragment
+                // （原先这里并列着「备份与恢复 / 主题设置 / 其它设置」三行，同一批配置
+                //  在「我的」和设置页里各出现一次，层级是乱的）
                 MySettingsRow(
                     key = "setting",
-                    iconRes = R.drawable.ic_cfg_other,
-                    titleRes = R.string.other_setting,
-                    summaryRes = R.string.other_setting_s
+                    iconRes = R.drawable.ic_settings,
+                    titleRes = R.string.setting,
+                    summaryRes = R.string.settings_menu_summary
                 )
             )
         ),

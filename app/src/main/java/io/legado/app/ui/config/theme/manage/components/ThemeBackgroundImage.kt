@@ -1,5 +1,6 @@
 package io.legado.app.ui.config.theme.manage.components
 
+import android.graphics.BitmapFactory
 import android.widget.ImageView
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -8,9 +9,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions
+import java.io.File
 
 /**
  * 基于 Glide 的 Compose 主题背景图片加载。
+ *
+ * 优化策略：
+ * 1. 对于本地绝对路径（文件存在）：使用 BitmapFactory 同步解码，实现即时显示
+ * 2. 对于相对路径/在线 URL：降级为 Glide 异步加载，避免阻塞 UI
  *
  * 为什么不用原生的 produceState 读磁盘：
  * 列表滚动时会频繁触发 Compose 重组。如果在这里用协程+文件 IO 解码位图，
@@ -37,6 +43,22 @@ fun ThemeBackgroundImage(
                 Glide.with(context).clear(imageView)
                 imageView.setImageDrawable(null)
             } else {
+                // 优先尝试同步加载本地文件（即时显示，类似 ARC/MD3）
+                val file = File(path)
+                if (file.exists() && file.isFile) {
+                    // 同步解码，避免异步导致的延迟和闪烁
+                    runCatching {
+                        val bitmap = BitmapFactory.decodeFile(path)
+                        if (bitmap != null) {
+                            imageView.setImageBitmap(bitmap)
+                            return@AndroidView
+                        }
+                    }.onFailure {
+                        // 同步失败则降级到 Glide
+                    }
+                }
+                
+                // 降级为 Glide 异步加载（在线 URL、相对路径、或同步失败时）
                 Glide.with(context)
                     .load(path)
                     .diskCacheStrategy(DiskCacheStrategy.ALL)

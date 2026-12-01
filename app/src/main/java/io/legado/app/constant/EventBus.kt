@@ -44,6 +44,8 @@ object EventBus {
     const val TTS_PROGRESS = "ttsStart"                     // TTS 朗读进度
     const val READ_ALOUD_DS = "readAloudDs"                 // 朗读数据源变�?
     const val READ_ALOUD_PLAY = "readAloudPlay"             // 朗读播放控制指令
+    const val READ_ALOUD_PROGRESS = "readAloudProgress"     // 朗读进度快照（段落/时间）
+    const val READ_ALOUD_SEEK_SYNC = "readAloudSeekSync"   // 用户拖动进度条后的视角对齐指令
     const val SHOW_READ_MENU = "showReadMenu"               // ��ʾ���Ĳ˵�
 
     // ── 音频播放 ──
@@ -51,6 +53,7 @@ object EventBus {
     const val AUDIO_STATE = "audioState"                    // 音频播放状态变�?
     const val AUDIO_SUB_TITLE = "audioSubTitle"             // 音频字幕更新
     const val AUDIO_PROGRESS = "audioProgress"              // 音频播放进度
+    const val AUDIO_PROGRESS_SNAPSHOT = "audioProgressSnapshot"  // 有声书进度快照（毫秒）
     const val AUDIO_BUFFER_PROGRESS = "audioBufferProgress" // 音频缓冲进度
     const val AUDIO_SIZE = "audioSize"                      // 音频总时�?
     const val AUDIO_SPEED = "audioSpeed"                    // 音频播放速度
@@ -81,4 +84,5 @@ object EventBus {
 
     // ── 封面模板 ──
     const val COVER_HTML_TEMPLATE_CHANGED = "coverHtmlTemplateChanged"  // HTML封面模板变更
+    // ── 定时任务 ──
 }

@@ -60,6 +60,9 @@ object ThemeConfig {
     const val configFileName = "themeConfig.json"
     val configFilePath = FileUtils.getPath(appCtx.filesDir, configFileName)
 
+    /** 应用主题自带背景图的文件名前缀（由 ApplicationThemeManager / 各导入器生成） */
+    const val APP_THEME_BG_PREFIX = "application_theme_"
+
     /** 单线程调度器，保证所有写操作串行执行，避免并发竞态 */
     private val ioSerialDispatcher = Dispatchers.IO.limitedParallelism(1)
 
@@ -311,6 +314,24 @@ object ThemeConfig {
                     .takeIf { FileUtils.exist(it) }
             else -> rawPath.takeIf { File(it).isFile }
         }
+    }
+
+    /**
+     * 解析某个主题配置自带背景图的本地文件路径，用于列表预览。
+     * 与 [resolveBgImagePath] 同一套规则：绝对路径、仅文件名（拼到 backgroundImage(Night) 目录）、
+     * 在线地址（取已缓存文件）三种写法都支持；文件不存在时返回 null。
+     */
+    fun resolveConfigBgImagePath(context: Context, config: Config): String? {
+        val raw = config.backgroundImgPath?.takeIf { it.isNotBlank() } ?: return null
+        val prefKey = if (config.isNightTheme) PreferKey.bgImageN else PreferKey.bgImage
+        val path = when {
+            raw.startsWith("http", ignoreCase = true) ->
+                FileUtils.getPath(context.externalFiles, prefKey, getUrlToFile(raw))
+            !raw.contains(File.separator) ->
+                FileUtils.getPath(context.externalFiles, prefKey, raw)
+            else -> raw
+        }
+        return path.takeIf { File(it).isFile }
     }
 
     /** 背景图亮度采样尺寸：只需判断整体偏亮还是偏暗，24x24 足够而解码开销可忽略 */
@@ -868,13 +889,14 @@ object ThemeConfig {
                 path
             }
         }
+        // 应用主题自带的背景图（application_theme_ 前缀）由应用主题引用，不在 configList 里，不能删
         appCtx.externalFiles.getFile(PreferKey.bgImage).listFiles()?.forEach {
-            if (!dayBackgroundImgPaths.contains(it.absolutePath)) {
+            if (!it.name.startsWith(APP_THEME_BG_PREFIX) && !dayBackgroundImgPaths.contains(it.absolutePath)) {
                 it.delete()
             }
         }
         appCtx.externalFiles.getFile(PreferKey.bgImageN).listFiles()?.forEach {
-            if (!nightBackgroundImgPaths.contains(it.absolutePath)) {
+            if (!it.name.startsWith(APP_THEME_BG_PREFIX) && !nightBackgroundImgPaths.contains(it.absolutePath)) {
                 it.delete()
             }
         }

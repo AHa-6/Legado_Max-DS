@@ -7,10 +7,13 @@ import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Shader
 import android.os.Build
 import android.text.TextPaint
 import androidx.annotation.Keep
+import androidx.core.graphics.drawable.DrawableCompat
+import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.PaintPool
 import io.legado.app.help.book.isImage
 import io.legado.app.help.config.AppConfig
@@ -28,6 +31,7 @@ import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
 import io.legado.app.utils.canvasrecorder.recordIfNeededThenDraw
 import io.legado.app.utils.dpToPx
 import splitties.init.appCtx
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /**
@@ -64,7 +68,8 @@ data class TextLine(
     val lineEnd: Float get() = textColumns.lastOrNull()?.end ?: 0f
     val chapterIndices: IntRange get() = chapterPosition..chapterPosition + charSize
     val height: Float inline get() = lineBottom - lineTop
-    val canvasRecorder = CanvasRecorderFactory.create()
+    // 规则下划线和背景外扩允许越出行盒，裁切交给页面视口。
+    val canvasRecorder = CanvasRecorderFactory.create(clipToBounds = false)
     var searchResultColumnCount = 0
     var hasAnimatedColumn = false
     var isReadAloud: Boolean = false
@@ -79,6 +84,18 @@ data class TextLine(
         }
     var textPage: TextPage = emptyTextPage
     var isLeftLine = true
+
+    /**
+     * 本行挂的「划线带备注」标识，没有备注时为 null。
+     *
+     * 一条高亮只在它**真正结束**的那一行带标识（见 BookmarkNoteMark 的类注释），
+     * 因此本字段是单个而不是列表：同一行上多个备注各占一个三角时，
+     * 三角会挤在一起谁也点不准，反而更糟；真出现时取最后一个，
+     * 备注内容仍可从「所有书签」页访问。
+     *
+     * 由 TextChapterLayout 在排版期写好；绘制与点击命中共用这一份坐标。
+     */
+    var noteMark: BookmarkNoteMark? = null
 
     /**
      * 本行实际使用的文字画笔：宽度/高度/字体度量按它量，绘制也按它画，两者必须同源。
@@ -205,12 +222,13 @@ data class TextLine(
         return visible
     }
 
-    /**
-     * 绘制整行内容，包含优化渲染和普通渲染两种模式
-     */
+    /** 绘制正文和装饰；备注标识由 TextPage 在正文之后单独叠加。 */
     fun draw(view: ContentTextView, canvas: Canvas) {
         if (AppConfig.optimizeRender && !hasAnimatedColumn) {
-            canvasRecorder.recordIfNeededThenDraw(canvas, view.width, height.toInt()) {
+            val recordingHeight = if (canvasRecorder.needRecord()) {
+                ceil(getRenderBottom() - lineTop).toInt()
+            } else canvasRecorder.height
+            canvasRecorder.recordIfNeededThenDraw(canvas, view.width, recordingHeight) {
                 drawTextLine(view, this)
             }
         } else {
@@ -219,11 +237,85 @@ data class TextLine(
     }
 
     /**
+     * 正文装饰所需的页面底边。规则偏移、线宽及双线/波浪/SVG 都可能越出行盒，
+     * 行录制与整页录制使用同一边界，避免末行在任一层缓存被截断。
+     */
+    fun getRenderBottom(): Float {
+        var bottom = height
+        if (!isImage) {
+            for (column in columns) {
+                val textColumn = column as? TextBaseColumn ?: continue
+                val width = textColumn.underlineWidth.dpToPx()
+                val y = height + textColumn.underlineOffset.dpToPx()
+                val ruleBottom = when (textColumn.underlineMode) {
+                    1, 2 -> y + width / 2f
+                    3 -> y + waveAmplitude + width / 2f
+                    4 -> y + doubleLineGap + width * 1.5f
+                    5 -> {
+                        val path = io.legado.app.ui.book.read.config.SvgPathParser.parse(textColumn.underlineSvgPath)
+                        if (path == null) height else {
+                            val bounds = RectF()
+                            @Suppress("DEPRECATION")
+                            path.computeBounds(bounds, false)
+                            // drawSvgPath copies contentPaint, then strokes the path after an X-only
+                            // canvas scale. A MITER join can extend farther than half the stroke width;
+                            // its miter length is bounded by strokeMiter times the half-width. Y is
+                            // unscaled, so this remains a conservative local-space vertical bound.
+                            val contentPaint = ChapterProvider.contentPaint
+                            val miterLimit = if (contentPaint.strokeJoin == Paint.Join.MITER) {
+                                maxOf(1f, contentPaint.strokeMiter)
+                            } else {
+                                1f
+                            }
+                            y - 50f + bounds.bottom + width * miterLimit / 2f
+                        }
+                    }
+                    8 -> height + 1.dpToPx() + width / 2f
+                    else -> height
+                }
+                bottom = maxOf(bottom, ruleBottom)
+                val bookmarkY = height - bookmarkUnderlineInset
+                val bookmarkBottom = when (textColumn.bookmarkUnderlineMode) {
+                    0 -> height
+                    Bookmark.STYLE_WAVY_UNDERLINE -> {
+                        val halfStroke = BookmarkWavyStrokeWidth.dpToPx() / 2f
+                        val waveY = maxOf(
+                            bookmarkY - bookmarkWaveAmplitude - halfStroke,
+                            height / 3f + bookmarkWaveAmplitude,
+                        )
+                        waveY + bookmarkWaveAmplitude + halfStroke
+                    }
+                    else -> bookmarkY + textColumn.bookmarkUnderlineWidth.dpToPx() / 2f
+                }
+                bottom = maxOf(bottom, bookmarkBottom)
+            }
+            if (!isHtml && ReadBook.book?.isImage != true && ReadBookConfig.underlineMode in 1..4) {
+                val config = ReadBookConfig.durConfig
+                val waveExtra = if (ReadBookConfig.underlineMode == 3) waveAmplitude else 0f
+                bottom = maxOf(
+                    bottom,
+                    height + config.underlineOffset.dpToPx() + config.underlineWidth.dpToPx() / 2f + waveExtra,
+                )
+            }
+        }
+        // 为抗锯齿边缘留一个像素，随后统一向上取整。
+        return lineTop + bottom + 1f
+    }
+
+    /** 备注标识不进入行缓存，编辑备注不会改变正文缓存的裁切范围。 */
+    fun drawNoteMarkOverlay(canvas: Canvas) {
+        noteMark?.let { drawNoteMark(canvas, it) }
+    }
+
+    /**
      * 绘制行内文本和列内容，包含搜索高亮、墨水屏下划线、自定义下划线等
      */
     private fun drawTextLine(view: ContentTextView, canvas: Canvas) {
         drawCurrentSearchResultBackgrounds(canvas)
+        // 规则背景在下、书签背景在上：书签是用户后加的，压在自动高亮之上才符合直觉，
+        // 也让「规则底色 + 手划色块」这种组合两次都能看见
         drawStyledBackgrounds(canvas)
+        drawStyledBackgrounds(canvas, bookmarkPass = true)
         if (checkFastDraw()) {
             fastDrawTextLine(view, canvas)
         } else {
@@ -242,13 +334,74 @@ data class TextLine(
             PaintPool.recycle(underlinePaint)
         }
 
+        // 规则下划线先画，书签线后画。两趟的 y 不同：规则线在行盒下方
+        // （height + underlineOffset，默认 2dp），书签线在行盒内部（height - 1dp，
+        // 见 drawBookmarkUnderlineSegment），所以「规则波浪线 + 手划波浪线」能同时看见，
+        // 不会像旧实现那样两条线画在同一 y 上互相覆盖（任务 #9/#11）
         drawStyledUnderlines(canvas)
+        drawStyledUnderlines(canvas, bookmarkPass = true)
+
+        // 备注标识由 TextPage 统一叠加，不进入正文录制。
 
         val underlineMode = ReadBookConfig.underlineMode
         if (underlineMode == 0) return
         if (!isImage && !isHtml && ReadBook.book?.isImage != true) {
             drawUnderline(canvas, underlineMode)
         }
+    }
+
+    /**
+     * 绘制行末的备注标识：一个对话气泡图标，落在划线末字符右侧的空档里。
+     *
+     * 空档由排版期让出（`CharStyle.noteMarkSpacer` +
+     * `TextChapterLayout.applyNoteMarkSpacing`，让位量参与断行），所以气泡既不会
+     * 压在字上，也不会把后文顶出画布。图标用与 NG 同一张 ic_ai_chat_suggestion：
+     * 自绘折角三角在 12dp 尺度下辨识度不足，改成气泡后「这里能点开备注」一目了然。
+     *
+     * 颜色取正文强调色（`ReadBookConfig.textAccentColor`），与 NG 的
+     * `ReadNoteMarkerStyle.color()` 同源，再压到 NOTE_MARK_ALPHA 让气泡不至于比
+     * 正文更抢眼；墨水屏取正文色且不压，保持纯色边缘清晰。
+     *
+     * 旧实现用书签自身的高亮色，理由是「标识必须与它所属的划线同色」，
+     * 但位置已经把归属讲清楚了（气泡就落在该条划线末字右侧的让位空档里），
+     * 而同色反而把辨识度拉没了：高亮色多是浅黄/浅绿这类低对比色，
+     * 12dp 的浅色气泡画在浅色纸底上几乎看不见——用户对旧版的评价正是
+     * 「备注标识和没有一样」（主清单第 10 项）。
+     */
+    private fun drawNoteMark(canvas: Canvas, mark: BookmarkNoteMark) {
+        val drawable = BookmarkNoteMark.markerDrawable() ?: return
+        val color = if (AppConfig.isEInkMode) {
+            ReadBookConfig.textColor
+        } else {
+            (ReadBookConfig.textAccentColor and 0x00FFFFFF) or (NOTE_MARK_ALPHA shl 24)
+        }
+        // 坐标必须是有限值：排版期一旦算错，宁可这一帧不画气泡，也不能让 setBounds
+        // 收到 NaN/Infinity——那会让 VectorDrawable 张满整块画布，把这一行的高亮底
+        // 和正文一起糊住（用户看到的「有备注的那一行高亮没了」）。
+        if (!mark.left.isFinite() || !mark.top.isFinite() || !mark.size.isFinite()) return
+        DrawableCompat.setTint(drawable, color)
+        // 行内坐标系：y 以行盒顶部为 0，与 drawBgColorSegment 的口径一致
+        drawable.setBounds(
+            mark.left.toInt(),
+            mark.top.toInt(),
+            (mark.left + mark.size).toInt(),
+            (mark.top + mark.size).toInt(),
+        )
+        // 气泡用的是全进程共享的 drawable 实例，而它画在行缓存之外、直接落在页面 canvas 上。
+        // 三件事必须一起做，缺一个都可能把「有备注的那一行」画坏：
+        //   1. save/restoreToCount —— drawable 内部若对 clip/matrix 处理不平衡，
+        //      残留状态会带进后续行，整片高亮跟着消失；
+        //   2. clipRect 到气泡附近 —— 即使坐标算错，也绝不允许它张满整块画布糊住正文；
+        //   3. isFinite 检查（见上）—— NaN/Infinity 会让 VectorDrawable 撑满画布。
+        val saveCount = canvas.save()
+        canvas.clipRect(
+            mark.left - mark.size,
+            mark.top - mark.size,
+            mark.left + mark.size * 2f,
+            mark.top + mark.size * 2f,
+        )
+        drawable.draw(canvas)
+        canvas.restoreToCount(saveCount)
     }
 
     /**
@@ -387,31 +540,71 @@ data class TextLine(
             return false
         }
         return columns.none {
-            it is TextBaseColumn && (it.textColor != null || it.underlineMode != 0 || it.bgImage.isNotEmpty() || it.bgColor != null || it.fontPath.isNotEmpty())
+            it is TextBaseColumn && (
+                it.textColor != null ||
+                    it.underlineMode != 0 ||
+                    it.bgImage.isNotEmpty() ||
+                    it.bgColor != null ||
+                    it.fontPath.isNotEmpty() ||
+                    // 书签的色块/线走的是第二条通道，这些列同样不能走纯文本快画，
+                    // 否则手划线在有 optimizeRender 时直接不出现
+                    it.bookmarkBgColor != null ||
+                    it.bookmarkUnderlineMode != 0
+                )
         }
     }
 
-    private fun drawStyledBackgrounds(canvas: Canvas) {
+    private fun drawStyledBackgrounds(canvas: Canvas, bookmarkPass: Boolean = false) {
         if (isImage || columns.isEmpty()) return
         // 检查是否有背景颜色或背景图片
-        if (columns.none { (it as? TextBaseColumn)?.let { c -> c.bgImage.isNotEmpty() || c.bgColor != null } == true }) return
+        val hasAny = columns.any { column ->
+            val c = column as? TextBaseColumn ?: return@any false
+            if (bookmarkPass) c.bookmarkBgColor != null
+            else c.bgImage.isNotEmpty() || c.bgColor != null
+        }
+        if (!hasAny) return
 
         // 绘制背景颜色段
-        drawBgColorSegments(canvas)
+        drawBgColorSegments(canvas, bookmarkPass)
 
-        // 绘制背景图片段
-        drawBgImageSegments(canvas)
+        // 绘制背景图片段（书签没有背景图，跳过）
+        if (!bookmarkPass) drawBgImageSegments(canvas)
     }
 
-    private fun drawBgColorSegments(canvas: Canvas) {
+    private fun drawBgColorSegments(canvas: Canvas, bookmarkPass: Boolean) {
         var rangeStart = 0f
         var rangeEnd = 0f
         var currentBgColor: Int? = null
         var active = false
         columns.forEachIndexed { index, column ->
             val textColumn = column as? TextBaseColumn
-            val bgColor = textColumn?.bgColor
-            val bgImage = textColumn?.bgImage ?: ""
+            val ruleBg = textColumn?.bgColor
+            // 规则底色只有在「本字符没有背景图」时才真正被画出来（见下方 bgImage 判定）
+            val rulePainted = if (textColumn?.bgImage.isNullOrEmpty()) ruleBg else null
+            val bookmarkBg = textColumn?.bookmarkBgColor
+            val bgColor = if (bookmarkPass) {
+                bookmarkBg?.let { bookmarkColor ->
+                    // 与规则底色重叠的字符：改成**一次**画合成色（问题 #3 的根治做法）。
+                    //
+                    // 曾经的错法（本函数上一版）：规则通道照常画规则色，书签通道再画一层
+                    // 「预混合色」压上去。那等于把两层合成结果又叠在已经画好的规则色之上——
+                    // 规则色被算了两次、又被高 alpha 的书签色稀释，视觉上规则高亮直接消失
+                    // （用户实测：「在高亮的划线上加书签划线，高亮没了」）。
+                    //
+                    // 正确做法：重叠字符**只画一次**，颜色是两层半透明色块的真正合成：
+                    //   a_out = a_规则 + a_书签 × (1 - a_规则)
+                    //   rgb   = (rgb_规则·a_规则 + rgb_书签·a_书签·(1-a_规则)) / a_out
+                    // 这保证两种颜色都按自己的不透明度完整参与，谁都不会被谁吃掉。
+                    // 与之配套：规则通道必须**跳过**这些字符，否则又变成叠两次。
+                    if (rulePainted != null) compositeHighlightColors(rulePainted, bookmarkColor)
+                    else bookmarkColor
+                }
+            } else {
+                // 书签通道会负责画「规则 + 书签」的合成色，规则通道就不要重复画了
+                if (bookmarkBg != null) null else ruleBg
+            }
+            // 书签通道只看书签色块，与规则背景图无关
+            val bgImage = if (bookmarkPass) "" else textColumn?.bgImage ?: ""
             // 只有在没有背景图片时才绘制背景颜色
             when {
                 (bgColor == null || bgImage.isNotEmpty()) && active -> {
@@ -448,6 +641,42 @@ data class TextLine(
         val bottom = height - bgPaddingBottom
         canvas.drawRect(startX, top, endX, bottom, paint)
         PaintPool.recycle(paint)
+    }
+
+    /**
+     * 合成「规则高亮底色」与「书签背景色」，供两者重叠的字符使用（问题 #1）。
+     *
+     * 两种色块都是半透明荧光笔色，若用 SRC_OVER 依次绘制，后画的会把先画的盖掉；
+     * 所以重叠字符必须由这里算出一层**真正的合成色**，并且只画一次。调用约定见
+     * [drawBgColorSegments]：规则通道跳过带书签底色的字符，书签通道画本函数的返回值。
+     *
+     * 采用标准 source-over 合成（书签色叠在规则色之上）：
+     *   a_out = a_rule + a_book * (1 - a_rule)
+     *   rgb   = (rgb_rule * a_rule + rgb_book * a_book * (1 - a_rule)) / a_out
+     * 这样规则色仍然可见，被压淡的比例恰好等于书签色的不透明度，不会像旧实现
+     * （先铺规则色、再铺一层 pre-blend 色）那样让规则高亮整体消失。
+     *
+     * @param rule 规则高亮背景色（原值，可能带也可能不带透明度）
+     * @param bookmark 书签背景色（已压过 HIGHLIGHT_BG_ALPHA）
+     * @return 合成后的颜色，仅用于绘制，不回写任何模型字段
+     */
+    private fun compositeHighlightColors(rule: Int, bookmark: Int): Int {
+        val ruleAlpha = ((rule ushr 24) and 0xFF) / 255f
+        val bookAlpha = ((bookmark ushr 24) and 0xFF) / 255f
+        // 任一层完全透明时，结果就是另一层本身，无需合成
+        if (ruleAlpha <= 0f) return bookmark
+        if (bookAlpha <= 0f) return rule
+        val bookWeight = bookAlpha * (1f - ruleAlpha)
+        val outAlpha = ruleAlpha + bookWeight
+        if (outAlpha <= 0f) return bookmark
+        val red = (((rule ushr 16) and 0xFF) * ruleAlpha + ((bookmark ushr 16) and 0xFF) * bookWeight) / outAlpha
+        val green = (((rule ushr 8) and 0xFF) * ruleAlpha + ((bookmark ushr 8) and 0xFF) * bookWeight) / outAlpha
+        val blue = ((rule and 0xFF) * ruleAlpha + (bookmark and 0xFF) * bookWeight) / outAlpha
+        val alphaInt = (outAlpha * 255f).roundToInt().coerceIn(0, 255)
+        return (alphaInt shl 24) or
+            (red.roundToInt().coerceIn(0, 255) shl 16) or
+            (green.roundToInt().coerceIn(0, 255) shl 8) or
+            blue.roundToInt().coerceIn(0, 255)
     }
 
     private fun drawBgImageSegments(canvas: Canvas) {
@@ -556,9 +785,13 @@ data class TextLine(
     /**
      * 绘制高亮规则匹配文本的下划线段
      */
-    private fun drawStyledUnderlines(canvas: Canvas) {
+    private fun drawStyledUnderlines(canvas: Canvas, bookmarkPass: Boolean = false) {
         if (isImage || columns.isEmpty()) return
-        if (columns.none { (it as? TextBaseColumn)?.underlineMode?.let { m -> m != 0 } == true }) return
+        if (columns.none { column ->
+                val c = column as? TextBaseColumn ?: return@none false
+                if (bookmarkPass) c.bookmarkUnderlineMode != 0 else c.underlineMode != 0
+            }
+        ) return
         var rangeStart = 0f
         var rangeEnd = 0f
         var mode = 0
@@ -569,13 +802,24 @@ data class TextLine(
         var active = false
         columns.forEachIndexed { index, column ->
             val textColumn = column as? TextBaseColumn
-            val currentMode = textColumn?.underlineMode ?: 0
-            val currentColor = textColumn?.underlineColor
-                ?: textColumn?.textColor
-                ?: ReadBookConfig.textColor
-            val currentWidth = textColumn?.underlineWidth ?: 1f
-            val currentOffset = textColumn?.underlineOffset ?: 2f
-            val currentSvgPath = textColumn?.underlineSvgPath ?: ""
+            val currentMode = if (bookmarkPass) {
+                textColumn?.bookmarkUnderlineMode ?: 0
+            } else {
+                textColumn?.underlineMode ?: 0
+            }
+            val currentColor = if (bookmarkPass) {
+                textColumn?.bookmarkUnderlineColor ?: ReadBookConfig.textColor
+            } else {
+                textColumn?.underlineColor ?: textColumn?.textColor ?: ReadBookConfig.textColor
+            }
+            val currentWidth = if (bookmarkPass) {
+                textColumn?.bookmarkUnderlineWidth ?: 1.5f
+            } else {
+                textColumn?.underlineWidth ?: 1f
+            }
+            // 书签下划线没有 offset/svg，用固定值让分段键稳定
+            val currentOffset = if (bookmarkPass) 2f else textColumn?.underlineOffset ?: 2f
+            val currentSvgPath = if (bookmarkPass) "" else textColumn?.underlineSvgPath ?: ""
             val shouldContinue = active &&
                 currentMode == mode &&
                 currentColor == color &&
@@ -584,7 +828,7 @@ data class TextLine(
                 currentSvgPath == svgPath
             when {
                 currentMode == 0 && active -> {
-                    drawUnderlineSegment(canvas, rangeStart, rangeEnd, mode, color, width, offset, svgPath)
+                    drawStyledUnderlineSegment(canvas, bookmarkPass, rangeStart, rangeEnd, mode, color, width, offset, svgPath)
                     active = false
                 }
                 currentMode != 0 && !active -> {
@@ -601,7 +845,7 @@ data class TextLine(
                     rangeEnd = textColumn!!.end
                 }
                 currentMode != 0 -> {
-                    drawUnderlineSegment(canvas, rangeStart, rangeEnd, mode, color, width, offset, svgPath)
+                    drawStyledUnderlineSegment(canvas, bookmarkPass, rangeStart, rangeEnd, mode, color, width, offset, svgPath)
                     rangeStart = textColumn!!.start
                     rangeEnd = textColumn.end
                     mode = currentMode
@@ -612,7 +856,7 @@ data class TextLine(
                 }
             }
             if (active && index == columns.lastIndex) {
-                drawUnderlineSegment(canvas, rangeStart, rangeEnd, mode, color, width, offset, svgPath)
+                drawStyledUnderlineSegment(canvas, bookmarkPass, rangeStart, rangeEnd, mode, color, width, offset, svgPath)
             }
         }
     }
@@ -720,6 +964,124 @@ data class TextLine(
             }
         }
         PaintPool.recycle(paint)
+    }
+
+    /**
+     * 分派一次下划线绘制：规则通道原样画，书签通道改按 NG 的几何画。
+     *
+     * 两条通道必须落在**不同高度**上，否则同款波浪线会完全重叠（任务 #9/#11 的根因）：
+     * 规则线在行盒下方 `height + underlineOffset`（默认 2dp），
+     * 书签线在行盒内部 `height - 1dp`（见 [drawBookmarkUnderlineSegment]）。
+     */
+    private fun drawStyledUnderlineSegment(
+        canvas: Canvas,
+        bookmarkPass: Boolean,
+        startX: Float,
+        endX: Float,
+        mode: Int,
+        color: Int,
+        width: Float,
+        offset: Float,
+        svgPath: String,
+    ) {
+        if (bookmarkPass) {
+            drawBookmarkUnderlineSegment(canvas, startX, endX, mode, color, width)
+        } else {
+            drawUnderlineSegment(canvas, startX, endX, mode, color, width, offset, svgPath)
+        }
+    }
+
+    /**
+     * 绘制一条书签下划线（第二趟绘制），几何对齐 NG。
+     *
+     * NG 的坐标见 `ContentTextView.drawTextHighlightSegmentWithoutSpacers`：
+     * `val y = line.lineBottom - line.lineTop - 1.dpToPx()`，即画在**行盒内部**、距底 1dp；
+     * 实线 2dp、波浪线 1.8dp（波浪波长 6dp、振幅 1.8dp，见 [drawBookmarkWavyLine]）。
+     *
+     * 本地规则下划线走 [drawUnderlineSegment]，坐标是 `height + underlineOffset`
+     * （默认 2dp，行盒**下方**）。两者一内一外差 3dp，同款波浪线才能同时看见。
+     */
+    private fun drawBookmarkUnderlineSegment(
+        canvas: Canvas,
+        startX: Float,
+        endX: Float,
+        underlineMode: Int,
+        underlineColor: Int,
+        underlineWidth: Float,
+    ) {
+        if (endX <= startX) return
+        val paint = PaintPool.obtain()
+        paint.set(ChapterProvider.contentPaint)
+        paint.color = underlineColor
+        paint.strokeWidth = underlineWidth.dpToPx()
+        paint.style = Paint.Style.STROKE
+        paint.isAntiAlias = true
+        val lineY = height - bookmarkUnderlineInset
+        when (underlineMode) {
+            Bookmark.STYLE_UNDERLINE ->
+                canvas.drawLine(startX, lineY, endX, lineY, paint)
+            Bookmark.STYLE_WAVY_UNDERLINE -> {
+                // ⚠️ 波浪线必须用比实线更细的笔画：线宽一旦接近振幅，波形会被粗线
+                // 填满，整条看起来就是一条直线（用户反馈的「书签波浪线变成直线」）。
+                // 实线 2dp 保持原样；波浪线收到 1.2dp，振幅放大到 2.4dp，
+                // 波形高度约为笔画的 2 倍，无论屏幕密度都能看出起伏。
+                paint.strokeWidth = BookmarkWavyStrokeWidth.dpToPx()
+                // 波浪中心上移到「振幅 + 半个笔画」以内，保证整条波形（含波谷）
+                // 都落在行盒内部：否则波谷会越出行底，被下一行的背景盖掉半截，
+                // 视觉上又退回一条直线。
+                // 同时钳一个下限：字号很小 / 行距很矮时，行盒高度可能不到 7dp，
+                // 无条件上移会让波峰撞进文字底部。留出 1/3 行高给文字。
+                val lift = bookmarkWaveAmplitude + BookmarkWavyStrokeWidth.dpToPx() / 2f
+                val minWaveY = height / 3f + bookmarkWaveAmplitude
+                val waveY = maxOf(lineY - lift, minWaveY)
+                drawBookmarkWavyLine(canvas, paint, startX, endX, waveY)
+            }
+            // 书签只会产生实线/波浪线；历史脏数据里有别的 mode 时按实线兜底，
+            // 不能回落到规则通道的 y，否则又画到行外、与规则线重叠
+            else -> canvas.drawLine(startX, lineY, endX, lineY, paint)
+        }
+        PaintPool.recycle(paint)
+    }
+
+    /**
+     * 书签波浪线。
+     *
+     * 几何参数与 NG `drawTextHighlightWave` 的**波长**对齐（6dp），但振幅与笔画宽度
+     * 按「波形可辨」重新配比 —— NG 那边振幅 1.8dp 配 1.8f 笔画同样偏粗，
+     * 这也是本仓此前「波浪线看着像直线」的直接原因：
+     *
+     * | 参数 | 旧值 | 现值 | 理由 |
+     * |---|---|---|---|
+     * | 波长 | 6dp | 6dp | 与 NG 一致，密到像荧光笔的手写感 |
+     * | 振幅 | 1.8dp | 2.4dp | 振幅必须明显大于笔画宽度，否则起伏被笔画吃掉 |
+     * | 笔画 | 1.8dp | 1.2dp | 细笔画才画得出尖峰 |
+     *
+     * 规则波浪线仍走 [drawWavyLine]（波长 12dp、振幅 3dp），
+     * 规则与书签即使同为波浪线也能从疏密上分辨出来。
+     */
+    private fun drawBookmarkWavyLine(
+        canvas: Canvas,
+        paint: Paint,
+        startX: Float,
+        endX: Float,
+        y: Float,
+    ) {
+        val path = Path()
+        path.moveTo(startX, y)
+        var upward = true
+        var x = startX
+        while (x < endX) {
+            val nextX = (x + bookmarkWaveLength).coerceAtMost(endX)
+            path.quadTo(
+                (x + nextX) / 2f,
+                y + if (upward) -bookmarkWaveAmplitude else bookmarkWaveAmplitude,
+                nextX,
+                y,
+            )
+            upward = !upward
+            x = nextX
+        }
+        canvas.drawPath(path, paint)
     }
 
     private fun drawSvgPath(
@@ -938,6 +1300,25 @@ data class TextLine(
         private val waveAmplitude = 3.dpToPx().toFloat()
         private val waveLength = 12.dpToPx().toFloat()
         private val doubleLineGap = 3.dpToPx().toFloat()
+        /** 书签下划线距行盒底部的内缩（dp），对齐 NG 的 `lineBottom - lineTop - 1.dpToPx()` */
+        private val bookmarkUnderlineInset = 1.dpToPx().toFloat()
+        /** 书签波浪线波长（dp），对齐 NG `drawTextHighlightWave` 的 6.dpToPx() */
+        private val bookmarkWaveLength = 6.dpToPx().toFloat()
+        /**
+         * 书签波浪线振幅（dp）。
+         *
+         * 旧值 1.8dp 与笔画宽度 1.8dp 相等，波形被笔画填满 →
+         * 整条线看起来是直线（用户反馈「书签的波浪线划线变成直线」）。
+         * 放大到 2.4dp 让峰谷高差约为笔画的 2 倍，起伏才看得出来。
+         */
+        private val bookmarkWaveAmplitude = 2.4f.dpToPx()
+        /**
+         * 书签波浪线的笔画宽度（dp）。
+         *
+         * 比实线（2dp）细：只有笔画明显小于振幅（2.4dp），`quadTo` 画出的峰谷
+         * 才不会被笔画本身的粗细填平。取值 1.2dp，振幅/笔画 ≈ 2，任意密度下都能看出起伏。
+         */
+        private val BookmarkWavyStrokeWidth = 1.2f
         private val searchRadius = 5.dpToPx().toFloat()
         private val searchPadding = 1.dpToPx().toFloat()
         private val einkUnderlineWidth = 1.dpToPx().toFloat()
@@ -946,6 +1327,9 @@ data class TextLine(
 
         /** 智能策略借用邻接空白时只取其中的一部分，给后面那个字留出余量 */
         private const val SMART_BLANK_RATIO = 0.8f
+
+        /** 备注气泡的不透明度（0~255）。压到 76% 与 NG 一致：气泡够显眼但不抢正文 */
+        private const val NOTE_MARK_ALPHA = 194
 
         /**
          * 智能策略的最小外扩量（em）：一点空白都借不到时（中文密排、行末等）也要留出这么一点，
@@ -1004,8 +1388,6 @@ data class TextLine(
          *   正数把背景向外撑大、离文字更远，负数向内收；与自动外扩叠加，所以"严格 + 正间距"也仍是
          *   用户主动往外撑。
          * 目标矩形放不下两侧边框时按比例收缩，避免短匹配 / 大间距时绘制区域失控。
-         * 行末/行首的角装饰溢出由排版期预留解决（见 TextChapterLayout 的 wrapEndBleed），
-         * 绘制层不做特殊处理。
          */
         fun drawNineSlice(
             bitmap: Bitmap,

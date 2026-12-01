@@ -453,11 +453,35 @@ class PageView(context: Context) : FrameLayout(context) {
 
     /**
      * 选择端点拖到内容区上下边缘时排队自动翻页（跨页选择）
+     *
+     * 入参是**本视图（PageView）坐标**：`ReadView` 内部触摸走这条，
+     * 它拿到的本来就是自己的 view 坐标。
      */
     fun checkSelectAutoPage(x: Float, y: Float, dragStartPoint: Boolean) {
         binding.contentTextView.checkSelectAutoPage(
             x - imgBgPaddingStart, y - headerHeight, dragStartPoint
         )
+    }
+
+    /**
+     * 同 [checkSelectAutoPage]，但入参是**屏幕坐标**（`MotionEvent.rawX` / `rawY`）。
+     *
+     * 为什么必须单独开一个入口：`rawX/rawY` 的原点在屏幕左上角，而 [PageView] 并不
+     * 一定贴在屏幕左上角 —— 分屏、小窗、或页面上方还压着别的东西时，两者会差出
+     * 一个固定的偏移。旧实现让调用方直接把 `rawX/rawY` 交给 [checkSelectAutoPage]，
+     * 那个偏移就被原样传了下去，于是「手指贴到屏幕边缘」和「端点贴到内容区边缘」
+     * 判的其实是两条不同的线：偏移为正时，手指已经贴到屏幕底边了，端点却还没进
+     * 自动滚动带（跨页选择不启动）；偏移为负时则相反，手指离边缘还有一段就开始滚。
+     *
+     * 沉浸式全屏下偏移为 0，所以这个 bug 平时看不出来，只在多窗口下复现。
+     *
+     * 用 `getLocationOnScreen` 而不是 `x - v.x` 那套父子差值：这里要的就是
+     * 「本视图在屏幕上位于何处」，直接问系统最不容易错，也不要求调用方知道层级。
+     */
+    fun checkSelectAutoPageAtScreen(screenX: Float, screenY: Float, dragStartPoint: Boolean) {
+        val location = IntArray(2)
+        getLocationOnScreen(location)
+        checkSelectAutoPage(screenX - location[0], screenY - location[1], dragStartPoint)
     }
 
     /**
@@ -492,6 +516,17 @@ class PageView(context: Context) : FrameLayout(context) {
         val content = binding.contentTextView
         canvas.withTranslation(content.left.toFloat(), content.top.toFloat()) {
             content.draw(this)
+        }
+    }
+
+    /**
+     * 放大镜取景：坐标口径与 [drawContentText] 完全一致，但直接走页面绘制，
+     * 不经过 `View.draw()` 的显示列表（原因见 ContentTextView.drawPageForMagnifier）。
+     */
+    fun drawContentPageForMagnifier(canvas: Canvas) {
+        val content = binding.contentTextView
+        canvas.withTranslation(content.left.toFloat(), content.top.toFloat()) {
+            content.drawPageForMagnifier(this)
         }
     }
 

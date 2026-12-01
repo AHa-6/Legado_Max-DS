@@ -22,16 +22,19 @@ import java.io.File
 object DefaultData {
 
     fun upVersion() {
-        if (LocalConfig.versionCode < AppConst.appInfo.versionCode) {
-            Coroutine.async {
+        // 2026-11-13：内置订阅源新增「订阅源管理器」「智阅·导入」两个源之后，单靠应用
+        // versionCode 变化来触发并不可靠——本地构包常常不改 versionCode，已安装的机器
+        // 就永远补不到新源。这里把「内置订阅源版本落后」单列出来：即使应用版本没动，
+        // 启动时也补导入一次。其余默认数据仍只在应用版本变化时更新，免得每次启动都
+        // 重写词典规则、主题、TTS 等配置。
+        val appUpgraded = LocalConfig.versionCode < AppConst.appInfo.versionCode
+        Coroutine.async {
+            if (appUpgraded) {
                 if (LocalConfig.needUpHttpTTS) {
                     importDefaultHttpTTS()
                 }
                 if (LocalConfig.needUpTxtTocRule) {
                     importDefaultTocRules()
-                }
-                if (LocalConfig.needUpRssSources) {
-                    importDefaultRssSources()
                 }
                 if (LocalConfig.needUpDictRule) {
                     importDefaultDictRules()
@@ -39,9 +42,12 @@ object DefaultData {
                 if (LocalConfig.needUpThemeConfig) {
                     upDefaultTheme()
                 }
-            }.onError {
-                it.printOnDebug()
             }
+            if (LocalConfig.needUpRssSources) {
+                importDefaultRssSources()
+            }
+        }.onError {
+            it.printOnDebug()
         }
     }
 

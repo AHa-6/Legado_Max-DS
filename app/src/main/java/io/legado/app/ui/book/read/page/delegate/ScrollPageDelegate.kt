@@ -25,9 +25,20 @@ class ScrollPageDelegate(readView: ReadView) : PageDelegate(readView) {
 
     override fun onAnimStart(animationSpeed: Int) {
         readView.onScrollAnimStart()
-        //惯性滚动
+        // 惯性滚动。
+        //
+        // 2026-11-14（#19「速度有点慢，希望有个合适的加速度」）：
+        // `computeCurrentVelocity` 的采样窗口覆盖从按下到松手的整段，慢速拖动后松手时
+        // 平均速度会被前段的停顿摊薄，实测就是「松手几乎不滑」。这里对初速做一次增益，
+        // 再夹到 Android 建议的最大速度，避免轻甩一次飞出十几页。
+        // Scroller 自身的减速曲线不变——只抬高起点速度，不改变手感形状。
+        val rawVelocity = mVelocity.yVelocity
+        val flungVelocity = (rawVelocity * ScrollFlingVelocityGain).coerceIn(
+            -ScrollFlingMaxVelocity,
+            ScrollFlingMaxVelocity,
+        )
         fling(
-            0, touchY.toInt(), 0, mVelocity.yVelocity.toInt(),
+            0, touchY.toInt(), 0, flungVelocity.toInt(),
             0, 0, -10 * viewHeight, 10 * viewHeight
         )
     }
@@ -202,3 +213,19 @@ class ScrollPageDelegate(readView: ReadView) : PageDelegate(readView) {
         return offset
     }
 }
+
+/**
+ * 滚动模式松手惯性的初速增益（#19「希望有个合适的加速度」）。
+ *
+ * 1.35 是折中值：1.0 保持原样（用户反馈偏慢），再高会让轻甩变成「刹不住」。
+ * 增益只作用于初速，Scroller 的减速曲线仍走系统默认摩擦。
+ */
+private const val ScrollFlingVelocityGain = 1.35f
+
+/**
+ * 惯性初速上限（px/s）。
+ *
+ * 16000 与 Android `ViewConfiguration.getScaledMaximumFlingVelocity()` 的常见量级一致，
+ * 用来兜住「快速连甩」叠出来的异常大速度。
+ */
+private const val ScrollFlingMaxVelocity = 16000f

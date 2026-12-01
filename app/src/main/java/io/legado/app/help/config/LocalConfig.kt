@@ -160,15 +160,18 @@ by appCtx.getSharedPreferences("local_plus", Context.MODE_PRIVATE) {
 
     /**
      * 是否需要更新 RSS 订阅源默认配置
-     * version=7, 版本号低于此值时会从 rssSources.json 重新导入默认订阅源
-     * 
+     * version=8, 版本号低于此值时会从 rssSources.json 重新导入默认订阅源
+     *
+     * 2026-11-13 从 7 提到 8：内置源里新增了「订阅源管理器」「智阅·导入」两个
+     * 内置订阅源配置，提升版本号后已安装的机器升级时会走一遍重新导入，不必清数据。
+     *
      * 升级逻辑：
      * 1. 删除数据库中 sourceGroup like 'legado' 的旧默认源
      * 2. 从 assets/defaultData/rssSources.json 导入新的默认源
      * 3. 使用 OnConflictStrategy.REPLACE 替换已存在的源
      */
     val needUpRssSources: Boolean
-        get() = !isLastVersion(7, "rssSourceVersion")
+        get() = !isLastVersion(8, "rssSourceVersion")
 
     /**
      * 是否需要更新词典规则默认配置
