@@ -64,9 +64,9 @@ jsoup = "1.16.2"
 #noinspection GradleDependency,NewerVersionAvailable
 commonsText = "1.13.1"
 
-# 与 NG 分支 JS 单文件书源参考实现保持一致的 HtmlUnit Rhino 兼容分支（含 NestedScriptScope /
-# LEGADO_DYNAMIC_EVAL_REALM 等 Legado 专用补丁），产物离线存放于 third_party/maven
-htmlunitCoreJs = "5.3.0-legado.4-android21.1"
+# 新版本使用了 Android 8 以下无法编译的 VarHandle.compareAndExchange 方法
+#noinspection GradleDependency
+rhino = "1.8.1"
 
 #noinspection GradleDependency,NewerVersionAvailable
 media3 = "1.8.0"
@@ -78,7 +78,6 @@ webkit = "1.14.0"
 activity = "1.13.0"
 lifecycle = "2.10.0"
 room = "2.8.4"
-work = "2.10.1"
 #noinspection GradleDependency
 recyclerview = "1.4.0"
 #noinspection GradleDependency
@@ -137,7 +136,6 @@ hutool-crypto = { module = "cn.hutool:hutool-crypto", version.ref = "hutool" }
 libarchive = { module = "me.zhanghai.android.libarchive:library", version.ref = "libarchive" }
 lifecycle-common-java8 = { module = "androidx.lifecycle:lifecycle-common-java8", version.ref = "lifecycle" }
 lifecycle-service = { module = "androidx.lifecycle:lifecycle-service", version.ref = "lifecycle" }
-androidx-work = { module = "androidx.work:work-runtime-ktx", version.ref = "work" }
 
 lyricViewx = { module = "com.github.Moriafly:LyricViewX", version.ref = "lyricViewx" }
 
@@ -232,7 +230,7 @@ kotlin-reflect = { module = "org.jetbrains.kotlin:kotlin-reflect", version.ref =
 liveeventbus = { module = "com.github.michaellee123:LiveEventBus", version.ref = "liveeventbus" }
 material = { module = "com.google.android.material:material", version.ref = "material" }
 
-htmlunit-core-js = { module = "org.htmlunit:htmlunit-core-js", version.ref = "htmlunitCoreJs" }
+mozilla-rhino = { module = "org.mozilla:rhino", version.ref = "rhino" }
 
 renderscript-intrinsics-replacement-toolkit = { module = "com.github.TomasValenta:renderscript-intrinsics-replacement-toolkit", version = "8eaa829ddd" }
 liquidglass = { module = "com.qmdeve.liquidglass:core", version.ref = "liquidglass" }
