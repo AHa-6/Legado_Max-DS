@@ -144,21 +144,21 @@ jobs:
       - name: 汇报关键错误
         if: failure()
         run: |
-          echo '===== 定位 data binding 段落 ====='
-          LINE=$(grep -n 'Found data binding error' build.log 2>/dev/null | head -1 | cut -d: -f1 || true)
+          echo '===== Kotlin / 编译错误（e: 开头）====='
+          grep -nE '^e: ' build.log 2>/dev/null | head -60 | while IFS= read -r l; do
+            echo "::error::$l"
+          done
+          echo '===== What went wrong 之后 40 行 ====='
+          LINE=$(grep -n '\* What went wrong' build.log 2>/dev/null | head -1 | cut -d: -f1 || true)
           if [ -n "$LINE" ]; then
-            echo "命中行: $LINE"
-            START=$((LINE - 5))
-            [ "$START" -lt 1 ] && START=1
-            sed -n "${START},$((LINE + 40))p" build.log | while IFS= read -r l; do
-              echo "::error::$l"
-            done
-          else
-            echo '未找到 data binding 段落，输出末尾'
-            tail -60 build.log | while IFS= read -r l; do
+            sed -n "${LINE},$((LINE + 40))p" build.log | while IFS= read -r l; do
               echo "::error::$l"
             done
           fi
+          echo '===== 首个 Caused by ====='
+          grep -nE 'Caused by:|FAILURE:|Could not resolve' build.log 2>/dev/null | head -20 | while IFS= read -r l; do
+            echo "::error::$l"
+          done
 
       # 构建失败时必须拿到日志，否则无法定位。artifact 比 job log 更可靠。
       - name: 上传构建日志
