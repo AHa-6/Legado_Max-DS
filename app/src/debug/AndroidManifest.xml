@@ -40,6 +40,22 @@
         <activity
             android:name=".ui.association.OpenUrlConfirmActivity"
             android:exported="true" />
+
+        <!--
+            debug 构建专用：把 LeakCanary 的堆分析结论转写成应用内调试日志。
+
+            放在 debug 源集是因为 LeakCanary 只在 debugImplementation 里，
+            不能在 main 源集直接引用其类（release 编译会 Unresolved reference）。
+
+            authorities 用 ${applicationId} 占位，避免三个 flavor
+            （appS / appLegacy / appMax）× debug 之间相互冲突 ——
+            Provider 的 authorities 在全系统必须唯一。
+            不声明 exported，也不参与任何 IPC。
+        -->
+        <provider
+            android:name=".help.debug.LeakCanaryInitProvider"
+            android:authorities="${applicationId}.leakcanary-init"
+            android:exported="false" />
     </application>
 
 </manifest>
