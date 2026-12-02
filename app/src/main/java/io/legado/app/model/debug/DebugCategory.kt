@@ -38,5 +38,16 @@ enum class DebugCategory(val displayName: String) {
     CRASH("崩溃"),
 
     /** 阅读器调试：阅读器模块专属调试日志，仅通过调试悬浮球通道输出 */
-    READER("阅读器")
+    READER("阅读器"),
+
+    /**
+     * 内存泄漏：来自 LeakCanary 的堆分析结果。
+     *
+     * LeakCanary 的分析库落在应用私有目录（`databases/leaks.db`），
+     * 外部工具与系统文件选择器都够不到，所以把结论同步写进调试日志，
+     * 用户从「导出日志」即可带出，无需任何特殊权限。
+     *
+     * 仅 debug 构建会产生该分类事件。
+     */
+    LEAK("泄漏")
 }
