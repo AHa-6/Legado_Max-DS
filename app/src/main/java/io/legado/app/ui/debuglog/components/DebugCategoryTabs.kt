@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ScrollableTabRow
@@ -101,4 +102,5 @@ private fun getIconForCategory(category: DebugCategory) = when (category) {
     DebugCategory.CHECK -> Icons.Default.CheckCircle
     DebugCategory.CRASH -> Icons.Default.Error
     DebugCategory.READER -> Icons.Default.Book
+    DebugCategory.LEAK -> Icons.Default.Warning
 }
