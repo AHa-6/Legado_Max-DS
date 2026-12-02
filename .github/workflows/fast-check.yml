@@ -68,7 +68,7 @@ jobs:
           chmod +x gradlew
           # 编译失败也要继续跑完，拿到所有错误
           ./gradlew :app:compileAppMaxDebugKotlin \
-            --no-daemon --continue --stacktrace 2>&1 | tee build.log || true
+            --no-daemon --continue --stacktrace 2>&1 | tee build.log
           grep -cE '^e: ' build.log || true
 
       - name: 汇报全部 Kotlin 错误
