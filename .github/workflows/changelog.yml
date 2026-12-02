@@ -61,13 +61,25 @@ jobs:
           fi
           echo "base=$BASE head=$HEAD"
 
+          # 记下生成前的状态，后面统一按「文件是否真的变了」判断
+          BEFORE_LOG=$(sha1sum app/src/main/assets/web/help/md/updateLog.md | cut -d' ' -f1)
+
           python3 scripts/gen_changelog.py \
             --from "$BASE" --to "$HEAD" \
             --write \
-            --release-notes /tmp/release-notes.md | tee /tmp/gen.log
+            --release-notes /tmp/release-notes.md | tee /tmp/gen.log || true
 
-          if grep -qE '^(UNCHANGED|NO_VISIBLE_CHANGES)$' /tmp/gen.log; then
-            echo "没有可见改动"
+          echo "--- 生成器输出 ---"
+          cat /tmp/gen.log
+          echo "------------------"
+
+          AFTER_LOG=$(sha1sum app/src/main/assets/web/help/md/updateLog.md | cut -d' ' -f1)
+          echo "updateLog.md $BEFORE_LOG -> $AFTER_LOG"
+
+          # 以「updateLog.md 内容是否变化」作为唯一判据，
+          # 不依赖生成器打印的字符串，避免管道与退出码互相掩盖
+          if [ "$BEFORE_LOG" = "$AFTER_LOG" ]; then
+            echo "更新日志无变化，不提交"
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
