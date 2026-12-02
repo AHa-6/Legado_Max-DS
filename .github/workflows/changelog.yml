@@ -1,0 +1,100 @@
+name: Auto Changelog
+
+# 每次 push 到开发分支，把本次提交里对用户可见的改动（feat/fix/perf）
+# 写进两份日志：
+#   1. app/src/main/assets/web/help/md/updateLog.md  —— 蝶书「关于 → 更新日志」读它
+#   2. CHANGELOG.md                                  —— 在 GitHub 仓库里直接看
+# 生成结果由工作流自己提交回分支，提交信息带 [skip ci] 防自触发。
+#
+# 不产出任何 APK，也不碰 Releases。
+
+on:
+  push:
+    branches: [dieshu/dev]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: changelog-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changelog:
+    name: Generate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # 自己提交日志那一次也会被触发，靠提交信息里的 [skip ci] 判断并跳过。
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: 判断是否为自动提交
+        id: check
+        run: |
+          set -eu
+          MSG=$(git log -1 --pretty=%s)
+          echo "head msg: $MSG"
+          case "$MSG" in
+            *'[skip ci]'*)
+              echo "是自动提交，跳过"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "skip=false" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
+      - name: 生成更新日志
+        id: gen
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          set -eu
+          HEAD=$(git rev-parse HEAD)
+          if ! BASE=$(git rev-parse HEAD^ 2>/dev/null); then
+            echo "没有父提交，跳过"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "base=$BASE head=$HEAD"
+
+          python3 scripts/gen_changelog.py \
+            --from "$BASE" --to "$HEAD" \
+            --write \
+            --release-notes /tmp/release-notes.md | tee /tmp/gen.log
+
+          if grep -qE '^(UNCHANGED|NO_VISIBLE_CHANGES)$' /tmp/gen.log; then
+            echo "没有可见改动"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # 本次新增条目同样追加到仓库根目录的 CHANGELOG.md，最新在上
+          touch CHANGELOG.md
+          if [ -s /tmp/release-notes.md ]; then
+            {
+              echo "## $(TZ=Asia/Shanghai date +%Y/%-m/%-d)"
+              cat /tmp/release-notes.md
+              echo
+              cat CHANGELOG.md
+            } > /tmp/changelog.new
+            mv /tmp/changelog.new CHANGELOG.md
+          fi
+
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: 提交日志
+        if: steps.check.outputs.skip != 'true' && steps.gen.outputs.changed == 'true'
+        run: |
+          set -eu
+          git config user.name  'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add app/src/main/assets/web/help/md/updateLog.md CHANGELOG.md
+          if git diff --cached --quiet; then
+            echo "无需提交"
+            exit 0
+          fi
+          # [skip ci] 让本工作流与其他工作流都不会因这次提交再跑一轮
+          git commit -m 'docs: 自动更新日志 [skip ci]'
+          git push
