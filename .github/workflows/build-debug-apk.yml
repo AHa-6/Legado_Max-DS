@@ -1,9 +1,27 @@
 name: Build Debug APK
 
+# 只允许手动触发。
+#
+# 原因：本仓库的此前配置是「push 到 dieshu/dev 就构建，并自动发布 Release」，
+# 结果是每推一次代码就多一个对外可见的 APK 发行版。
+# 用户明确要求「未经允许不得产出 APK」，所以把 push 触发器彻底去掉：
+# 现在只有人在 Actions 页面（或显式调 API）点 Run workflow 才会构建。
+#
+# 需要临时恢复自动构建时，把下面的 push 段取消注释即可 —— 但请先确认
+# 用户是否真的需要产包。
 on:
-  push:
-    branches: [dieshu/dev]
+  # push:
+  #   branches: [dieshu/dev]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: '构建完成后是否发布到 Releases（默认否，仅留 artifact）'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
 
 permissions:
   contents: write
@@ -80,7 +98,7 @@ jobs:
           echo "APK=$APK"
           SHORT=$(git rev-parse --short HEAD)
           DATE=$(date +%Y%m%d-%H%M)
-          # 用可读文件名，方便直接下载安装
+          # 用可读文件名，方便辨认
           cp "$APK" "dist/dieshu-${DATE}-${SHORT}.apk"
           ls -lh dist/
           echo "APK_NAME=dieshu-${DATE}-${SHORT}.apk" >> "$GITHUB_ENV"
@@ -113,16 +131,16 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-      # 发布到 Releases：打开仓库 Releases 页就能直接下 APK，
-      # 不用登录、不用解压、长期保留。
+      # 发布到 Releases 需要显式授权：只有手动触发且把 publish_release 设为 true 才执行。
+      # 默认不发布，产物只留在 Actions artifact 里（14 天过期）。
       - name: 发布到 Releases
-        if: success()
+        if: success() && github.event.inputs.publish_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ env.SHORT_SHA }}
           name: 蝶书 debug ${{ env.SHORT_SHA }}
           body: |
-            自动构建的 debug APK（应用名为「蝶书」，仅默认图标）。
+            手动触发的 debug APK（应用名为「蝶书」，仅默认图标）。
 
             - 提交：`${{ env.SHORT_SHA }}`
             - 构建时间：${{ env.BUILD_DATE }}
