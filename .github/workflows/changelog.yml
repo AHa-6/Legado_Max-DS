@@ -11,6 +11,8 @@ name: Auto Changelog
 on:
   push:
     branches: [dieshu/dev]
+  # 保留手动触发：既是排查手段，也让 GitHub 在注册工作流时多一条路径
+  workflow_dispatch:
 
 permissions:
   contents: write
