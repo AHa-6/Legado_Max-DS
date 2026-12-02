@@ -1,0 +1,95 @@
+name: Fast Kotlin Check
+
+on:
+  push:
+    branches: [dieshu/dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fast-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Kotlin Compile Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 准备 Android SDK
+        run: |
+          set -eu
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NEED=$(grep -m1 'compileSdk' app/build.gradle | grep -oE '[0-9]+' | head -1)
+          echo "SDK=$SDK  NEED=$NEED"
+          if [ ! -d "$SDK/platforms/android-$NEED" ]; then
+            SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+            [ -x "$SM" ] || SM=$(command -v sdkmanager || true)
+            (yes | "$SM" --licenses > /dev/null 2>&1) || true
+            "$SM" --install "platforms;android-$NEED" 2>&1 | tail -20
+          fi
+          echo "sdk.dir=$SDK" > local.properties
+
+      - name: 覆盖 CI 构建参数
+        run: |
+          mkdir -p "$HOME/.gradle"
+          {
+            echo 'org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8'
+            echo 'org.gradle.parallel=true'
+            echo 'org.gradle.workers.max=4'
+            echo 'kotlin.daemon.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8'
+            # 关键：禁止 Kotlin 编译在第一个错误处停止，一次暴露全部错误
+            echo 'kotlin.incremental=false'
+          } >> "$HOME/.gradle/gradle.properties"
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle', '**/*.gradle.kts', '**/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: 只编译 Kotlin（不打包）
+        run: |
+          chmod +x gradlew
+          # 编译失败也要继续跑完，拿到所有错误
+          ./gradlew :app:compileAppMaxDebugKotlin \
+            --no-daemon --continue --stacktrace 2>&1 | tee build.log || true
+          grep -cE '^e: ' build.log || true
+
+      - name: 汇报全部 Kotlin 错误
+        if: always()
+        run: |
+          echo '========== 全部 Kotlin 错误 =========='
+          grep -nE '^e: ' build.log 2>/dev/null | while IFS= read -r l; do
+            echo "::error::$l"
+          done || true
+          echo '========== 错误摘要（文件 : 行 : 内容）=========='
+          grep -E '^e: ' build.log 2>/dev/null \
+            | sed -E 's#^e: file:///.*/app/src/#app/src/#' \
+            | head -80 || true
+          echo '========== Gradle 失败原因 =========='
+          grep -nE 'FAILURE:|What went wrong|Caused by:' build.log 2>/dev/null | head -20 || true
+
+      - name: 上传日志
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kotlin-check-log
+          path: build.log
+          retention-days: 7
+          if-no-files-found: ignore
