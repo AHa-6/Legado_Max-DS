@@ -234,7 +234,12 @@ open class OtherConfigFragment : PreferenceFragment(),
 
 
     /**
-     * 把 LeakCanary 的堆转储文件导出到公共下载目录。
+     * 把 LeakCanary 的产物导出到公共下载目录。
+     *
+     * 导出两类东西：
+     * 1. `*.hprof` 堆快照（LeakCanary 自己写在 Download 目录时不需要搬，写在内部回退目录时才需要）；
+     * 2. `leaks.db`（连同 -wal/-shm）—— 它固定在应用私有 `databases/`，
+     *    这是把它带出沙盒的唯一途径。
      *
      * 权限不足时不弹系统授权页，只提示用户去哪开：
      * 「所有文件访问」在 Android 11+ 只能跳设置页手动开，
@@ -246,7 +251,7 @@ open class OtherConfigFragment : PreferenceFragment(),
             return
         }
         lifecycleScope.launch {
-            val files = withContext(Dispatchers.IO) { LeakCanaryStorage.exportInternalDumps() }
+            val files = withContext(Dispatchers.IO) { LeakCanaryStorage.exportAll() }
             if (files.isEmpty()) {
                 toastOnUi(getString(R.string.export_leak_dumps_empty))
             } else {
