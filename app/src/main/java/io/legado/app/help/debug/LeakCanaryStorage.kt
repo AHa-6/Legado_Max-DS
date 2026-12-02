@@ -10,36 +10,45 @@ import splitties.init.appCtx
 import java.io.File
 
 /**
- * LeakCanary 堆转储目录辅助（debug 构建专用）。
+ * LeakCanary 产物落盘辅助（debug 构建专用）。
  *
- * ## 问题
+ * ## 两类产物的真实位置（已核对 LeakCanary 2.14 源码）
  *
- * LeakCanary 2.14 的 `LeakDirectoryProvider` 会优先尝试
- * `getExternalStoragePublicDirectory(DIRECTORY_DOWNLOADS)/leakcanary`，
- * 拿不到写权限才退回 `filesDir/leakcanary`。
+ * 1. **hprof 堆快照** —— `LeakDirectoryProvider.newHeapDumpFile()`：
+ *    优先 `externalStorageDirectory()` =
+ *    `getExternalStoragePublicDirectory(DIRECTORY_DOWNLOADS)/leakcanary-<包名>`，
+ *    写不进去才回退 `context.cacheDir/leakcanary`。
+ *    所以外部目录名是 LeakCanary 自己拼的（`"leakcanary-" + packageName`），
+ *    `Config` 里没有目录项可以改它。
  *
- * 蝶书清单里第 15 项要求泄漏库落在
- * `/sdcard/Download/leakcanary-io.legado.app.dieshu.debug/leaks.db`。
- * 实测那边目录存在但为空 —— 原因是「目录存在」与「能写」是两件事：
- * `mkdirs()` 成功不代表写入成功，而 Android 11+ 上
- * `requestLegacyExternalStorage` 已被完全忽略（清单里那行是历史遗留，实际无效），
- * `WRITE_EXTERNAL_STORAGE` 也只在 API 28 及以下才有实际作用。
+ * 2. **leaks.db 分析结果** —— `LeaksDbHelper : SQLiteOpenHelper(context, "leaks.db", null, 25)`。
+ *    只给了文件名没给目录，`SQLiteOpenHelper` 走 `context.getDatabasePath()`，
+ *    即应用私有的 `/data/data/<包名>/databases/leaks.db`。
+ *    **这份数据永远不在 Download 里**，外部工具和系统文件选择器都够不到。
  *
- * ## 做法
+ * ## 因此这里的职责
  *
- * Android 11+ 写公共 Download 目录必须 `MANAGE_EXTERNAL_STORAGE`（所有文件访问）。
- * 该权限需用户在系统设置里手动授予，无法用运行时对话框拿到。
- * 因此这里只做两件事：
- * 1. 判断当前是否具备写权限（分版本判定，不用一个 `checkSelfPermission` 糊过去）；
- * 2. 具备时确保目标目录存在并返回它；不具备时返回 null，由调用方决定是否提示用户。
+ * - `externalDir()`：拿到（或创建）上面那个外部 hprof 目录，用于导出。
+ * - `exportLeaksDb()`：把私有目录里的 `leaks.db`（连同 `-wal`/`-shm`）复制到外部目录。
+ *   这是把分析结果带出应用沙盒的唯一现实通道 —— 需要 `MANAGE_EXTERNAL_STORAGE`。
  *
- * **不静默申请权限**：debug 包也装在用户主力机上，启动即弹「所有文件访问」
- * 会被当成流氓行为。正确时机是用户在设置里主动点「导出泄漏库」时再引导。
+ * ## 权限说明
+ *
+ * Android 11+ 写公共 Download 必须「所有文件访问」，只能在系统设置里手动开，
+ * 运行时对话框拿不到；`requestLegacyExternalStorage` 已被系统忽略。
+ * 这里不静默申请：debug 包装在主力机上，启动即弹窗会被当成流氓行为。
+ * 正确时机是用户主动点「导出泄漏数据」时再提示去开权限。
  */
 object LeakCanaryStorage {
 
-    /** 目标子目录名。与 LeakCanary 自身使用的名字区分开，避免两套数据混在一起。 */
-    private const val DIR_NAME = "leakcanary-io.legado.app.dieshu.debug"
+    /**
+     * hprof 外部目录名。
+     *
+     * 必须与 LeakCanary 的 `"leakcanary-" + context.packageName` 完全一致，
+     * 否则导出的文件会散落到两个目录里。包名从 `appCtx.packageName` 取，
+     * 不写死，免得改 applicationId 后这里悄悄失配。
+     */
+    private val DIR_NAME: String = "leakcanary-" + appCtx.packageName
 
     /** Android 11+ 才算「真正能写公共目录」。 */
     private fun hasWriteAccess(): Boolean {
@@ -77,25 +86,67 @@ object LeakCanaryStorage {
     /** 当前是否具备写公共下载目录的权限（供设置页据此显示引导文案）。 */
     fun canWriteExternal(): Boolean = hasWriteAccess()
 
+    /** LeakCanary 自己的内部回退目录（外部不可写时 hprof 会落这里）。 */
+    private fun internalHprofDir(): File = File(appCtx.cacheDir, "leakcanary")
+
+    /** 应用私有的 leaks.db 所在目录。 */
+    private fun internalDbFile(): File = appCtx.getDatabasePath("leaks.db")
+
     /**
-     * 把内部目录里已有的泄漏库复制到外部目录。
+     * 把内部目录里已有的 hprof 复制到外部目录。
      *
-     * 提供这个方法的原因：LeakCanary 自己决定写哪里，而我们无法在它初始化前
-     * 改掉那个决策（`Config` 没有目录项）。因此采用「它写内部、我们搬出去」的折中：
-     * 用户想看泄漏数据时点一下，就把内部的那份同步到 Download。
+     * 修正点：LeakCanary 的回退目录是 `cacheDir/leakcanary`，不是 `filesDir/leakcanary`。
+     * 之前写成 `filesDir` 会永远复制不到东西。
      *
      * @return 成功复制的文件名列表；无权限时返回空表
      */
     fun exportInternalDumps(): List<String> {
         val target = externalDir() ?: return emptyList()
-        val internal = File(appCtx.filesDir, "leakcanary")
+        val internal = internalHprofDir()
         if (!internal.isDirectory) return emptyList()
+        return copyFiles(internal, target) { it.name.endsWith(".hprof") }
+    }
+
+    /**
+     * 把私有目录里的 `leaks.db` 复制到外部泄漏目录。
+     *
+     * 为什么需要它：`leaks.db` 是 SQLite 打开的，直接复制主文件可能丢数据，
+     * 所以连 `-wal`、`-shm` 一起带走。调用方应尽量在应用空闲时触发。
+     *
+     * @return 实际复制出的文件名列表；无权限或库不存在时返回空表
+     */
+    fun exportLeaksDb(): List<String> {
+        val target = externalDir() ?: return emptyList()
+        val db = internalDbFile()
+        if (!db.isFile) return emptyList()
+        val dbDir = db.parentFile ?: return emptyList()
+        val baseName = db.name
+        return copyFiles(dbDir, target) { f ->
+            f.name == baseName ||
+                f.name == "$baseName-wal" ||
+                f.name == "$baseName-shm"
+        }
+    }
+
+    /**
+     * 一次性导出全部可带出的产物：hprof + leaks.db。
+     *
+     * @return 实际复制出的文件名列表（可能为空）
+     */
+    fun exportAll(): List<String> {
+        return exportInternalDumps() + exportLeaksDb()
+    }
+
+    private inline fun copyFiles(
+        from: File,
+        to: File,
+        predicate: (File) -> Boolean,
+    ): List<String> {
         val copied = mutableListOf<String>()
-        internal.listFiles()?.forEach { src ->
-            if (!src.isFile) return@forEach
+        from.listFiles()?.forEach { src ->
+            if (!src.isFile || !predicate(src)) return@forEach
             runCatching {
-                val dst = File(target, src.name)
-                src.copyTo(dst, overwrite = true)
+                src.copyTo(File(to, src.name), overwrite = true)
                 copied.add(src.name)
             }.onFailure {
                 AppLog.put("导出泄漏文件失败：${src.name}", it)
