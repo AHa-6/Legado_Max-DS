@@ -71,7 +71,7 @@ import io.legado.app.ui.debuglog.components.DebugLogDetailDialog
 import io.legado.app.ui.debuglog.components.FlowLogDetailDialog
 import io.legado.app.ui.debuglog.components.EntityDisplay
 import io.legado.app.ui.debuglog.components.RssSourceEntityDisplay
-import io.legado.app.model.debug.RssExecutionStatus
+import io.legado.app.ui.debuglog.components.RssExecutionStatus
 import io.legado.app.ui.debuglog.components.FlowLogList
 import io.legado.app.ui.debuglog.components.FlowStageFilter
 import io.legado.app.ui.theme.pageCardElevatedContainerColor
