@@ -203,7 +203,8 @@ class DebugLogViewModel(application: Application) : BaseViewModel(application) {
             DebugCategory.CHECK to logs.count { it.category == DebugCategory.CHECK },
             DebugCategory.CRASH to logs.count { it.category == DebugCategory.CRASH },
             DebugCategory.RULE to logs.count { it.category == DebugCategory.RULE },
-            DebugCategory.READER to logs.count { it.category == DebugCategory.READER }
+            DebugCategory.READER to logs.count { it.category == DebugCategory.READER },
+            DebugCategory.LEAK to logs.count { it.category == DebugCategory.LEAK }
         )
     }.stateIn(
         scope = viewModelScope,
