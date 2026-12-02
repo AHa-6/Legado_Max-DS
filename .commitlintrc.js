@@ -21,6 +21,9 @@ module.exports = {
         "chore",
         "ci",
         "revert",
+        // @commitlint/config-conventional 默认白名单里包含 build，
+        // 本仓库此前的自定义列表漏了它，导致合法的 build: 提交被判失败
+        "build",
       ],
     ],
     "type-case": [2, "always", "lower-case"],
