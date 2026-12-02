@@ -4,52 +4,17 @@ on:
   push:
     branches: [dieshu/dev]
   workflow_dispatch:
-    inputs:
-      product:
-        description: 'product flavor'
-        required: false
-        default: 'appMax'
-        type: choice
-        options: [appMax, appLegacy, appS]
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  preflight:
-    name: Preflight Check
-    runs-on: ubuntu-latest
-    outputs:
-      compile_sdk: ${{ steps.sdk.outputs.compile }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
-
-      - name: 读取 compileSdk
-        id: sdk
-        run: |
-          set -eu
-          RAW=$(grep -m1 'compileSdk' app/build.gradle)
-          VER=$(echo "$RAW" | grep -oE '[0-9]+' | head -1)
-          echo "raw=$RAW  parsed=$VER"
-          echo "compile=$VER" >> "$GITHUB_OUTPUT"
-
-      - name: 校验关键文件
-        run: |
-          set -eu
-          for f in gradlew settings.gradle app/build.gradle app/src/main/AndroidManifest.xml; do
-            [ -f "$f" ] || { echo "::error::缺少 $f"; exit 1; }
-          done
-          echo OK
-
   build:
     name: Build Debug
-    needs: preflight
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -63,46 +28,20 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # 先打印 runner 的 SDK 现状，作为后续排查依据。
-      - name: 探测 runner 的 Android SDK
-        run: |
-          set -u
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          echo "SDK=$SDK"
-          echo '--- platforms ---'
-          ls "$SDK/platforms" 2>/dev/null || echo '(none)'
-          echo '--- build-tools ---'
-          ls "$SDK/build-tools" 2>/dev/null || echo '(none)'
-          echo '--- cmdline-tools ---'
-          ls "$SDK/cmdline-tools" 2>/dev/null || echo '(none)'
-
-      - name: 安装所需 platform
+      - name: 准备 Android SDK
         run: |
           set -eu
           SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          NEED="${{ needs.preflight.outputs.compile_sdk }}"
-          if [ -d "$SDK/platforms/android-$NEED" ]; then
-            echo "已存在 android-$NEED"
-            exit 0
+          NEED=$(grep -m1 'compileSdk' app/build.gradle | grep -oE '[0-9]+' | head -1)
+          echo "SDK=$SDK  NEED=$NEED"
+          if [ ! -d "$SDK/platforms/android-$NEED" ]; then
+            SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+            [ -x "$SM" ] || SM=$(command -v sdkmanager || true)
+            (yes | "$SM" --licenses > /dev/null 2>&1) || true
+            "$SM" --install "platforms;android-$NEED" 2>&1 | tail -20
           fi
-          SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
-          [ -x "$SM" ] || SM=$(command -v sdkmanager || true)
-          echo "使用 sdkmanager: $SM"
-          [ -x "$SM" ] || { echo "::error::找不到 sdkmanager"; exit 1; }
-          (yes | "$SM" --licenses > /dev/null 2>&1) || true
-          "$SM" --install "platforms;android-$NEED" 2>&1 | tail -40
-          ls "$SDK/platforms"
-
-      - name: 生成 local.properties
-        run: |
-          set -eu
-          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "sdk.dir=$SDK" > local.properties
-          cat local.properties
 
-      # gradle.properties 里带着为低内存设备准备的保守参数
-      # （workers.max=1 / parallel=false / Xmx1536m），会显著拖慢 CI。
-      # 这里用 -P 覆盖成 CI 合适的值，不改仓库文件。
       - name: 覆盖 CI 构建参数
         run: |
           set -eu
@@ -113,8 +52,6 @@ jobs:
             echo 'org.gradle.workers.max=4'
             echo 'kotlin.daemon.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8'
           } >> "$HOME/.gradle/gradle.properties"
-          echo '--- 有效配置 ---'
-          cat "$HOME/.gradle/gradle.properties"
 
       - name: Cache Gradle
         uses: actions/cache@v4
@@ -134,49 +71,73 @@ jobs:
           ./gradlew assembleAppMaxDebug --stacktrace --no-daemon 2>&1 | tee build.log
           exit ${PIPESTATUS[0]}
 
+      - name: 整理产物
+        if: success()
+        run: |
+          set -eu
+          mkdir -p dist
+          APK=$(find app/build/outputs/apk -name '*.apk' | head -1)
+          echo "APK=$APK"
+          SHORT=$(git rev-parse --short HEAD)
+          DATE=$(date +%Y%m%d-%H%M)
+          # 用可读文件名，方便直接下载安装
+          cp "$APK" "dist/dieshu-${DATE}-${SHORT}.apk"
+          ls -lh dist/
+          echo "APK_NAME=dieshu-${DATE}-${SHORT}.apk" >> "$GITHUB_ENV"
+          echo "SHORT_SHA=$SHORT" >> "$GITHUB_ENV"
+          echo "BUILD_DATE=$(date +%Y-%m-%d\ %H:%M)" >> "$GITHUB_ENV"
+
       - name: 列出产物
         if: always()
         run: find app/build/outputs/apk -name '*.apk' -exec ls -lh {} \; || true
 
-      # 构建失败时必须拿到日志，否则无法定位。
-      # job log 与 artifact 都要认证才能读，但 annotations 可公开读取，
-      # 所以这里把关键错误行以 ::error:: 形式输出。
       - name: 汇报关键错误
         if: failure()
         run: |
-          echo '===== Kotlin / 编译错误（e: 开头）====='
           grep -nE '^e: ' build.log 2>/dev/null | head -60 | while IFS= read -r l; do
             echo "::error::$l"
           done
-          echo '===== What went wrong 之后 40 行 ====='
           LINE=$(grep -n '\* What went wrong' build.log 2>/dev/null | head -1 | cut -d: -f1 || true)
           if [ -n "$LINE" ]; then
             sed -n "${LINE},$((LINE + 40))p" build.log | while IFS= read -r l; do
               echo "::error::$l"
             done
           fi
-          echo '===== 首个 Caused by ====='
-          grep -nE 'Caused by:|FAILURE:|Could not resolve' build.log 2>/dev/null | head -20 | while IFS= read -r l; do
-            echo "::error::$l"
-          done
 
-      # 构建失败时必须拿到日志，否则无法定位。artifact 比 job log 更可靠。
       - name: 上传构建日志
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: build-log
-          path: |
-            build.log
-            **/build/reports/**
+          path: build.log
           retention-days: 7
           if-no-files-found: ignore
 
-      - name: 上传 APK
+      # 发布到 Releases：打开仓库 Releases 页就能直接下 APK，
+      # 不用登录、不用解压、长期保留。
+      - name: 发布到 Releases
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ env.SHORT_SHA }}
+          name: 蝶书 debug ${{ env.SHORT_SHA }}
+          body: |
+            自动构建的 debug APK（应用名为「蝶书」，仅默认图标）。
+
+            - 提交：`${{ env.SHORT_SHA }}`
+            - 构建时间：${{ env.BUILD_DATE }}
+            - 分支：`dieshu/dev`
+
+            包名为 `io.legado.app.dieshu.debug`，使用 debug 签名，可直接安装。
+            如需覆盖安装旧版本，请先卸载旧包（签名不同会冲突）。
+          files: dist/*.apk
+          prerelease: true
+
+      - name: 上传 APK（备份）
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: appMax-debug-apk
-          path: app/build/outputs/apk/**/debug/*.apk
+          path: dist/*.apk
           retention-days: 14
           if-no-files-found: error
