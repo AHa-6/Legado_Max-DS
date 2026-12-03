@@ -73,6 +73,8 @@ import java.net.URL
 import dagger.hilt.android.HiltAndroidApp
 import java.util.concurrent.TimeUnit
 import java.util.logging.Level
+import io.legado.app.service.AutoTaskScheduler
+import io.legado.app.service.AutoTaskService
 
 @HiltAndroidApp
 class App : Application() {
@@ -152,6 +154,11 @@ class App : Application() {
             }
             // 调整排序序号
             SourceHelp.adjustSortNumber()
+            // 定时任务：进程启动后对账布防，旧系统上恢复常驻服务
+            AutoTaskScheduler.onAppReady(this@App)
+            if (!AutoTaskScheduler.usesAlarms() && getPrefBoolean(PreferKey.autoTaskService)) {
+                AutoTaskService.start(appCtx)
+            }
             // 同步阅读记录
             if (AppConfig.syncBookProgress) {
                 AppWebDav.downloadAllBookProgress()

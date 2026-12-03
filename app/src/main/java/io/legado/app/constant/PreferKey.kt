@@ -464,4 +464,7 @@ object PreferKey {
 
     /** AI 识别角色后是否自动分配音色（关闭则只提示角色列表） */
     const val ttsCastAutoAssign = "ttsCastAutoAssign"
+
+    /** 定时任务常驻服务开关（仅旧系统需要；Alarm 可用时不使用） */
+    const val autoTaskService = "autoTaskService"
 }

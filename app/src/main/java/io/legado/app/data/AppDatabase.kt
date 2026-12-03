@@ -10,6 +10,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
 import io.legado.app.data.dao.AiChapterPurifyRecordDao
+import io.legado.app.data.dao.AutoTaskRuleDao
 import io.legado.app.data.dao.BookChapterDao
 import io.legado.app.data.dao.BookDao
 import io.legado.app.data.dao.BookGroupDao
@@ -72,6 +73,7 @@ import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.data.entities.UploadHistory
 import io.legado.app.data.entities.UrlRecord
 import io.legado.app.help.DefaultData
+import io.legado.app.model.AutoTaskRule
 import org.intellij.lang.annotations.Language
 import splitties.init.appCtx
 import java.util.Locale
@@ -86,7 +88,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 103,
+    version = 104,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -98,7 +100,9 @@ val appDb by lazy {
         CoverGalleryGroup::class, CoverGalleryImage::class, SourceRecycleBin::class,
         HomepageModule::class, HomepageCustomSet::class,
         // AI 整章净化记录（移植自阅读C）：按 bookUrl + chapterIndex 存指纹与已处理类型
-        AiChapterPurifyRecord::class],
+        AiChapterPurifyRecord::class,
+        // 定时任务规则表（上游 Suml-1/Legado_Max）
+        AutoTaskRule::class],
     views = [BookSourcePart::class],
     autoMigrations = [
         AutoMigration(from = 43, to = 44),
@@ -154,8 +158,10 @@ val appDb by lazy {
         AutoMigration(from = 93, to = 94),
         AutoMigration(from = 94, to = 95),
         AutoMigration(from = 101, to = 102),
-        // 103：仅对齐上游版本号，无表结构变更（AutoTask 已移除，不再引入）
-        AutoMigration(from = 102, to = 103)
+        // 103：仅对齐上游版本号，无表结构变更
+        AutoMigration(from = 102, to = 103),
+        // 104：新增 auto_task_rules 定时任务规则表（同步上游 Suml-1/Legado_Max）
+        AutoMigration(from = 103, to = 104)
     ]
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -189,6 +195,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract val homepageModuleDao: HomepageModuleDao
     abstract val homepageCustomSetDao: HomepageCustomSetDao
     abstract val aiChapterPurifyRecordDao: AiChapterPurifyRecordDao
+    abstract val autoTaskRuleDao: AutoTaskRuleDao
 
     companion object {
 

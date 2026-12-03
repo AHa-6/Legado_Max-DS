@@ -500,6 +500,23 @@
             android:name=".ui.debug.CurlTestActivity"
             android:configChanges="orientation|screenSize"
             android:hardwareAccelerated="true" />
+        <!-- 定时任务 -->
+        <activity
+            android:name=".ui.autoTask.AutoTaskActivity"
+            android:configChanges="orientation|screenSize"
+            android:hardwareAccelerated="true"
+            android:launchMode="singleTop" />
+        <activity
+            android:name=".ui.autoTask.AutoTaskEditActivity"
+            android:configChanges="orientation|screenSize"
+            android:hardwareAccelerated="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize" />
+        <activity
+            android:name=".ui.autoTask.AutoTaskDebugActivity"
+            android:configChanges="orientation|screenSize"
+            android:hardwareAccelerated="true"
+            android:launchMode="singleTop" />
         <activity
             android:name=".ui.debug.PingTestActivity"
             android:configChanges="orientation|screenSize"
@@ -712,12 +729,28 @@
         <service
             android:name=".service.DownloadService"
             android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".service.AutoTaskService"
+            android:foregroundServiceType="dataSync|shortService"
+            tools:targetApi="vanilla_ice_cream" />
 
         <receiver
             android:name=".receiver.MediaButtonReceiver"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+        <receiver
+            android:name=".receiver.AutoTaskAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="io.legado.app.AUTO_TASK_WAKE" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
         <provider

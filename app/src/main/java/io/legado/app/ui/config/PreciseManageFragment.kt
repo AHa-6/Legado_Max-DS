@@ -15,6 +15,7 @@ import io.legado.app.ui.source.recycle.SourceRecycleBinActivity
 import io.legado.app.ui.urlRecord.UrlRecordActivity
 import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.startActivity
+import io.legado.app.ui.autoTask.AutoTaskActivity
 
 class PreciseManageFragment : PreferenceFragment() {
 
@@ -37,6 +38,7 @@ class PreciseManageFragment : PreferenceFragment() {
             "fileManage" -> startActivity<FileManageActivity>()
             "sourceRecycleBin" -> startActivity<SourceRecycleBinActivity>()
             "permissionManage" -> startActivity<PermissionManageActivity>()
+            "autoTaskManage" -> startActivity<AutoTaskActivity>()
         }
         return super.onPreferenceTreeClick(preference)
     }

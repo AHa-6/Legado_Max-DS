@@ -53,4 +53,11 @@
         android:title="@string/permission_manage"
         app:iconSpaceReserved="false" />
 
+
+    <io.legado.app.lib.prefs.Preference
+        android:icon="@drawable/ic_timer_black_24dp"
+        android:key="autoTaskManage"
+        android:summary="@string/auto_task_manage_desc"
+        android:title="@string/auto_task_manage"
+        app:iconSpaceReserved="false" />
 </androidx.preference.PreferenceScreen>
