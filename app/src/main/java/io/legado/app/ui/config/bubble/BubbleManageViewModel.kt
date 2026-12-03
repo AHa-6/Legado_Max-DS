@@ -65,6 +65,7 @@ class BubbleManageViewModel(application: Application) : BaseViewModel(applicatio
      * 否则已打开的阅读页要等重进才生效。
      */
     fun setForceSoftwareBubble(enabled: Boolean) {
+        if (AppConfig.forceSoftwareParagraphBubble == enabled) return
         AppConfig.forceSoftwareParagraphBubble = enabled
         _forceSoftwareBubble.value = enabled
         notifyBubbleChanged()
@@ -83,6 +84,7 @@ class BubbleManageViewModel(application: Application) : BaseViewModel(applicatio
             _items.value = BubblePackageManager.loadEntries()
             _activeDirName.value = BubblePackageManager.activeDirName()
             _urlHistory.value = loadCachedUrls()
+            _forceSoftwareBubble.value = AppConfig.forceSoftwareParagraphBubble
         }
     }
 

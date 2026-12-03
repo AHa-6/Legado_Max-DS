@@ -124,6 +124,7 @@ object PreferKey {
     const val changeSourceLoadInfo = "changeSourceLoadInfo"
     const val changeSourceLoadWordCount = "changeSourceLoadWordCount"
     const val changeSourceShowScore = "changeSourceShowScore"
+    const val changeSourceMigrateMode = "changeSourceMigrateMode"
     const val chineseConverterType = "chineseConverterType"
     const val launcherIcon = "launcherIcon"
     const val textSelectAble = "selectText"

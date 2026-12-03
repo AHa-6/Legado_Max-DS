@@ -169,10 +169,12 @@ fun BubbleManageScreen(
             // 旧版（View 实现）在摘要下方有一行「强制使用软件气泡」开关，
             // 上游 Compose 重写时丢失，这里补回：没有它，气泡样式无法应用到
             // 正文图片形式的段评入口上（AppConfig.forceSoftwareParagraphBubble 无写入入口）
-            ForceSoftwareBubbleRow(
-                checked = forceSoftwareBubble,
-                onCheckedChange = viewModel::setForceSoftwareBubble,
-            )
+            if (!state.isMultiSelectMode) {
+                ForceSoftwareBubbleRow(
+                    checked = forceSoftwareBubble,
+                    onCheckedChange = viewModel::setForceSoftwareBubble,
+                )
+            }
             BubbleList(
                 items = items,
                 state = state,

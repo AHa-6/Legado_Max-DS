@@ -151,6 +151,7 @@
         <item>icon7</item>
 		<item>icon8</item>
 		<item>icon9</item>
+		<item>icon10</item>
 	</string-array>
 
 	<string-array name="chinese_mode">
