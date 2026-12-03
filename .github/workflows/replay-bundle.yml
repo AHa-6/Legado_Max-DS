@@ -1,0 +1,46 @@
+name: Replay Bundle
+
+# 一次性：把 .operit-push.bundle 的提交回放到 dieshu/dev（用后删除本文件）
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout dieshu/dev
+        uses: actions/checkout@v4
+        with:
+          ref: dieshu/dev
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Get bundle from dieshu/dev
+        run: |
+          git fetch origin dieshu/dev
+          git show origin/dieshu/dev:.operit-push.bundle > /tmp/push.bundle
+          ls -lh /tmp/push.bundle
+          git bundle list-heads /tmp/push.bundle
+
+      - name: Apply bundle
+        run: |
+          TARGET=$(git bundle list-heads /tmp/push.bundle | awk '{print $1}' | head -1)
+          echo "target=$TARGET"
+          git fetch /tmp/push.bundle "$TARGET"
+          git checkout -B dieshu/dev "$TARGET"
+          echo "now: $(git rev-parse HEAD)"
+
+      - name: Drop bundle and push
+        run: |
+          git rm --cached .operit-push.bundle 2>/dev/null || true
+          git rm --cached .github/workflows/replay-bundle.yml 2>/dev/null || true
+          rm -f .operit-push.bundle .github/workflows/replay-bundle.yml
+          git config user.name 'AHa-6'
+          git config user.email '310578543+AHa-6@users.noreply.github.com'
+          git add -A
+          git commit -m 'chore: 移除临时 bundle 与回放工作流' || true
+          git push origin HEAD:dieshu/dev --force-with-lease
+          echo "pushed $(git rev-parse HEAD)"
