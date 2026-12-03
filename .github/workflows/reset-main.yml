@@ -1,0 +1,36 @@
+name: Reset Main
+
+# 一次性：把 main 指针退回 c2c19cc5（树内容已经一致，仅移除临时提交）
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  reset:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify target exists and tree matches
+        run: |
+          TARGET=c2c19cc54d778cd76e2c1b69d1f53a2a837fd688
+          git cat-file -t $TARGET
+          echo "target tree: $(git rev-parse $TARGET^{tree})"
+          echo "head tree:   $(git rev-parse HEAD^{tree})"
+          test "$(git rev-parse $TARGET^{tree})" = "$(git rev-parse HEAD^{tree})" && echo 'TREE MATCH OK' || (echo 'TREE DIFF, abort'; exit 1)
+
+      - name: Reset main to c2c19cc5
+        run: |
+          git config user.name 'AHa-6'
+          git config user.email '310578543+AHa-6@users.noreply.github.com'
+          git reset --hard c2c19cc54d778cd76e2c1b69d1f53a2a837fd688
+          echo "now: $(git rev-parse HEAD)"
+          git push origin main --force-with-lease
+          echo 'main reset done'
