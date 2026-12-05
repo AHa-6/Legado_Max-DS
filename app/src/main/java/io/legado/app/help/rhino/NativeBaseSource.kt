@@ -1,8 +1,8 @@
 package io.legado.app.help.rhino
 
 import com.script.rhino.JavaObjectWrapFactory
-import org.mozilla.javascript.NativeJavaObject
-import org.mozilla.javascript.Scriptable
+import org.htmlunit.corejs.javascript.NativeJavaObject
+import org.htmlunit.corejs.javascript.Scriptable
 
 class NativeBaseSource(scope: Scriptable?, javaObject: Any, staticType: Class<*>?) :
     NativeJavaObject(scope, javaObject, staticType) {
