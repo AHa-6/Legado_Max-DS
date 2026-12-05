@@ -24,6 +24,9 @@
 - [Github分支Suml-1](https://github.com/Suml-1/Legado_Max)
 
 **2026/12/6**
+- fix(资源): 补回合并时丢失的上游新增字符串（values）
+
+**2026/12/6**
 - fix(清单): 删除合并上游图标时残留的重复 Launcher10 声明
 
 **2026/12/6**
