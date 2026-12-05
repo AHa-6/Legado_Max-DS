@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(JS引擎): 修正 AnalyzeRule 的 JS 包名
+
+## 2026/12/6
 - fix(JS引擎): 修正 BaseSourceExtensions 的 JS 包名
 
 ## 2026/12/6
