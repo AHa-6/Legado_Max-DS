@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(JS引擎): 修正 NativeBaseSource 的 JS 包名，改用 htmlunit 分支
+
+## 2026/12/6
 - fix(资源): 补回合并时丢失的上游新增字符串（values-zh-rHK）
 
 ## 2026/12/6
