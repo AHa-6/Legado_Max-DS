@@ -2,6 +2,7 @@ package io.legado.app.data.repository
 
 import android.content.Context
 import io.legado.app.R
+import io.legado.app.constant.BookType
 import io.legado.app.data.dao.BookChapterDao
 import io.legado.app.data.dao.BookDao
 import io.legado.app.data.dao.HttpTTSDao
@@ -106,6 +107,7 @@ class ReadAloudPlayerRepository(
         bookUrl = bookUrl,
         name = name,
         author = author,
-        origin = origin,
+        // Book.origin 是非空列（默认 loc_book）；hint 允许为空，这里补齐默认值。
+        origin = origin ?: BookType.localTag,
     )
 }
