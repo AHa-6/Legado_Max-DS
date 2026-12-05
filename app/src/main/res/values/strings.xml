@@ -3216,4 +3216,21 @@ Night: %5$s / %6$s / %7$s / %8$s</string>
     <string name="ai_purify_skip_completed">already completed</string>
     <string name="ai_purify_skip_empty">empty text</string>
     <string name="tts_cache_stat_failed">Cache statistics could not be read. Reopen this panel to retry.</string>
+    <!-- 上游新增字符串（合并补回） -->
+    <string name="login_ui_v2_render_error">Login UI failed to load. loginUi(state) must return {rows:[...]}. See logs.</string>
+    <string name="login_ui_v2_action_error">Login action failed: %1$s</string>
+    <string name="login_ui_v2_invalid_action">loginAction returned an invalid command object</string>
+    <string name="login_ui_v2_save_error">Failed to save login info</string>
+    <string name="source_edit_truncate_long_text">Truncate long code in source editor</string>
+    <string name="source_edit_truncate_long_text_summary">Off by default, long fields show the full text in book source and RSS source editors. When enabled, fields over 1000 characters show a read-only preview, avoiding layout lag with very large texts</string>
+    <string name="edit_js_script">Edit JS script</string>
+    <string name="js_source_new">New JS book source</string>
+    <string name="js_source_save_failed">Failed to save JS book source: %1$s</string>
+    <string name="auto_task_manage">Auto task manager</string>
+    <string name="auto_task_manage_desc">Manage scheduled tasks</string>
+    <string name="auto_task_add">Add task</string>
+    <string name="auto_task_edit">Edit task</string>
+    <string name="auto_task_debug">Task debug</string>
+    <string name="auto_task_cookie_jar">Cookie jar</string>
+
 </resources>
