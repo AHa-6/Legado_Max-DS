@@ -11,8 +11,7 @@ import java.io.File
 /**
  * 朗读音频缓存的数据所有者。
  *
- * 设计取自 legadoC（CCSSNE/legadoC）的 `TtsCacheStore`，但去掉了它面向
- * 「插件引擎 / V2 脚本引擎」的分支——蝶书只有系统 TTS 与 HTTP TTS 两类引擎。
+ * 设计取自 legadoC（CCSSNE/legadoC）的 `TtsCacheStore`，引擎维度涵盖系统、HTTP 与内置脚本。
  *
  * 存储位置：`<书籍缓存目录>/tts_cache/<章节标识>/<单元hash>.mp3`
  *
@@ -93,8 +92,14 @@ object TtsCacheStore {
         engineKey = TtsCacheParams.engineKey(book),
         chapterKey = chapterKey(chapter),
         text = text,
-        speedKey = if (AppConfig.ttsCacheKeySpeed) TtsCacheParams.speedKey() else null,
-        voiceKey = if (AppConfig.ttsCacheKeyVoice) TtsCacheParams.voiceKey(voiceName) else null,
+        // 内置脚本随语速合成不同音频，关闭可选维度也不能串用；超过 2× 共用 2× 产物。
+        speedKey = if (AppConfig.ttsCacheKeySpeed || TtsCacheParams.kind(book) == TtsCacheParams.Kind.BUILTIN) {
+            TtsCacheParams.speedKey(book)
+        } else null,
+        // 角色与内置音色需要始终按真实音色隔离，避免配置开关造成角色音频串用。
+        voiceKey = if (!voiceName.isNullOrBlank() || AppConfig.ttsCacheKeyVoice || TtsCacheParams.kind(book) == TtsCacheParams.Kind.BUILTIN) {
+            TtsCacheParams.voiceKey(book, voiceName)
+        } else null,
     )
 
     fun unitFile(book: Book, key: UnitKey): File =
@@ -110,7 +115,7 @@ object TtsCacheStore {
      * 播放端按内容嗅探，不依赖后缀，这里只为文件管理器里看起来诚实。
      */
     private fun audioSuffix(key: UnitKey): String = when {
-        StringUtils.isNumeric(key.engineKey) -> ".mp3"
+        key.engineKey.startsWith("builtin:") || StringUtils.isNumeric(key.engineKey) -> ".mp3"
         else -> ".wav"
     }
 

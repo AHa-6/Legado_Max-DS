@@ -5,7 +5,11 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.config.AppConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.io.File
+import java.io.IOException
 import kotlin.math.abs
 
 /**
@@ -14,7 +18,7 @@ import kotlin.math.abs
  * 换源会同时换掉 bookUrl：缓存目录名（书名 + bookUrl 的 md5）与章节缓存文件名（序号 + 标题 md5）
  * 都会变，旧书源已缓存的正文在新书源下既读不到、也不算"已缓存"，还会在缓存管理页留成孤儿目录。
  * 这里在换源落库前把旧目录按"同一章"搬到新书源名下：
- * - 新目录不存在时整目录搬过去，正文以外的附属缓存（章节图片）一并带走；
+ * - 全部缓存一一匹配且改名不会碰撞时，可整体搬到尚不存在的新目录；其余情况逐章迁移；
  * - 章节配对方式由用户当场选（见 [MODE_NONE]/[MODE_INDEX]/[MODE_TITLE]），
  *   按标题配时纯名对不上再按章节序号 + 标题相似度兜底，仍匹配不到就不迁——串章比不迁更糟；
  * - 迁移完成后重写新书的缓存清单，缓存管理页的"已缓存"与磁盘保持一致。
@@ -42,33 +46,87 @@ internal object SourceChangeCacheMigrator {
     private const val NR_SUFFIX = ".nr"
 
     /**
+     * 在换源数据写入前统一迁移阅读状态、显示标题与章节缓存。
+     *
+     * Book 是 Room Entity，不能在其方法内查书源替换规则；规则查询和标题格式化
+     * 留在 help 层。调用方应在 IO 协程内、替换旧书/旧目录之前调用本方法。
+     */
+    suspend fun migrateBook(oldBook: Book, newBook: Book, newChapters: List<BookChapter>): Int {
+        val coroutineContext = currentCoroutineContext()
+        coroutineContext.ensureActive()
+        oldBook.migrateTo(newBook, newChapters)
+        if (newChapters.isNotEmpty()) {
+            val currentChapter = newChapters.getOrNull(newBook.durChapterIndex)
+            if (currentChapter != null) {
+                newBook.durChapterTitle = currentChapter.getDisplayTitle(
+                    ContentProcessor.get(newBook.name, newBook.origin).getTitleReplaceRules(),
+                    oldBook.getUseReplaceRule(),
+                    replaceBook = oldBook.toReplaceBook(),
+                )
+            }
+        }
+        coroutineContext.ensureActive()
+        return migrate(oldBook, newBook, newChapters)
+    }
+
+    /**
      * 把 [oldBook] 已缓存的正文迁移到 [newBook]，[newChapters] 是新书源解析出的目录
      *
      * 需在旧章节被删除前调用（章节标题与序号都取自旧章节表）。
      *
      * @return 迁移成功的章节数
      */
-    fun migrate(oldBook: Book, newBook: Book, newChapters: List<BookChapter>): Int {
+    suspend fun migrate(oldBook: Book, newBook: Book, newChapters: List<BookChapter>): Int {
+        val coroutineContext = currentCoroutineContext()
+        coroutineContext.ensureActive()
         val mode = AppConfig.changeSourceMigrateMode
-        if (mode == MODE_NONE) return 0
-        if (!newBook.canMigrateChapterCache()) return 0
-        if (newChapters.isEmpty()) return 0
-        if (oldBook.bookUrl == newBook.bookUrl) return 0
-        val oldDir = BookHelp.getCacheDir(oldBook)
-        if (!oldDir.isDirectory) return 0
-        val cachedChapters = cachedChapters(oldBook)
-        if (cachedChapters.isEmpty()) return 0
-        val migrated = runCatching {
-            migrateFiles(oldDir, BookHelp.getCacheDir(newBook), cachedChapters, newChapters, mode)
-        }.onFailure {
-            AppLog.put("换源迁移缓存失败 ${oldBook.name}\n${it.localizedMessage}", it)
-        }.getOrDefault(0)
-        if (migrated > 0) {
-            CacheManifestHelper.refresh(newBook, newChapters)
-            val modeName = if (mode == MODE_INDEX) "序号" else "标题"
-            AppLog.putReaderDebug("换源: 按${modeName}迁移了${migrated}个章节的缓存到新书源")
+        if (mode == MODE_NONE || !newBook.canMigrateChapterCache()) return 0
+        if (newChapters.isEmpty() || oldBook.bookUrl == newBook.bookUrl) return 0
+        val movedFiles = mutableListOf<Pair<File, File>>()
+        var oldManifestChapters: List<BookChapter>? = null
+        return try {
+            val oldDir = BookHelp.getCacheDir(oldBook)
+            if (!oldDir.exists()) return 0
+            if (!oldDir.isDirectory) throw IOException("旧缓存路径不是目录: ${oldDir.absolutePath}")
+            val cachedChapters = cachedChapters(oldBook)
+            coroutineContext.ensureActive()
+            if (cachedChapters.isEmpty()) return 0
+            // 旧正文可能仍使用清单中的历史文件名；刷新时不能用现目录标题覆盖这份映射。
+            val manifestChapters = CacheManifestHelper.read(oldBook)?.let {
+                CacheManifestHelper.toChapters(it)
+            }
+            oldManifestChapters = manifestChapters
+            val migrated = migrateFiles(
+                oldDir, BookHelp.getCacheDir(newBook), cachedChapters, newChapters, mode,
+                checkCancellation = { coroutineContext.ensureActive() },
+                movedFiles = movedFiles,
+            )
+            coroutineContext.ensureActive()
+            if (migrated > 0) {
+                if (oldDir.exists() && oldDir.isDirectory) {
+                    if (manifestChapters != null) {
+                        CacheManifestHelper.refresh(oldBook, manifestChapters)
+                    } else {
+                        CacheManifestHelper.refresh(oldBook)
+                    }
+                    coroutineContext.ensureActive()
+                }
+                CacheManifestHelper.refresh(newBook, newChapters)
+                // refresh 内部含 runCatching，需再次确认取消，避免调用方继续写入换源数据。
+                coroutineContext.ensureActive()
+                val modeName = if (mode == MODE_INDEX) "序号" else "标题"
+                AppLog.putReaderDebug("换源: 按${modeName}迁移了${migrated}个章节的缓存到新书源")
+            }
+            migrated
+        } catch (e: CancellationException) {
+            rollbackMigration(oldBook, oldManifestChapters, movedFiles)
+            throw e
+        } catch (e: Exception) {
+            rollbackMigration(oldBook, oldManifestChapters, movedFiles)
+            // 预检与执行之间仍可能丢失目录权限；缓存失败不能阻断书籍换源。
+            AppLog.put("换源迁移缓存失败 ${oldBook.name}\n${e.localizedMessage}", e)
+            0
         }
-        return migrated
     }
 
     /**
@@ -79,8 +137,10 @@ internal object SourceChangeCacheMigrator {
     fun cachedChapters(oldBook: Book): List<CachedChapter> {
         if (!oldBook.canMigrateChapterCache()) return emptyList()
         val oldDir = BookHelp.getCacheDir(oldBook)
-        if (!oldDir.isDirectory) return emptyList()
-        val oldFileNames = oldDir.list()?.toHashSet().orEmpty()
+        if (!oldDir.exists()) return emptyList()
+        if (!oldDir.isDirectory) throw IOException("旧缓存路径不是目录: ${oldDir.absolutePath}")
+        val oldFileNames = oldDir.list()?.toHashSet()
+            ?: throw IOException("无法读取旧缓存目录: ${oldDir.absolutePath}")
         if (oldFileNames.isEmpty()) return emptyList()
         val oldChapters = appDb.bookChapterDao.getChapterList(oldBook.bookUrl)
             .filterNot { it.isVolume }
@@ -109,36 +169,60 @@ internal object SourceChangeCacheMigrator {
         cachedChapters: List<CachedChapter>,
         newChapters: List<BookChapter>,
         mode: Int,
+        checkCancellation: () -> Unit = {},
+        movedFiles: MutableList<Pair<File, File>> = mutableListOf(),
     ): Int {
-        if (cachedChapters.isEmpty()) return 0
-        val plan = buildMatchPlan(cachedChapters, newChapters, mode)
-        if (plan.isEmpty()) return 0
-        // 新书源的缓存目录还不存在时整目录搬过去：一次 rename 连图片等附属缓存一起带走；
-        // 已存在则只能逐文件搬，避免覆盖新书源自己缓存的章节
-        val movedWholeDir = oldDir.absolutePath != newDir.absolutePath &&
-            !newDir.exists() &&
-            oldDir.renameTo(newDir)
-        if (!movedWholeDir) {
-            newDir.mkdirs()
-            moveImageFolder(oldDir, newDir)
-        }
-        var migrated = 0
-        plan.forEach { (newChapter, oldFileName) ->
-            val targetName = newChapter.getFileName()
-            val target = File(newDir, targetName)
-            val source = File(if (movedWholeDir) newDir else oldDir, oldFileName)
-            if (target.exists()) {
-                // 两个书源的序号与标题都一样时目标就是源文件本身：整目录搬过来已经到位，不必改名
-                if (target.absolutePath == source.absolutePath) migrated++
-                return@forEach
+        try {
+            checkCancellation()
+            if (mode == MODE_NONE || cachedChapters.isEmpty()) return 0
+            val plan = buildMatchPlan(cachedChapters, newChapters, mode, checkCancellation)
+            if (plan.isEmpty()) return 0
+            val cachedFileNames = cachedChapters.map { it.fileName }
+            val cachedFileNameSet = cachedFileNames.toSet()
+            val plannedFileNames = plan.map { it.second }
+            val diskFileNames = oldDir.list()?.toSet()
+                ?: throw IOException("无法读取旧缓存目录: ${oldDir.absolutePath}")
+            val diskTextFileNames = diskFileNames.filter { it.endsWith(".nb") }.toSet()
+            val canMoveWholeDir = cachedFileNames.size == cachedFileNameSet.size &&
+                plannedFileNames.size == cachedFileNames.size &&
+                plannedFileNames.toSet() == cachedFileNameSet &&
+                diskTextFileNames == cachedFileNameSet &&
+                plan.all { (chapter, oldName) ->
+                    val targetName = chapter.getFileName()
+                    targetName == oldName || targetName !in diskFileNames
+                }
+            // 未匹配正文、历史孤儿文件或改名碰撞都走独立目录逐章迁移；否则整目录搬后，
+            // 一个旧章节可能被当作另一个新章节的已缓存正文，或抢占其改名目标。
+            val movedWholeDir = canMoveWholeDir && oldDir.absolutePath != newDir.absolutePath &&
+                !newDir.exists() && oldDir.renameTo(newDir)
+            if (movedWholeDir) movedFiles.add(oldDir to newDir)
+            checkCancellation()
+            if (!movedWholeDir) {
+                if (!newDir.isDirectory && !newDir.mkdirs()) return 0
+                copyImageFolder(oldDir, newDir, checkCancellation)
             }
-            if (!source.isFile) return@forEach
-            if (moveFile(source, target)) {
-                migrateNrFile(source, target)
-                migrated++
+            var migrated = 0
+            plan.forEach { (newChapter, oldFileName) ->
+                checkCancellation()
+                val targetName = newChapter.getFileName()
+                val target = File(newDir, targetName)
+                val source = File(if (movedWholeDir) newDir else oldDir, oldFileName)
+                if (target.exists()) {
+                    // 两个书源的序号与标题都一样时目标就是源文件本身：整目录搬过来已经到位，不必改名
+                    if (target.absolutePath == source.absolutePath) migrated++
+                    return@forEach
+                }
+                if (!source.isFile) return@forEach
+                if (moveFile(source, target, checkCancellation, movedFiles)) {
+                    migrateNrFile(source, target, checkCancellation, movedFiles)
+                    migrated++
+                }
             }
+            return migrated
+        } catch (cancelled: CancellationException) {
+            rollbackMoves(movedFiles)
+            throw cancelled
         }
-        return migrated
     }
 
     /**
@@ -152,10 +236,11 @@ internal object SourceChangeCacheMigrator {
         cachedChapters: List<CachedChapter>,
         newChapters: List<BookChapter>,
         mode: Int,
+        checkCancellation: () -> Unit,
     ): List<Pair<BookChapter, String>> {
         val realNewChapters = newChapters.filterNot { it.isVolume }
         if (realNewChapters.isEmpty()) return emptyList()
-        if (mode == MODE_INDEX) return buildIndexPlan(cachedChapters, realNewChapters)
+        if (mode == MODE_INDEX) return buildIndexPlan(cachedChapters, realNewChapters, checkCancellation)
         val oldSize = cachedChapters.size
         val newSize = realNewChapters.size
         val byPureName = HashMap<String, MutableList<CachedChapter>>(oldSize)
@@ -171,11 +256,15 @@ internal object SourceChangeCacheMigrator {
             }
         }
         val plan = ArrayList<Pair<BookChapter, String>>(realNewChapters.size)
+        val usedFileNames = HashSet<String>(cachedChapters.size)
         realNewChapters.forEach { newChapter ->
+            checkCancellation()
             // 换源后两边的章节总数常常不同（多/少序章），按序号比例估个位置只用于同名多章时挑一个
             val expectIndex = (newChapter.index.toLong() * oldSize / newSize).toInt()
             val pureName = ChapterTitleMatcher.pureName(newChapter.title)
-            val sameName = byPureName[pureName]?.pickClosest(expectIndex)
+            val sameName = byPureName[pureName]
+                ?.filterNot { it.fileName in usedFileNames }
+                ?.pickClosest(expectIndex)
             val sameNum = if (sameName != null) {
                 null
             } else {
@@ -184,12 +273,15 @@ internal object SourceChangeCacheMigrator {
                     null
                 } else {
                     byChapterNum[chapterNum]
+                        ?.filter { it.fileName !in usedFileNames }
                         ?.filter { ChapterTitleMatcher.similarity(it.chapter.title, newChapter.title) >= MIN_NUM_MATCH_SIMILARITY }
                         ?.pickClosest(expectIndex)
                 }
             }
             val matched = sameName ?: sameNum ?: return@forEach
-            plan.add(newChapter to matched.fileName)
+            if (usedFileNames.add(matched.fileName)) {
+                plan.add(newChapter to matched.fileName)
+            }
         }
         return plan
     }
@@ -202,15 +294,18 @@ internal object SourceChangeCacheMigrator {
     private fun buildIndexPlan(
         cachedChapters: List<CachedChapter>,
         realNewChapters: List<BookChapter>,
+        checkCancellation: () -> Unit,
     ): List<Pair<BookChapter, String>> {
         val byRealIndex = HashMap<Int, CachedChapter>(cachedChapters.size)
         cachedChapters.forEach { cached ->
             byRealIndex.putIfAbsent(cached.realIndex, cached)
         }
         val plan = ArrayList<Pair<BookChapter, String>>(cachedChapters.size)
+        val usedFileNames = HashSet<String>(cachedChapters.size)
         realNewChapters.forEachIndexed { index, newChapter ->
+            checkCancellation()
             val cached = byRealIndex[index] ?: return@forEachIndexed
-            plan.add(newChapter to cached.fileName)
+            if (usedFileNames.add(cached.fileName)) plan.add(newChapter to cached.fileName)
         }
         return plan
     }
@@ -218,39 +313,143 @@ internal object SourceChangeCacheMigrator {
     private fun List<CachedChapter>.pickClosest(expectIndex: Int): CachedChapter? = minByOrNull { abs(it.chapter.index - expectIndex) }
 
     /**
-     * 图片缓存按图片地址 md5 命名，与章节正文的写法无关，跟着正文一起搬即可
+     * 图片可能被多个章节共用；逐章迁移时保留旧目录图片，避免未迁移正文离线缺图。
      */
-    private fun moveImageFolder(oldDir: File, newDir: File) {
+    private fun copyImageFolder(oldDir: File, newDir: File, checkCancellation: () -> Unit) {
         val oldImageDir = File(oldDir, IMAGE_FOLDER_NAME)
         if (!oldImageDir.isDirectory) return
         val newImageDir = File(newDir, IMAGE_FOLDER_NAME)
         newImageDir.mkdirs()
         oldImageDir.listFiles()?.forEach { image ->
+            checkCancellation()
             if (!image.isFile) return@forEach
             val target = File(newImageDir, image.name)
             if (!target.exists()) {
-                image.renameTo(target)
+                copyFile(image, target, checkCancellation)
             }
         }
     }
 
-    private fun moveFile(source: File, target: File): Boolean {
-        if (source.renameTo(target)) return true
-        // 跨挂载点 rename 会失败，退回复制；正文文件都很小，代价可以接受
-        val copied = runCatching { source.copyTo(target, overwrite = false) }.isSuccess
-        if (copied) source.delete()
+    private fun moveFile(
+        source: File,
+        target: File,
+        checkCancellation: () -> Unit,
+        movedFiles: MutableList<Pair<File, File>>,
+    ): Boolean {
+        checkCancellation()
+        if (source.renameTo(target)) {
+            movedFiles.add(source to target)
+            checkCancellation()
+            return true
+        }
+        // 跨挂载点 rename 会失败，先完整复制到临时文件，成功后才移除旧文件。
+        val copied = copyFile(source, target, checkCancellation)
+        checkCancellation()
+        if (copied && source.delete()) movedFiles.add(source to target)
         return copied
+    }
+
+    private fun copyFile(
+        source: File,
+        target: File,
+        checkCancellation: () -> Unit,
+    ): Boolean {
+        checkCancellation()
+        if (target.exists()) return false
+        var temporary: File? = null
+        return try {
+            val staged = File.createTempFile("source-migrate-", ".tmp", target.parentFile)
+            temporary = staged
+            source.copyTo(staged, overwrite = true)
+            checkCancellation()
+            // 失败或取消时不留下看起来已缓存、实际只有半截正文的目标文件。
+            !target.exists() && staged.renameTo(target)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        } finally {
+            temporary?.delete()
+        }
     }
 
     /**
      * 同步迁移"本章不做重复标题处理"的标记文件（.nr），否则新书源下这章的净化规则会回退成默认
      */
-    private fun migrateNrFile(source: File, target: File) {
+    private fun migrateNrFile(
+        source: File,
+        target: File,
+        checkCancellation: () -> Unit,
+        movedFiles: MutableList<Pair<File, File>>,
+    ) {
+        checkCancellation()
         val oldNrFile = File(source.parentFile, source.name.substringBeforeLast('.') + NR_SUFFIX)
         if (!oldNrFile.isFile) return
         val newNrFile = File(target.parentFile, target.name.substringBeforeLast('.') + NR_SUFFIX)
         if (!newNrFile.exists()) {
-            moveFile(oldNrFile, newNrFile)
+            moveFile(oldNrFile, newNrFile, checkCancellation, movedFiles)
+        }
+    }
+
+    /** 回退本次移动并恢复旧书清单；后续换源写库不在本方法的保护范围内。 */
+    private fun rollbackMigration(
+        oldBook: Book,
+        oldManifestChapters: List<BookChapter>?,
+        movedFiles: MutableList<Pair<File, File>>,
+    ) {
+        if (movedFiles.isEmpty()) return
+        rollbackMoves(movedFiles)
+        // 清单刷新后才观测到取消时，也要按已恢复的旧正文重建历史文件名映射。
+        runCatching {
+            if (BookHelp.getCacheDir(oldBook).isDirectory) {
+                if (oldManifestChapters != null) {
+                    CacheManifestHelper.refresh(oldBook, oldManifestChapters)
+                } else {
+                    CacheManifestHelper.refresh(oldBook)
+                }
+            }
+        }.onFailure { AppLog.put("回退换源后恢复缓存清单失败 ${oldBook.name}", it) }
+    }
+
+    /**
+     * 逆序恢复文件名后再恢复目录；未恢复的子项必须继续留在可重试的路径。
+     * 文件复制成功但原位置未移除时仍视为未完成，不能丢掉移动记录。
+     * [onFailure] 可由纯文件回归用例接收，运行时默认记录应用日志。
+     */
+    internal fun rollbackMoves(
+        movedFiles: MutableList<Pair<File, File>>,
+        onFailure: (File, Exception?) -> Unit = { target, error ->
+            AppLog.put("回退换源缓存移动失败: ${target.absolutePath}", error)
+        },
+    ) {
+        for (index in movedFiles.lastIndex downTo 0) {
+            val (source, target) = movedFiles[index]
+            try {
+                val restored = if (!target.exists()) {
+                    source.exists()
+                } else if (source.exists()) {
+                    false
+                } else if (target.isDirectory) {
+                    val targetPrefix = target.absolutePath + File.separator
+                    val pendingChildren = movedFiles.any { (childSource, childTarget) ->
+                        childSource != source &&
+                            (childSource.absolutePath.startsWith(targetPrefix) ||
+                                childTarget.absolutePath.startsWith(targetPrefix))
+                    }
+                    // 子项失败时先保留目录，避免后续重试仍指向已经移走的新路径。
+                    !pendingChildren && target.renameTo(source)
+                } else {
+                    moveFile(target, source, checkCancellation = {}, movedFiles = mutableListOf()) &&
+                        !target.exists()
+                }
+                if (restored) {
+                    movedFiles.removeAt(index)
+                } else {
+                    onFailure(target, null)
+                }
+            } catch (error: Exception) {
+                onFailure(target, error)
+            }
         }
     }
 

@@ -5,9 +5,13 @@ import com.google.gson.JsonParser
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.utils.GSON
 import io.legado.app.help.http.newCallResponse
-import io.legado.app.help.http.postJson
 import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.fromJsonObject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.InputStream
 
 /**
@@ -72,7 +76,9 @@ object TtsScriptEngineClient {
         params: TtsSynthesisParams,
         options: Map<String, String> = emptyMap(),
     ): Pair<InputStream, String?> {
+        currentCoroutineContext().ensureActive()
         val request = buildSynthesisRequest(engine, text, voice, params, options)
+        currentCoroutineContext().ensureActive()
         return executeRequest(engine, request)
     }
 
@@ -128,9 +134,13 @@ object TtsScriptEngineClient {
                 if (it.isJsonPrimitive) it.asString else GSON.toJson(it)
             },
             audioPath = obj.stringValue("audioPath") ?: obj.stringValue("audio_path"),
-            contentType = obj.stringValue("audioType")
+            contentType = obj.stringValue("audioContentType")
+                ?: obj.stringValue("audio_content_type")
+                ?: obj.stringValue("audioType")
                 ?: obj.stringValue("audio_type")
                 ?: engine.audioType,
+            requestContentType = obj.stringValue("requestContentType")
+                ?: obj.stringValue("request_content_type"),
         )
     }
 
@@ -151,36 +161,48 @@ object TtsScriptEngineClient {
             url(request.url)
             request.headers.forEach { (k, v) -> addHeader(k, v) }
             when (request.method.uppercase()) {
-                "POST" -> postJson(request.body.orEmpty())
+                "POST" -> {
+                    // 请求头优先；NG 内置脚本通过 requestContentType 声明 SSML。
+                    val contentType = request.headers.entries
+                        .lastOrNull { it.key.equals("Content-Type", ignoreCase = true) }?.value
+                        ?: request.requestContentType
+                        ?: "application/json; charset=UTF-8"
+                    post(request.body.orEmpty().toRequestBody(contentType.toMediaType()))
+                }
                 // GET 不需要额外调用：URL 已完整，OkHttp 默认就是 GET
                 else -> Unit
             }
         }
-        if (!response.isSuccessful) {
-            val err = runCatching { response.body.string() }.getOrDefault("")
-            throw NoStackTraceException(
-                "TTS 服务返回 ${response.code}：${err.take(200)}"
-            )
+        try {
+            currentCoroutineContext().ensureActive()
+            if (!response.isSuccessful) {
+                val err = response.body.string()
+                throw NoStackTraceException("TTS 服务返回 ${response.code}：${err.take(200)}")
+            }
+            // JSON 响应先完整读取；仅普通音频流把关闭责任移交给播放/缓存端。
+            val audioPath = request.audioPath
+            if (!audioPath.isNullOrBlank()) {
+                val bodyText = response.body.string()
+                currentCoroutineContext().ensureActive()
+                val base64 = extractByPath(bodyText, audioPath)
+                    ?: throw NoStackTraceException("TTS 响应里找不到音频字段「$audioPath」")
+                val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+                currentCoroutineContext().ensureActive()
+                return bytes.inputStream() to (request.contentType ?: engine.audioType ?: "audio/mpeg")
+            }
+            val contentType = response.header("Content-Type")?.substringBefore(";")
+            if (contentType != null &&
+                (contentType.startsWith("text/") || contentType.contains("json"))
+            ) {
+                val snippet = response.body.string()
+                throw NoStackTraceException("TTS 返回的不是音频：$contentType ${snippet.take(200)}")
+            }
+            currentCoroutineContext().ensureActive()
+            return response.body.byteStream() to (contentType ?: request.contentType ?: engine.audioType)
+        } catch (e: Throwable) {
+            response.close()
+            throw e
         }
-        // 响应是 JSON 时，音频通常在某个字段里（base64）
-        val audioPath = request.audioPath
-        if (!audioPath.isNullOrBlank()) {
-            val bodyText = response.body.string()
-            val base64 = extractByPath(bodyText, audioPath)
-                ?: throw NoStackTraceException("TTS 响应里找不到音频字段「$audioPath」")
-            val bytes = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
-            return bytes.inputStream() to (request.contentType ?: engine.audioType ?: "audio/mpeg")
-        }
-        val contentType = response.header("Content-Type")?.substringBefore(";")
-        // 防呆：有些引擎配置错误时会返回一段 HTML 或 JSON 错误说明，
-        // 直接当音频喂给播放器只会得到一个「无法播放」的模糊报错。
-        if (contentType != null &&
-            (contentType.startsWith("text/") || contentType.contains("json"))
-        ) {
-            val snippet = runCatching { response.body.string() }.getOrDefault("")
-            throw NoStackTraceException("TTS 返回的不是音频：$contentType ${snippet.take(200)}")
-        }
-        return response.body.byteStream() to (contentType ?: request.contentType ?: engine.audioType)
     }
 
     // ── 脚本调用 ───────────────────────────────────────────────
@@ -219,6 +241,7 @@ object TtsScriptEngineClient {
         return runCatching {
             engine.evalJS(js)?.toString()?.takeIf { it.isNotBlank() && it != "null" }
         }.getOrElse { e ->
+            if (e is CancellationException) throw e
             io.legado.app.constant.AppLog.put(
                 "TTS 引擎脚本执行失败：${engine.name} / $functionName", e
             )

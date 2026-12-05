@@ -1,6 +1,8 @@
 package io.legado.app.help.ai
 
+import io.legado.app.R
 import io.legado.app.constant.AppLog
+import splitties.init.appCtx
 import io.legado.app.data.entities.ai.AiModelRef
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -80,7 +82,14 @@ object AiChapterPurifyHelper {
         val failedChunks: Int = 0,
         /** 参与净化的段落数（已剥离表现层标记且非空） */
         val paragraphCount: Int = 0,
+        /** 首个失败分块的可展示原因；只接收服务层已脱敏错误。 */
+        val failureMessage: String? = null,
     )
+
+    /** 服务层 AiChatException 的提示已脱敏；不把解析器原文、响应片段或 IO 路径带到界面。 */
+    internal fun userFailureReason(error: Throwable?): String =
+        (error as? AiChatException)?.message?.takeIf(String::isNotBlank)?.take(200)
+            ?: appCtx.getString(R.string.ai_purify_failed)
 
     /**
      * 净化一整章。
@@ -111,6 +120,7 @@ object AiChapterPurifyHelper {
         val chunks = splitIntoChunks(prepared)
         val semaphore = Semaphore(CONCURRENCY)
         var failed = 0
+        var failureMessage: String? = null
         val models = mutableListOf<String>()
 
         val rules = coroutineScope {
@@ -150,7 +160,10 @@ object AiChapterPurifyHelper {
                                 }
                             }
                         }
-                        synchronized(models) { failed++ }
+                        synchronized(models) {
+                            failed++
+                            if (failureMessage == null) failureMessage = userFailureReason(lastError)
+                        }
                         lastError?.let {
                             AppLog.put(
                                 "AI 整章净化分块失败：第 ${chunkIndex + 1}/${chunks.size} 块",
@@ -168,6 +181,7 @@ object AiChapterPurifyHelper {
             model = models.distinct().joinToString(" + "),
             failedChunks = failed,
             paragraphCount = prepared.size,
+            failureMessage = failureMessage,
         )
     }
 

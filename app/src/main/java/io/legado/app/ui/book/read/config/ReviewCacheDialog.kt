@@ -3,6 +3,8 @@ package io.legado.app.ui.book.read.config
 import android.os.Bundle
 import android.view.View
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,6 +21,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -38,9 +41,14 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.help.book.getBookSource
+import io.legado.app.help.config.AppConfig
+import io.legado.app.help.review.ReviewButtonCollector
+import io.legado.app.model.ReadBook
+import kotlinx.coroutines.CancellationException
 import io.legado.app.help.review.ReviewAutoCache
 import io.legado.app.help.review.ReviewCacheOverview
 import io.legado.app.help.review.ReviewSnapshotManager
+import io.legado.app.help.review.ReviewSnapshotStore
 import io.legado.app.help.review.runCatchingCancellable
 import io.legado.app.ui.widget.components.dialog.AppAdaptiveDialog
 import io.legado.app.ui.widget.components.dialog.AppConfirmDialog
@@ -112,6 +120,7 @@ class ReviewCacheDialog() : BaseComposeDialogFragment() {
         val context = requireContext()
         val scope = rememberCoroutineScope()
         var overview by remember { mutableStateOf<ReviewCacheOverview?>(null) }
+        var loadFailed by remember { mutableStateOf(false) }
         var chapterByUrl by remember { mutableStateOf<Map<String, BookChapter>>(emptyMap()) }
         var busy by remember { mutableStateOf(false) }
         var reloadKey by remember { mutableStateOf(0) }
@@ -119,11 +128,16 @@ class ReviewCacheDialog() : BaseComposeDialogFragment() {
 
         // 磁盘统计 + 章节对象一起查：两者都需要 IO，合成一段免得重算统计时又单跑一趟数据库
         LaunchedEffect(currentBook.bookUrl, reloadKey) {
-            val result = withContext(Dispatchers.IO) {
-                val chapters = runCatching {
-                    appDb.bookChapterDao.getChapterList(currentBook.bookUrl)
-                }.getOrDefault(emptyList())
-                chapters.associateBy { it.url } to ReviewCacheOverview.read(currentBook, chapters)
+            overview = null
+            loadFailed = false
+            val result = runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    val chapters = appDb.bookChapterDao.getChapterList(currentBook.bookUrl)
+                    chapters.associateBy { it.url } to ReviewCacheOverview.read(currentBook, chapters)
+                }
+            }.getOrElse {
+                loadFailed = true
+                return@LaunchedEffect
             }
             chapterByUrl = result.first
             overview = result.second
@@ -139,119 +153,206 @@ class ReviewCacheDialog() : BaseComposeDialogFragment() {
                 }
             },
         ) {
-            val data = overview
-            if (data == null) {
-                // 首次统计要遍历目录并读文件头，给一行占位，免得弹窗先空一帧
-                Text(
-                    text = stringResource(R.string.loading),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                return@AppAdaptiveDialog
-            }
-            if (!data.hasAnything) {
-                Text(
-                    text = stringResource(R.string.review_cache_none),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = stringResource(R.string.review_cache_manage_summary),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                return@AppAdaptiveDialog
-            }
-
-            Text(
-                text = stringResource(
-                    R.string.review_cache_cached_count,
-                    data.totalSnapshots,
-                    data.chapters.sumOf { it.total },
-                ),
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = stringResource(
-                    R.string.review_cache_chapter_progress,
-                    data.doneChapters,
-                    data.attemptedChapters,
-                ) + " · " + ConvertUtils.formatFileSize(data.totalBytes),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (busy) {
-                Spacer(Modifier.height(8.dp))
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = stringResource(R.string.review_cache_retrying),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 320.dp),
-            ) {
-                items(data.chapters, key = { it.chapterUrl }) { item ->
-                    val chapter = chapterByUrl[item.chapterUrl]
-                    // 只有拿得到「可信的失败按钮身份」才能精确重试。旧格式状态只记了
-                    // 失败数量没记身份，此时无法构造重试清单——**不提供按钮**，
-                    // 只提示需整章重抓。给一个点了没反应的按钮比没有更糟。
-                    val canRetry = !busy && chapter != null && item.retryable.isNotEmpty()
-                    ChapterRow(
-                        item = item,
-                        onRetry = if (canRetry) {
-                            {
-                                scope.launch {
-                                    // busy 必须用 try/finally 复位：抓取会走网络，
-                                    // 抛异常时若不复位，进度条永远转着、所有按钮
-                                    // 永远禁用，用户只能杀掉页面。
-                                    busy = true
-                                    val attempted = try {
-                                        // 抓取会走网络，异常必须在这里收住：
-                                        // rememberCoroutineScope 的 launch 里逃出异常会
-                                        // 交给全局未捕获处理器，整个 App 直接崩。
-                                        runCatchingCancellable {
-                                            retryChapter(currentBook, chapter, item)
-                                        }.getOrDefault(false)
-                                    } finally {
-                                        busy = false
-                                    }
-                                    // 书源已经没有段评规则时必须说出来，否则点了重试、
-                                    // 进度条转一圈、什么都没变，用户只会以为功能坏了
-                                    if (!attempted) {
-                                        context.toastOnUi(R.string.review_cache_no_rule)
-                                    }
-                                    reloadKey++
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.read_more_auto_cache_review))
+                        Text(
+                            stringResource(R.string.read_more_auto_cache_review_summary),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = AppConfig.autoCacheReview,
+                        onCheckedChange = { enabled ->
+                            AppConfig.autoCacheReview = enabled
+                            if (!enabled) {
+                                ReviewAutoCache.cancel()
+                            } else if (ReadBook.book?.bookUrl == currentBook.bookUrl) {
+                                ReadBook.curTextChapter?.let {
+                                    ReviewAutoCache.onChapterLayoutReady(currentBook, it.chapter, it)
                                 }
                             }
-                        } else null,
-                    )
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                            reloadKey++
+                        },
                     )
                 }
-            }
-
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-            ) {
                 TextButton(
                     enabled = !busy,
-                    onClick = { confirmClear = true },
+                    onClick = {
+                        if (busy) return@TextButton
+                        val textChapter = ReadBook.curTextChapter
+                        if (ReadBook.book?.bookUrl != currentBook.bookUrl || textChapter == null) {
+                            context.toastOnUi(R.string.review_cache_open_chapter)
+                            return@TextButton
+                        }
+                        val chapter = textChapter.chapter
+                        val keys = ReviewButtonCollector.collect(textChapter)
+                        busy = true
+                        scope.launch {
+                            try {
+                                val result = withContext(Dispatchers.IO) {
+                                    val source = currentBook.getBookSource()?.takeIf { it.hasReviewRule }
+                                        ?: return@withContext null
+                                    if (keys.isEmpty()) return@withContext -1
+                                    ReviewSnapshotManager.cacheChapterByClicks(
+                                        currentBook, chapter, source.getReviewRule(), keys, source,
+                                    )
+                                    ReviewSnapshotManager.missingButtons(currentBook, chapter, keys).size
+                                }
+                                when (result) {
+                                    null -> context.toastOnUi(R.string.review_cache_no_rule)
+                                    -1 -> context.toastOnUi(R.string.review_cache_no_buttons)
+                                    else -> context.toastOnUi(context.getString(
+                                        R.string.review_cache_capture_result,
+                                        keys.size - result, keys.size,
+                                    ))
+                                }
+                                reloadKey++
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                context.toastOnUi(R.string.review_cache_capture_failed)
+                            } finally {
+                                busy = false
+                            }
+                        }
+                    },
                 ) {
+                    Text(stringResource(R.string.review_cache_current_chapter))
+                }
+                TextButton(enabled = !busy, onClick = { reloadKey++ }) {
+                    Text(stringResource(R.string.refresh))
+                }
+                if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(
+                    stringResource(R.string.review_cache_offline_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(8.dp))
+                val data = overview
+                if (data == null) {
+                    if (loadFailed) {
+                        Text(
+                            stringResource(R.string.review_cache_load_failed),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        TextButton(onClick = { reloadKey++ }) {
+                            Text(stringResource(R.string.dynamic_click_retry))
+                        }
+                    } else {
+                        // 首次统计要遍历目录并读文件头，给一行占位，免得弹窗先空一帧
+                        Text(
+                            text = stringResource(R.string.loading),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                    return@Column
+                }
+                if (!data.hasAnything) {
                     Text(
-                        text = stringResource(R.string.review_cache_clear_book),
-                        color = MaterialTheme.colorScheme.error,
+                        text = stringResource(R.string.review_cache_none),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.review_cache_manage_summary),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    return@Column
+                }
+
+                Text(
+                    text = stringResource(
+                        R.string.review_cache_cached_count,
+                        data.totalSnapshots,
+                        data.chapters.sumOf { it.total },
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(
+                        R.string.review_cache_chapter_progress,
+                        data.chapters.count { it.isDone },
+                        data.attemptedChapters,
+                    ) + " · " + ConvertUtils.formatFileSize(data.totalBytes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(12.dp))
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp),
+                ) {
+                    items(data.chapters, key = { it.chapterUrl }) { item ->
+                        val chapter = chapterByUrl[item.chapterUrl]
+                        // 只有拿得到「可信的失败按钮身份」才能精确重试。旧格式状态只记了
+                        // 失败数量没记身份，此时无法构造重试清单——**不提供按钮**，
+                        // 只提示需整章重抓。给一个点了没反应的按钮比没有更糟。
+                        val canRetry = !busy && chapter != null && item.retryable.isNotEmpty()
+                        ChapterRow(
+                            item = item,
+                            onRetry = if (canRetry) {
+                                {
+                                    if (!busy) {
+                                        busy = true
+                                        scope.launch {
+                                            try {
+                                                val remaining = withContext(Dispatchers.IO) {
+                                                    retryChapter(currentBook, chapter, item)
+                                                }
+                                                if (remaining == null) {
+                                                    context.toastOnUi(R.string.review_cache_no_rule)
+                                                } else {
+                                                    context.toastOnUi(context.getString(
+                                                        R.string.review_cache_capture_result,
+                                                        item.total - remaining, item.total,
+                                                    ))
+                                                }
+                                            } catch (e: CancellationException) {
+                                                throw e
+                                            } catch (e: Exception) {
+                                                context.toastOnUi(R.string.review_cache_capture_failed)
+                                            } finally {
+                                                busy = false
+                                                reloadKey++
+                                            }
+                                        }
+                                    }
+                                }
+                            } else null,
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(
+                        enabled = !busy,
+                        onClick = { confirmClear = true },
+                    ) {
+                        Text(
+                            text = stringResource(R.string.review_cache_clear_book),
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             }
         }
@@ -270,7 +371,9 @@ class ReviewCacheDialog() : BaseComposeDialogFragment() {
                             withContext(Dispatchers.IO) {
                                 ReviewSnapshotManager.clearBook(currentBook)
                             }
-                        } catch (e: Throwable) {
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
                             // 删目录失败不该让 App 崩：走到这里说明有 IO 异常，
                             // 后面按「没删掉」处理，重新统计让用户看到真实状态。
                             false
@@ -301,26 +404,25 @@ class ReviewCacheDialog() : BaseComposeDialogFragment() {
      * 只补 [ReviewCacheOverview.ChapterItem.retryable] 里那几个按钮：
      * 已经成功的快照不该再抓一遍，那是白花流量。
      *
-     * @return true 表示真的发起了抓取；false 表示这本书的书源已经没有段评规则
-     *   （书源被换掉、规则被删），调用方必须给用户一句提示——否则点了重试、
-     *   进度条转一圈、什么都没发生，用户只会以为功能坏了。
+     * 必须在 IO 调用。返回整章剩余失败数；null 仅表示书源已无段评规则。
+     * 网络/存储异常向上抛出，不能把它们误报成“没有规则”。
      */
     private suspend fun retryChapter(
         currentBook: Book,
         chapter: BookChapter,
         item: ReviewCacheOverview.ChapterItem,
-    ): Boolean {
-        val source = withContext(Dispatchers.IO) {
-            currentBook.getBookSource()?.takeIf { it.hasReviewRule }
-        } ?: return false
+    ): Int? {
+        val source = currentBook.getBookSource()?.takeIf { it.hasReviewRule } ?: return null
         ReviewSnapshotManager.cacheChapterByClicks(
             book = currentBook,
             chapter = chapter,
             rule = source.getReviewRule(),
             reviewKeys = item.retryable,
             source = source,
+            retryOnly = true,
         )
-        return true
+        return ReviewSnapshotStore.chapterStatus(currentBook, chapter)?.failedSnapshots
+            ?: error("review retry did not persist chapter status")
     }
 
     @Composable
@@ -346,6 +448,7 @@ class ReviewCacheDialog() : BaseComposeDialogFragment() {
                 )
                 Text(
                     text = when {
+                        !item.known -> stringResource(R.string.review_cache_status_unknown, item.cached)
                         item.needsFullRetry -> stringResource(
                             R.string.review_cache_cached_count,
                             item.cached,
@@ -358,11 +461,18 @@ class ReviewCacheDialog() : BaseComposeDialogFragment() {
                         )
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (item.needsFullRetry) {
+                    color = if (item.needsFullRetry || !item.known) {
                         MaterialTheme.colorScheme.error
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
                     },
+                )
+            }
+            if (item.failed > 0) {
+                Text(
+                    stringResource(R.string.review_cache_failed_count, item.failed),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
                 )
             }
             if (onRetry != null) {

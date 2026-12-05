@@ -102,9 +102,18 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/menu_ai_chat"
+        android:title="@string/ai_chat_title"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_ai_purify"
+        android:title="@string/ai_chapter_purify"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/menu_review_cache"
         android:title="@string/review_cache_manage"
-        android:visible="false"
         app:showAsAction="never" />
 
     <group android:id="@+id/menu_group_epub">

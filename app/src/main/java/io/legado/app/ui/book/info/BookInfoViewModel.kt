@@ -625,7 +625,9 @@ class BookInfoViewModel(application: Application) : BaseViewModel(application) {
                 hasCustomBtn = it.customButton
             }
             val oldBook = bookData.value
-            oldBook?.migrateTo(book, toc)
+            oldBook?.let {
+                io.legado.app.help.book.SourceChangeCacheMigrator.migrateBook(it, book, toc)
+            }
             // 书签按章节名重新挂到新目录（见 BookmarkSourceMigrator 的说明）。
             // 只在已入架时才做：未入架的书没有 bookUrl 稳定标识，
             // 换源后 bookChapterDao 也不写库，书签本就无处可挂。

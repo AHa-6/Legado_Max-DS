@@ -117,7 +117,7 @@ class BookshelfManageViewModel(application: Application) : BaseViewModel(applica
                     .onFailure {
                         AppLog.put("获取目录出错\n${it.localizedMessage}", it, true)
                     }.getOrNull()?.let { toc ->
-                        book.migrateTo(newBook, toc)
+                        io.legado.app.help.book.SourceChangeCacheMigrator.migrateBook(book, newBook, toc)
                         // 批量换源同样要归位书签，否则一次批量换源会把整组书的划线丢掉
                         BookmarkSourceMigrator.remapForBook(book, toc)
                         book.removeType(BookType.updateError)

@@ -1,35 +1,48 @@
 package io.legado.app.ui.book.read.config
 
+// 手动 DI：遵循 repository-rules.md 的迁移期规则，在 Fragment 创建 Factory，
+// Repository 构造注入 DAO，不逐类引入 Hilt 或编造 issue/回填日期。
+
 import android.os.Bundle
 import android.view.View
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.fragment.app.viewModels
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import io.legado.app.R
+import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
+import io.legado.app.data.repository.TtsPickerRepository
 import io.legado.app.model.ReadAloud
+import io.legado.app.model.ReadBook
 import io.legado.app.service.BaseReadAloudService
+import io.legado.app.domain.model.TtsPickerEngineKind
+import io.legado.app.ui.config.ConfigActivity
+import io.legado.app.ui.config.ConfigTag
 import io.legado.app.ui.widget.components.dialog.AppAdaptiveDialogPanel
 import io.legado.app.ui.widget.components.dialog.BaseComposeDialogFragment
+import io.legado.app.utils.showDialogFragment
+import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
-/**
- * 分角色朗读配置弹窗。
- *
- * 为什么是弹窗而不是设置里的一整屏：这一页的使用语境是「正在听书时想调一下」，
- * 从朗读面板直接点进去比从设置里翻两层快；而配置本身按 `bookUrl` 存，
- * 天然跟着当前这本书走，做成全局页反而要先选书。
- *
- * ## 为什么必须走单窗口承载
- *
- * [TtsCastConfigScreen] 里有多个音色输入框。两层窗口时输入框所在的那层不是
- * DialogFragment 的窗口，输入法目标窗口与焦点归属对不上，实测表现就是点了
- * 输入框不弹键盘（同书签弹窗的历史问题）。见
- * [BaseComposeDialogFragment.rendersInOwnWindow]。
- */
+/** 分角色朗读配置。输入与音色选择始终留在 Fragment 自己的窗口。 */
 class TtsCastConfigDialog() : BaseComposeDialogFragment() {
-
     constructor(book: Book, chapterIndex: Int) : this() {
         arguments = Bundle().apply {
             putParcelable("book", book)
@@ -37,70 +50,95 @@ class TtsCastConfigDialog() : BaseComposeDialogFragment() {
         }
     }
 
-    override val rendersInOwnWindow: Boolean = true
-
+    override val rendersInOwnWindow = true
+    private val viewModel by viewModels<TtsEnginePickerCastViewModel> {
+        val database = appDb
+        @Suppress("DEPRECATION")
+        val argumentBook = arguments?.getParcelable<Book>("book") ?: ReadBook.book
+        TtsEnginePickerCastViewModelFactory(TtsPickerRepository(
+            bookDao = database.bookDao,
+            chapterDao = database.bookChapterDao,
+            httpTtsDao = database.httpTTSDao,
+            database = database,
+            fallbackBook = argumentBook,
+        ))
+    }
     private var book: Book? = null
-    private var chapterIndex: Int = 0
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
-        val arguments = arguments ?: run {
-            dismiss()
-            return
-        }
         @Suppress("DEPRECATION")
-        val currentBook = arguments.getParcelable<Book>("book") ?: run {
-            dismiss()
-            return
-        }
+        val argumentBook = arguments?.getParcelable<Book>("book") ?: run { dismiss(); return }
+        val currentBook = ReadBook.book?.takeIf { it.bookUrl == argumentBook.bookUrl } ?: argumentBook
         book = currentBook
-        chapterIndex = arguments.getInt("chapterIndex", 0)
+        viewModel.bind(currentBook.bookUrl, arguments?.getInt("chapterIndex", 0) ?: 0)
+        childFragmentManager.setFragmentResultListener(TtsEnginePickerDialog.RESULT_KEY, viewLifecycleOwner) { _, _ ->
+            viewModel.refresh()
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.engineChanges.collect {
+                    if (ReadBook.book?.bookUrl == currentBook.bookUrl) {
+                        withContext(Dispatchers.IO) { ReadAloud.upReadAloudClass() }
+                    }
+                    notifyTtsEngineSummary()
+                    activity?.toastOnUi(getString(R.string.tts_picker_saved))
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.refresh()
     }
 
     @Composable
     override fun DialogContent() {
-        // 组合期直接读字段：onFragmentCreated 在 onViewCreated 里跑，早于首次组合
         val currentBook = book ?: return
+        val castState by viewModel.state.collectAsStateWithLifecycle()
+        LaunchedEffect(castState.busy, castState.analyzing) {
+            isCancelable = !castState.busy && !castState.analyzing
+        }
         AppAdaptiveDialogPanel(
             title = stringResource(R.string.tts_cast_title),
             description = currentBook.name,
-            buttons = {
-                TextButton(onClick = { dismiss() }) {
-                    Text(stringResource(R.string.close))
-                }
-            },
+            buttons = { TextButton(onClick = { dismiss() }, enabled = !castState.busy && !castState.analyzing) { Text(stringResource(R.string.close)) } },
         ) {
-            TtsCastConfigScreen(
-                book = currentBook,
-                chapterIndex = chapterIndex,
-                onApplyNow = { applyNow(currentBook) },
-                onToast = { requireContext().toastOnUi(it) },
-            )
+            // 固定可用内容区给 LazyColumn；音色目录再长也不产生无限高度嵌套滚动。
+            Box(Modifier.fillMaxWidth().height((LocalConfiguration.current.screenHeightDp * 0.55f).dp)) {
+                TtsCastConfigScreen(castState, TtsEnginePickerCastActions(
+                    onEnabled = viewModel::setEnabled,
+                    onBuiltin = viewModel::switchToBuiltin,
+                    onPicker = { showDialogFragment(TtsEnginePickerDialog(currentBook)) },
+                    onAiSettings = { startActivity<ConfigActivity> { putExtra("configTag", ConfigTag.AI_CONFIG) } },
+                    onAnalyze = viewModel::analyze,
+                    onAssign = viewModel::assignVoices,
+                    onVoiceTarget = viewModel::selectVoice,
+                    onSaveVoice = viewModel::saveVoice,
+                    onExpand = viewModel::expand,
+                    onKind = viewModel::setKind,
+                    onRemove = viewModel::remove,
+                    onClearConfirm = viewModel::confirmClear,
+                    onClear = viewModel::clear,
+                    onApply = { applyNow(currentBook, castState.cast.enabled, castState.kind) },
+                    onRetry = viewModel::refresh,
+                ))
+            }
         }
     }
 
-    /**
-     * 让播放端按新配置重建队列。
-     *
-     * 三条约束：
-     *
-     * 1. 只有这本书正在朗读时才发。`upTtsSpeechRate` 打给「当前服务实例」，
-     *    用户可能开着 A 书朗读、在这里配 B 书，那种情况发出去会打断 A 书。
-     *    [ReadAloud.upTtsSpeechRate] 自带 `isRun` 守卫，但守卫不了「跑的是别的书」。
-     * 2. 重建后要 pause + resume 一次。`upSpeechRate` 内部会 `exoPlayer.stop()`，
-     *    重建完的队列不会自己开播（与 [ReadAloudDialog] / [AutoReadDialog] 同款做法）。
-     * 3. 只在「没暂停」时补 pause/resume：用户主动暂停时，点应用不该替他继续播。
-     */
-    private fun applyNow(currentBook: Book) {
-        val activity = activity ?: return
-        if (BaseReadAloudService.activeBookUrl != currentBook.bookUrl) {
-            activity.toastOnUi(activity.getString(R.string.tts_cast_apply_not_reading))
+    private fun applyNow(currentBook: Book, enabled: Boolean, kind: TtsPickerEngineKind) {
+        val host = activity ?: return
+        if (BaseReadAloudService.activeBookUrl != currentBook.bookUrl || !BaseReadAloudService.isRun) {
+            host.toastOnUi(host.getString(R.string.tts_cast_apply_not_reading))
             return
         }
-        ReadAloud.upTtsSpeechRate(activity)
-        if (!BaseReadAloudService.pause) {
-            ReadAloud.pause(activity)
-            ReadAloud.resume(activity)
+        if (kind == TtsPickerEngineKind.SYSTEM) {
+            host.toastOnUi(host.getString(R.string.tts_picker_cast_system_hint))
+            return
         }
-        activity.toastOnUi(activity.getString(R.string.tts_cast_apply_done))
+        // 复用服务的模式重建指令：保留当前段落与暂停态，同模式也会刷新音色计划。
+        ReadAloud.setTtsCastMode(host, currentBook.bookUrl, enabled)
+        host.toastOnUi(host.getString(R.string.tts_picker_cast_apply_requested))
     }
 }

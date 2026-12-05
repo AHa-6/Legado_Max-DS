@@ -16,7 +16,7 @@
 |---|---|---|---|
 | ViewModel 直连 DAO | 绝大多数 | `BookshelfManageViewModel`、`ReadBookViewModel`、`AudioPlayViewModel` 里全是 `appDb.bookDao.xxx` | 历史遗留。逻辑能用，但 DB 操作和 UI 状态逻辑混在 ViewModel 里，无法单测 |
 | Entity 自带 `save()`/`delete()`（Active Record） | 少量 | `data/entities/Book.kt` 的 `fun save()`、`fun delete()` 内部直接碰 `appDb` | **禁止新增**。Entity 必须是纯数据类 |
-| 标准 Repository（构造注入 DAO + Gateway 接口 + Entity/Model 映射） | 仅首页模块 | `data/repository/HomepageModulesRepository`（实现 `domain/gateway/HomepageModulesGateway`） | **新代码的唯一范本** |
+| 标准 Repository（构造注入 DAO + Gateway 接口 + Entity/Model 映射） | 首页模块、听书配置、播放器会话 | `data/repository/HomepageModulesRepository`、`TtsPickerRepository`、`ReadAloudPlayerRepository` | **新代码的唯一范本** |
 
 其他存量 Repository（`BookRepository`、`CoverGalleryRepository`、`DirectLinkUploadRepository`）是"半吊子"：直接 `appDb.xxxDao` 字段初始化、无接口、无构造注入，只是把散落的 DAO 调用收拢了一下。可以存在，但不作为新代码模板。
 

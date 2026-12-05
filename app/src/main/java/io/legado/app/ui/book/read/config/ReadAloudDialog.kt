@@ -8,6 +8,13 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.SeekBar
+import androidx.lifecycle.lifecycleScope
+import io.legado.app.constant.AppLog
+import io.legado.app.help.tts.TtsCacheParams
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import io.legado.app.R
 import io.legado.app.base.BaseDialogFragment
 import io.legado.app.constant.EventBus
@@ -39,12 +46,20 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
     private var displayedReadProgress: ReadAloudProgress? = null
     /** 用户正在拖动进度条：期间引擎推送不覆盖滑块，避免手指被抢。 */
     private var trackingReadProgress = false
+    private var dragReadProgress: ReadAloudProgress? = null
+    private var dragBookUrl: String? = null
+    private var dragEngineKey: String? = null
+    private var countedReader: ReadBookActivity? = null
+    private var updatingCastMode = false
+    private var castModeSaving = false
     private val speakEngineSummary: String
         get() {
-            val ttsEngine = ReadAloud.ttsEngine
+            if (io.legado.app.help.tts.TtsCacheParams.kind(ReadBook.book) ==
+                io.legado.app.help.tts.TtsCacheParams.Kind.BUILTIN) return getString(R.string.tts_builtin_microsoft)
+            val ttsEngine = io.legado.app.help.tts.TtsCacheParams.engineSelection(ReadBook.book)
                 ?: return getString(R.string.system_tts)
             if (StringUtils.isNumeric(ttsEngine)) {
-                return appDb.httpTTSDao.getName(ttsEngine.toLong())
+                return ttsEngine.toLongOrNull()?.let { appDb.httpTTSDao.getName(it) }
                     ?: getString(R.string.system_tts)
             }
             return GSON.fromJsonObject<SelectItem<String>>(ttsEngine).getOrNull()?.title
@@ -66,15 +81,20 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
     }
 
     override fun onDismiss(dialog: DialogInterface) {
+        countedReader?.let { it.bottomDialog = (it.bottomDialog - 1).coerceAtLeast(0) }
+        countedReader = null
         super.onDismiss(dialog)
-        (activity as ReadBookActivity).bottomDialog--
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
-        val bottomDialog = (activity as ReadBookActivity).bottomDialog++
-        if (bottomDialog > 0) {
-            dismiss()
-            return
+        val reader = activity as? ReadBookActivity
+        if (reader != null) {
+            if (reader.bottomDialog > 0) {
+                dismiss()
+                return
+            }
+            reader.bottomDialog++
+            countedReader = reader
         }
         val bg = requireContext().bottomBackground
         val isLight = ColorUtils.isColorLight(bg)
@@ -125,6 +145,20 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
     }
 
     private fun initEvent() = binding.run {
+        tvTtsCastModeLabel.apply {
+            setText(R.string.read_aloud_player_open)
+            minimumHeight = 48.dpToPx()
+            gravity = Gravity.CENTER_VERTICAL
+            val ripple = android.util.TypedValue()
+            requireContext().theme.resolveAttribute(android.R.attr.selectableItemBackground, ripple, true)
+            setBackgroundResource(ripple.resourceId)
+            isFocusable = true
+            setOnClickListener {
+                startActivity<ReadAloudActivity>()
+                dismissAllowingStateLoss()
+            }
+        }
+        llSpeakEngine.layoutParams = llSpeakEngine.layoutParams.apply { height = 48.dpToPx() }
         llMainMenu.setOnClickListener {
             callBack?.showMenuBar()
             dismissAllowingStateLoss()
@@ -133,7 +167,11 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
             ReadAloudConfigDialog().show(childFragmentManager, "readAloudConfigDialog")
         }
         llSpeakEngine.setOnClickListener {
+            TtsEnginePickerDialog().show(childFragmentManager, "ttsEnginePickerDialog")
+        }
+        llSpeakEngine.setOnLongClickListener {
             SpeakEngineDialog().show(childFragmentManager, "speakEngineDialog")
+            true
         }
         tvPre.setOnClickListener { ReadBook.moveToPrevChapter(upContent = true, toLast = false) }
         tvNext.setOnClickListener { ReadBook.moveToNextChapter(true) }
@@ -165,20 +203,34 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
         llCatalog.setOnClickListener { callBack?.openChapterList() }
         llToBackstage.setOnClickListener { callBack?.finish() }
         llCache.setOnClickListener { showTtsCachePanel() }
-        // 模式切换：写配置（按书存）后通知服务。
-        //
-        // 只写配置不通知服务时，配置会「下次播放才生效」；只通知服务不写配置时，
-        // 下次进页面单选按钮会跳回旧值。两件事都要做，且顺序不能反 ——
-        // 服务侧重建播放计划时会重新读 `TtsCastStore.get(bookUrl)`，
-        // 先落盘再下发，服务读到的才是新值。
+        // 与完整播放器保持相同能力判断；写入成功后才请求服务重建队列。
         rgTtsCastMode.setOnCheckedChangeListener { _, checkedId ->
-            val bookUrl = ReadBook.book?.bookUrl ?: return@setOnCheckedChangeListener
+            if (updatingCastMode || castModeSaving) return@setOnCheckedChangeListener
+            val book = ReadBook.book ?: return@setOnCheckedChangeListener
             val enabled = checkedId == R.id.rb_tts_cast_multi
-            if (TtsCastStore.get(bookUrl).enabled == enabled) return@setOnCheckedChangeListener
-            TtsCastStore.setEnabled(bookUrl, enabled)
-            // 服务是否在播由 `ReadAloud.setTtsCastMode` 内部判定：
-            // 没在播时它直接返回，用户只是在改「下次播放用哪种模式」。
-            ReadAloud.setTtsCastMode(requireContext(), bookUrl, enabled)
+            if (enabled && TtsCacheParams.kind(book) == TtsCacheParams.Kind.SYSTEM) {
+                upTtsCastMode()
+                toastOnUi(R.string.tts_picker_cast_system_hint)
+                return@setOnCheckedChangeListener
+            }
+            if (TtsCastStore.get(book.bookUrl).enabled == enabled) return@setOnCheckedChangeListener
+            castModeSaving = true
+            binding.rbTtsCastSingle.isEnabled = false
+            binding.rbTtsCastMulti.isEnabled = false
+            viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    withContext(Dispatchers.IO) { TtsCastStore.setEnabled(book.bookUrl, enabled) }
+                    ReadAloud.setTtsCastMode(requireContext(), book.bookUrl, enabled)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    AppLog.put("AppTag.ReadAloudDialog: save cast mode failed", error)
+                    toastOnUi(R.string.read_aloud_player_load_failed)
+                } finally {
+                    castModeSaving = false
+                    if (view != null) upTtsCastMode()
+                }
+            }
         }
         cbTtsFollowSys.setOnCheckedChangeListener { _, isChecked ->
             AppConfig.ttsFlowSys = isChecked
@@ -238,7 +290,7 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
         seekReadProgress.setOnSeekBarChangeListener(object : SeekBarChangeListener {
             override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
                 if (!fromUser) return
-                when (displayedReadProgress?.kind) {
+                when ((dragReadProgress ?: displayedReadProgress)?.kind) {
                     ReadAloudProgress.Kind.PARAGRAPH -> {
                         tvDurTime.text =
                             getString(R.string.read_aloud_paragraph_progress, progress + 1)
@@ -254,19 +306,25 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
 
             override fun onStartTrackingTouch(seekBar: SeekBar) {
                 trackingReadProgress = true
+                dragReadProgress = displayedReadProgress
+                dragBookUrl = ReadBook.book?.bookUrl
+                dragEngineKey = io.legado.app.help.tts.TtsCacheParams.engineKey(ReadBook.book)
             }
 
             override fun onStopTrackingTouch(seekBar: SeekBar) {
+                val progress = dragReadProgress
+                val latest = displayedReadProgress
                 trackingReadProgress = false
-                val progress = displayedReadProgress ?: return
-                if (seekBar.progress != progress.position) {
-                    ReadAloud.seekToProgress(
-                        requireContext(),
-                        progress.chapterIndex,
-                        seekBar.progress,
-                        syncView = true
-                    )
+                dragReadProgress = null
+                val unchanged = progress != null && latest != null &&
+                    dragBookUrl == ReadBook.book?.bookUrl &&
+                    dragEngineKey == io.legado.app.help.tts.TtsCacheParams.engineKey(ReadBook.book) &&
+                    progress.chapterIndex == latest.chapterIndex && progress.kind == latest.kind &&
+                    progress.total == latest.total
+                if (unchanged && progress != null && seekBar.progress != progress.position) {
+                    ReadAloud.seekToProgress(requireContext(), progress.chapterIndex, seekBar.progress, syncView = true)
                 }
+                upReadProgress()
             }
         })
     }
@@ -281,23 +339,19 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
         }
     }
 
-    /**
-     * 把书级配置回填到单选按钮。
-     *
-     * 用 `isChecked` 而不是 `check()`：`check()` 会触发 `OnCheckedChangeListener`，
-     * 而监听器里的逻辑是「用户改了才写库并通知服务」。初始化阶段触发会把
-     * 「读出来的值」当成「用户的选择」写回去，若此时服务在播，还会白跑一次
-     * 播放计划重建（多角色下意味着重新合成整章音频）。
-     *
-     * 数据回填在 `initData()` 里完成，而 `initEvent()` 在其后才挂监听器，
-     * 本来就安全；用 `isChecked` 是双保险 —— 将来若有人调换两者顺序，
-     * 不会静默引入一次额外重建。
-     */
+    /** 回填时屏蔽选择监听，避免把引擎能力限制写成用户的新配置。 */
     private fun upTtsCastMode() = binding.run {
-        val bookUrl = ReadBook.book?.bookUrl
-        val multi = bookUrl != null && TtsCastStore.get(bookUrl).enabled
-        rbTtsCastMulti.isChecked = multi
-        rbTtsCastSingle.isChecked = !multi
+        val book = ReadBook.book
+        val supported = TtsCacheParams.kind(book) != TtsCacheParams.Kind.SYSTEM
+        val multi = supported && book != null && TtsCastStore.get(book.bookUrl).enabled
+        updatingCastMode = true
+        try {
+            rgTtsCastMode.check(if (multi) R.id.rb_tts_cast_multi else R.id.rb_tts_cast_single)
+            rbTtsCastSingle.isEnabled = !castModeSaving
+            rbTtsCastMulti.isEnabled = !castModeSaving && supported
+        } finally {
+            updatingCastMode = false
+        }
     }
 
     private fun upPlayState() {
@@ -347,7 +401,17 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
     }
 
     override fun upSpeakEngineSummary() {
-        binding.tvSpeakEngine.text = speakEngineSummary
+        execute { speakEngineSummary }
+            .onSuccess { summary ->
+                if (view != null) {
+                    binding.tvSpeakEngine.text = summary
+                    upTtsCastMode()
+                }
+            }
+            .onError { error ->
+                io.legado.app.constant.AppLog.put("AppTag.ReadAloudDialog: load engine summary failed", error)
+                if (view != null) binding.tvSpeakEngine.setText(R.string.system_tts)
+            }
     }
 
     @SuppressLint("SetTextI18n")
@@ -368,8 +432,7 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
      *
      * 语境是「正在朗读」：默认从当前朗读到的章节开始往后缓存，
      * 这样点开就是一串「接下来会播到的内容」，而不是从头选。
-     * 引擎不是在线 TTS 时直接提示——批量缓存只能靠 HTTP 接口合成，
-     * 系统 TTS 要走另一套 synthesizeToFile 回调桥接，暂未实现。
+     * HTTP 与内置 JS TTS 可以提前合成；系统 TTS 需要另一套 synthesizeToFile 回调桥接，暂未实现。
      */
     private fun showTtsCachePanel() {
         val book = ReadBook.book ?: return
@@ -481,7 +544,11 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
 
     override fun observeLiveBus() {
         observeEvent<Int>(EventBus.ALOUD_STATE) { upPlayState() }
-        observeEvent<Int>(EventBus.READ_ALOUD_DS) { binding.seekTimer.progress = it }
+        observeEvent<Int>(EventBus.READ_ALOUD_DS) {
+            binding.seekTimer.progress = it.coerceAtLeast(0)
+            binding.seekTimer.isEnabled = BaseReadAloudService.chapterCount == 0
+            upTimerText(it)
+        }
         observeEvent<ReadAloudProgress>(EventBus.READ_ALOUD_PROGRESS) { progress ->
             if (ReadAloud.isProgressForSelectedEngine(progress)) {
                 updateReadProgress(progress)
@@ -518,6 +585,8 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
     private fun updateReadProgress(progress: ReadAloudProgress) = binding.run {
         displayedReadProgress = progress
         panelProgress.visible()
+        // 拖动时连量程也一起冻结，不能只冻结 progress 却被下一章改写 max。
+        if (trackingReadProgress) return@run
         when (progress.kind) {
             ReadAloudProgress.Kind.PARAGRAPH -> {
                 tvDurTime.text = getString(

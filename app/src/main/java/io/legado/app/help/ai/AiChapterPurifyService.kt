@@ -91,6 +91,7 @@ object AiChapterPurifyService {
         var skippedUncached = 0
         var addedRules = 0
         var failedChapters = 0
+        var failureMessage: String? = null
         val typeKey = enabledTypes.sorted().joinToString(",")
 
         chapters.forEachIndexed { position, chapter ->
@@ -137,40 +138,40 @@ object AiChapterPurifyService {
                         onProgress(Progress.Chunk(chapter.index, inner))
                     },
                 )
-                // 分块全失败时不要写「已完成」，否则这一章会被永久跳过
-                if (result.failedChunks > 0 && result.rules.isEmpty() && result.failedChunks >= 1) {
-                    failedChapters++
-                    appDb.aiChapterPurifyRecordDao.insert(
-                        AiChapterPurifyRecord(
-                            bookUrl = book.bookUrl,
-                            chapterIndex = chapter.index,
-                            contentFingerprint = fingerprint,
-                            state = AiChapterPurifyRecord.STATE_FAILED,
-                            failureMessage = "全部分块失败（${result.failedChunks}）",
-                            processedTypes = typeKey,
-                        )
-                    )
-                    onProgress(Progress.ChapterFinished(position + 1, chapters.size, 0))
-                    return@forEachIndexed
-                }
-
+                currentCoroutineContext().ensureActive()
                 val inserted = insertRules(book, paragraphs, result.rules)
                 addedRules += inserted
+                currentCoroutineContext().ensureActive()
+                // 成功分块的规则照常保留，但任何分块失败都必须允许整章重试。
+                val hasFailedChunks = result.failedChunks > 0
+                if (hasFailedChunks && failureMessage == null) failureMessage = result.failureMessage
                 appDb.aiChapterPurifyRecordDao.insert(
                     AiChapterPurifyRecord(
                         bookUrl = book.bookUrl,
                         chapterIndex = chapter.index,
                         contentFingerprint = fingerprint,
                         ruleCount = inserted,
-                        state = AiChapterPurifyRecord.STATE_COMPLETED,
+                        state = if (hasFailedChunks) {
+                            AiChapterPurifyRecord.STATE_FAILED
+                        } else {
+                            AiChapterPurifyRecord.STATE_COMPLETED
+                        },
+                        failureMessage = if (hasFailedChunks) {
+                            result.failureMessage ?: AiChapterPurifyHelper.userFailureReason(null)
+                        } else {
+                            null
+                        },
                         processedTypes = typeKey,
                     )
                 )
+                if (hasFailedChunks) failedChapters++
                 onProgress(Progress.ChapterFinished(position + 1, chapters.size, inserted))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 failedChapters++
+                val reason = AiChapterPurifyHelper.userFailureReason(e)
+                if (failureMessage == null) failureMessage = reason
                 AppLog.put("AI 整章净化失败：${chapter.title}", e)
                 appDb.aiChapterPurifyRecordDao.insert(
                     AiChapterPurifyRecord(
@@ -178,7 +179,7 @@ object AiChapterPurifyService {
                         chapterIndex = chapter.index,
                         contentFingerprint = fingerprint,
                         state = AiChapterPurifyRecord.STATE_FAILED,
-                        failureMessage = e.message?.take(200),
+                        failureMessage = reason,
                         processedTypes = typeKey,
                     )
                 )
@@ -192,6 +193,7 @@ object AiChapterPurifyService {
             skippedUncached = skippedUncached,
             addedRules = addedRules,
             failedChapters = failedChapters,
+            message = failureMessage.orEmpty(),
         )
     }
 

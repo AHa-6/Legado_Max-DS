@@ -239,7 +239,9 @@ class ReadMangaViewModel(application: Application) : BaseViewModel(application) 
         changeSourceCoroutine?.cancel()
         changeSourceCoroutine = execute {
             //换源中
-            ReadManga.book?.migrateTo(book, toc)
+            ReadManga.book?.let { oldBook ->
+                io.legado.app.help.book.SourceChangeCacheMigrator.migrateBook(oldBook, book, toc)
+            }
             book.removeType(BookType.updateError)
             ReadManga.book?.delete()
             appDb.bookDao.insert(book)

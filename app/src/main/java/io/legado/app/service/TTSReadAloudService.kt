@@ -3,8 +3,8 @@ package io.legado.app.service
 import android.app.PendingIntent
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
-import io.legado.app.constant.AppConst
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.AppPattern
 import io.legado.app.exception.NoStackTraceException
@@ -19,8 +19,11 @@ import io.legado.app.utils.LogUtils
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 
 /**
  * 本地朗读
@@ -29,8 +32,11 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
 
     private var textToSpeech: TextToSpeech? = null
     private var ttsInitFinish = false
+    private var ttsInitGeneration = 0L
     private val ttsUtteranceListener = TTSUtteranceListener()
     private var speakJob: Coroutine<*>? = null
+    @Volatile
+    private var utteranceGeneration = 0L
     private val TAG = "TTSReadAloudService"
 
     override fun onCreate() {
@@ -43,27 +49,35 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
     }
 
     override fun onDestroy() {
-        super.onDestroy()
         clearTTS()
+        super.onDestroy()
     }
 
     @Synchronized
     private fun initTts() {
         ttsInitFinish = false
+        val generation = ++ttsInitGeneration
+        val listener = TextToSpeech.OnInitListener { status ->
+            // 始终排队到 Main，避免构造期间回调早于 textToSpeech 赋值。
+            lifecycleScope.launch(Main) {
+                if (generation == ttsInitGeneration) onInit(status)
+            }
+        }
         val engine = GSON.fromJsonObject<SelectItem<String>>(ReadAloud.ttsEngine).getOrNull()?.value
         LogUtils.d(TAG, "initTts engine:$engine")
         textToSpeech = if (engine.isNullOrBlank()) {
-            TextToSpeech(this, this)
+            TextToSpeech(this, listener)
         } else {
-            TextToSpeech(this, this, engine)
+            TextToSpeech(this, listener, engine)
         }
         upSpeechRate()
     }
 
     @Synchronized
     fun clearTTS() {
+        ttsInitGeneration++
+        playStop()
         textToSpeech?.runCatching {
-            stop()
             shutdown()
         }
         textToSpeech = null
@@ -75,7 +89,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
             textToSpeech?.let {
                 it.setOnUtteranceProgressListener(ttsUtteranceListener)
                 ttsInitFinish = true
-                play()
+                if (!pause) play()
             }
         } else {
             toastOnUi(R.string.tts_init_failed)
@@ -85,6 +99,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
     @Synchronized
     override fun play() {
         if (!ttsInitFinish) return
+        playStop()
         if (!requestFocus()) return
         if (contentList.isEmpty()) {
             AppLog.putDebug("朗读列表为空")
@@ -93,60 +108,66 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
         }
         super.play()
         MediaHelp.playSilentSound(this@TTSReadAloudService)
-        speakJob?.cancel()
-        speakJob = execute {
-            LogUtils.d(TAG, "朗读列表大小 ${contentList.size}")
-            LogUtils.d(TAG, "朗读页数 ${textChapter?.pageSize}")
+        val generation = utteranceGeneration
+        val contents = contentList
+        val startIndex = nowSpeak
+        val startOffset = paragraphStartPos
+        // Queue submission and progress callbacks share Main; yield between paragraphs so
+        // pause/seek can cancel even a large chapter before the whole queue is submitted.
+        speakJob = execute(context = Main) {
             val tts = textToSpeech ?: throw NoStackTraceException("tts is null")
-            val contentList = contentList
             var isAddedText = false
-            for (i in nowSpeak until contentList.size) {
+            for (i in startIndex until contents.size) {
                 ensureActive()
-                var text = contentList[i]
-                if (paragraphStartPos > 0 && i == nowSpeak) {
-                    text = text.substring(paragraphStartPos)
+                if (generation != utteranceGeneration) return@execute
+                var text = contents[i]
+                if (startOffset > 0 && i == startIndex) {
+                    text = text.drop(startOffset)
                 }
-                if (text.matches(AppPattern.notReadAloudRegex)) {
+                if (text.isEmpty() || text.matches(AppPattern.notReadAloudRegex)) {
                     continue
                 }
-                if (!isAddedText) {
-                    val result = tts.runCatching {
-                        speak(text, TextToSpeech.QUEUE_FLUSH, null, AppConst.APP_TAG + i)
-                    }.getOrElse {
-                        AppLog.put("tts出错\n${it.localizedMessage}", it, true)
-                        TextToSpeech.ERROR
-                    }
-                    if (result == TextToSpeech.ERROR) {
+                val result = tts.runCatching {
+                    speak(
+                        text,
+                        if (isAddedText) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH,
+                        null,
+                        "$generation:$i",
+                    )
+                }.getOrElse {
+                    AppLog.put("tts出错\n${it.localizedMessage}", it, true)
+                    TextToSpeech.ERROR
+                }
+                if (result == TextToSpeech.ERROR) {
+                    if (!isAddedText) {
                         AppLog.put("tts出错 尝试重新初始化")
                         clearTTS()
                         initTts()
                         return@execute
                     }
+                    AppLog.put("tts朗读出错:$text")
                 } else {
-                    val result = tts.runCatching {
-                        speak(text, TextToSpeech.QUEUE_ADD, null, AppConst.APP_TAG + i)
-                    }.getOrElse {
-                        AppLog.put("tts出错\n${it.localizedMessage}", it, true)
-                        TextToSpeech.ERROR
-                    }
-                    if (result == TextToSpeech.ERROR) {
-                        AppLog.put("tts朗读出错:$text")
-                    }
+                    isAddedText = true
                 }
-                isAddedText = true
+                yield()
             }
             LogUtils.d(TAG, "朗读内容添加完成")
             if (!isAddedText) {
-                playStop()
                 delay(1000)
-                nextChapter()
+                ensureActive()
+                if (generation == utteranceGeneration) nextChapter()
             }
         }.onError {
             AppLog.put("tts朗读出错\n${it.localizedMessage}", it, true)
         }
     }
 
+    @Synchronized
     override fun playStop() {
+        // Invalidate before stop(): some engines deliver onDone/onError after stop returns.
+        utteranceGeneration++
+        speakJob?.cancel()
+        speakJob = null
         textToSpeech?.runCatching {
             stop()
         }
@@ -172,10 +193,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
      */
     override fun pauseReadAloud(abandonFocus: Boolean) {
         super.pauseReadAloud(abandonFocus)
-        speakJob?.cancel()
-        textToSpeech?.runCatching {
-            stop()
-        }
+        playStop()
     }
 
     /**
@@ -186,6 +204,27 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
         play()
     }
 
+    /** Ignore old, duplicate and invalid callbacks before touching the current chapter. */
+    private fun dispatchUtterance(utteranceId: String?, block: () -> Unit) {
+        val parts = utteranceId?.split(':', limit = 2) ?: return
+        val generation = parts.getOrNull(0)?.toLongOrNull() ?: return
+        val index = parts.getOrNull(1)?.toIntOrNull() ?: return
+        lifecycleScope.launch(Main.immediate) {
+            synchronized(this@TTSReadAloudService) {
+                if (generation != utteranceGeneration || !isRun || pause ||
+                    index !in contentList.indices || index < nowSpeak
+                ) return@synchronized
+                // Skipped punctuation or a rejected queue item may have no onDone callback.
+                while (nowSpeak < index) {
+                    readAloudNumber += contentList[nowSpeak].length + 1 - paragraphStartPos
+                    paragraphStartPos = 0
+                    nowSpeak++
+                }
+                block()
+            }
+        }
+    }
+
     /**
      * 朗读监听
      */
@@ -194,52 +233,46 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
         private val TAG = "TTSUtteranceListener"
 
         override fun onStart(s: String) {
-            LogUtils.d(TAG, "onStart nowSpeak:$nowSpeak pageIndex:$pageIndex utteranceId:$s")
-            textChapter?.let {
-                if (contentList[nowSpeak].matches(AppPattern.notReadAloudRegex)) {
-                    nextParagraph()
-                }
-                if (pageIndex + 1 < it.pageSize
-                    && readAloudNumber + 1 > it.getReadLength(pageIndex + 1)
-                ) {
-                    pageIndex++
-                    ReadBook.moveToNextPage()
-                }
-                upTtsProgress(readAloudNumber + 1)
+            dispatchUtterance(s) {
+                LogUtils.d(TAG, "onStart nowSpeak:$nowSpeak utteranceId:$s")
+                updateProgress(0)
             }
         }
 
         override fun onDone(s: String) {
-            LogUtils.d(TAG, "onDone utteranceId:$s")
-            nextParagraph()
+            dispatchUtterance(s) {
+                LogUtils.d(TAG, "onDone utteranceId:$s")
+                nextParagraph()
+            }
         }
 
         override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
             super.onRangeStart(utteranceId, start, end, frame)
-            val msg =
-                "onRangeStart nowSpeak:$nowSpeak pageIndex:$pageIndex utteranceId:$utteranceId start:$start end:$end frame:$frame"
-            LogUtils.d(TAG, msg)
+            dispatchUtterance(utteranceId) {
+                val remaining = (contentList[nowSpeak].length - paragraphStartPos).coerceAtLeast(0)
+                updateProgress(start.coerceIn(0, remaining))
+            }
+        }
+
+        private fun updateProgress(offset: Int) {
             textChapter?.let {
-                if (pageIndex + 1 < it.pageSize
-                    && readAloudNumber + start > it.getReadLength(pageIndex + 1)
-                ) {
+                val position = readAloudNumber + offset + 1
+                while (pageIndex + 1 < it.pageSize && position > it.getReadLength(pageIndex + 1)) {
                     pageIndex++
                     ReadBook.moveToNextPage()
-                    upTtsProgress(readAloudNumber + start)
                 }
+                upTtsProgress(position)
             }
         }
 
         override fun onError(utteranceId: String?, errorCode: Int) {
-            LogUtils.d(
-                TAG,
-                "onError nowSpeak:$nowSpeak pageIndex:$pageIndex utteranceId:$utteranceId errorCode:$errorCode"
-            )
-            nextParagraph()
+            dispatchUtterance(utteranceId) {
+                LogUtils.d(TAG, "onError utteranceId:$utteranceId errorCode:$errorCode")
+                nextParagraph()
+            }
         }
 
         private fun nextParagraph() {
-            //跳过全标点段落
             do {
                 readAloudNumber += contentList[nowSpeak].length + 1 - paragraphStartPos
                 paragraphStartPos = 0
@@ -249,18 +282,16 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
                     return
                 }
             } while (contentList[nowSpeak].matches(AppPattern.notReadAloudRegex))
+            updateProgress(0)
         }
 
         @Deprecated("Deprecated in Java")
         override fun onError(s: String) {
-            LogUtils.d(TAG, "onError nowSpeak:$nowSpeak pageIndex:$pageIndex s:$s")
-            nextParagraph()
+            onError(s, TextToSpeech.ERROR)
         }
-
     }
 
     override fun aloudServicePendingIntent(actionStr: String): PendingIntent? {
         return servicePendingIntent<TTSReadAloudService>(actionStr)
     }
-
 }

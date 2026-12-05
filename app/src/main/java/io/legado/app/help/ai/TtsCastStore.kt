@@ -24,6 +24,7 @@ object TtsCastStore {
 
     private fun prefKey(bookUrl: String): String = PreferKey.ttsCastPrefix + bookUrl.hashCode()
 
+    @Synchronized
     fun get(bookUrl: String): TtsCastConfig {
         if (bookUrl.isBlank()) return TtsCastConfig()
         cache[bookUrl]?.let { return it }
@@ -37,6 +38,7 @@ object TtsCastStore {
         return config
     }
 
+    @Synchronized
     fun save(bookUrl: String, config: TtsCastConfig) {
         if (bookUrl.isBlank()) return
         cache[bookUrl] = config
@@ -49,6 +51,7 @@ object TtsCastStore {
      * 保留用户已设置的音色与别名：AI 每章都会重新抽角色，
      * 如果直接覆盖，用户手动配好的音色会被立刻抹掉。
      */
+    @Synchronized
     fun mergeSpeakers(bookUrl: String, incoming: List<TtsCastSpeaker>): TtsCastConfig {
         val current = get(bookUrl)
         if (incoming.isEmpty()) return current
@@ -74,6 +77,7 @@ object TtsCastStore {
         return next
     }
 
+    @Synchronized
     fun setSpeakerVoice(bookUrl: String, speakerName: String, voiceId: String): TtsCastConfig {
         val current = get(bookUrl)
         val next = current.copy(
@@ -85,6 +89,7 @@ object TtsCastStore {
         return next
     }
 
+    @Synchronized
     fun setEnabled(bookUrl: String, enabled: Boolean): TtsCastConfig {
         val next = get(bookUrl).copy(enabled = enabled)
         save(bookUrl, next)
@@ -97,6 +102,7 @@ object TtsCastStore {
      * 兜底音色是「用户只配了男女、没逐个配角色」时的第二道防线，
      * 所以它必须能独立设置，不能靠给每个角色挨个填。
      */
+    @Synchronized
     fun setFallbackVoice(bookUrl: String, kind: TtsSpeakerKind, voiceId: String): TtsCastConfig {
         val current = get(bookUrl)
         val next = when (kind) {
@@ -115,6 +121,7 @@ object TtsCastStore {
      * AI 会认错人（把「少年」当成人名、把两个人合成一个），
      * 用户得能手动清理，否则错的名字会永久留在名册里干扰归因。
      */
+    @Synchronized
     fun removeSpeaker(bookUrl: String, speakerName: String): TtsCastConfig {
         val current = get(bookUrl)
         val next = current.copy(speakers = current.speakers.filterNot { it.name == speakerName })
@@ -128,6 +135,7 @@ object TtsCastStore {
      * AI 判错性别的概率不低（尤其配角），而性别直接决定用哪条兜底音色，
      * 所以必须给用户一个改回来的入口。
      */
+    @Synchronized
     fun setSpeakerKind(
         bookUrl: String,
         speakerName: String,
@@ -143,12 +151,22 @@ object TtsCastStore {
         return next
     }
 
+    @Synchronized
     fun clear(bookUrl: String) {
         cache.remove(bookUrl)
         appCtx.putPrefString(prefKey(bookUrl), "")
     }
 
+    /** 标记分析进度时重新读取最新配置，保留分析期间的手动音色修改。 */
+    @Synchronized
+    fun markChapterAnalyzed(bookUrl: String, chapterIndex: Int): TtsCastConfig {
+        val next = get(bookUrl).withChapterAnalyzed(chapterIndex)
+        save(bookUrl, next)
+        return next
+    }
+
     /** 备份恢复后清空内存缓存。 */
+    @Synchronized
     fun invalidate() {
         cache.clear()
     }

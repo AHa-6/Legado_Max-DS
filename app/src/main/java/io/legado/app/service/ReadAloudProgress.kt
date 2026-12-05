@@ -18,6 +18,9 @@ data class ReadAloudProgress(
     val position: Int,
     val total: Int,
     val kind: Kind,
+    /** 文本朗读的字符进度，用于连续时间估算；段落position仍是拖动传送的权威。 */
+    val characterPosition: Int = 0,
+    val characterTotal: Int = 0,
 ) {
 
     init {

@@ -73,6 +73,9 @@ object BookCover {
     /** Toolkit.blur 接受的半径上限。 */
     private const val BLUR_RADIUS_MAX = 25
 
+    /** 详情页显示半径由 24dp 降至 16dp；新旧系统共用同一强度。 */
+    const val BOOK_INFO_BLUR_RADIUS_DP = 16f
+
     private val coverGalleryRepository by lazy { CoverGalleryRepository() }
 
     const val configFileName = "coverRule.json"
@@ -271,9 +274,9 @@ object BookCover {
     /**
      * 加载模糊封面。
      *
-     * [md3Style] 开启详情页降采样；[backdropSize] 是竖屏背景实测像素尺寸，
-     * 传入时先按显示比例裁切，再将显示端 24dp 换算到位图模糊半径。
-     * 不传尺寸的详情页（横屏）保留 384×384、先模糊再裁切和 1500ms 淡入；
+     * [md3Style] 开启详情页降采样；[backdropSize] 是背景实测像素尺寸，
+     * 传入时先按显示比例裁切，再将 [BOOK_INFO_BLUR_RADIUS_DP] 换算到位图半径。
+     * 未传尺寸时保留 384×384、先模糊再裁切和 1500ms 淡入；
      * 其他页面按视图尺寸解码，保持原有模糊行为。位图路径兼容 API 23–30。
      */
     fun loadBlur(
@@ -289,7 +292,7 @@ object BookCover {
             if (md3Style && backdropSize != null) {
                 require(backdropSize.width > 0 && backdropSize.height > 0)
                 // 先限制解码宽，避免窄窗所需半径超过 Toolkit 25px 后被截断成更弱的模糊。
-                val displayRadius = 24f * context.resources.displayMetrics.density
+                val displayRadius = BOOK_INFO_BLUR_RADIUS_DP * context.resources.displayMetrics.density
                 val maxDecodeWidth = (backdropSize.width.toFloat() * BLUR_RADIUS_MAX /
                     displayRadius).toInt().coerceAtLeast(1)
                 val decodeWidth = minOf(BLUR_DECODE_SIZE, maxDecodeWidth)

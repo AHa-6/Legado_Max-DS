@@ -51,6 +51,7 @@ import io.legado.app.utils.setLayout
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.transaction
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.conflate
@@ -367,8 +368,13 @@ class ChangeBookSourceDialog() :
             return
         }
         lifecycleScope.launch {
-            val cachedCount = withContext(IO) {
-                SourceChangeCacheMigrator.cachedChapters(oldBook).size
+            val cachedCount = try {
+                withContext(IO) { SourceChangeCacheMigrator.cachedChapters(oldBook).size }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.put("检查换源缓存失败，继续换源但不迁移缓存\n${e.localizedMessage}", e)
+                0
             }
             if (!isAdded) return@launch
             if (cachedCount <= 0) {

@@ -125,7 +125,7 @@ object TtsCastAnalyzer {
         val questions = collectQuestions(segments, paragraphs)
         if (questions.isEmpty()) {
             // 没有疑问也要记账，否则每次读到这一章都会重新切一遍才发现没事可做
-            TtsCastStore.save(bookUrl, current.withChapterAnalyzed(chapterIndex))
+            TtsCastStore.markChapterAnalyzed(bookUrl, chapterIndex)
             return null
         }
 
@@ -180,8 +180,7 @@ object TtsCastAnalyzer {
 
         // 全批失败时不记账，下次进入这一章还能再试一次
         if (failedChunks < chunks.size) {
-            merged = merged.withChapterAnalyzed(chapterIndex)
-            TtsCastStore.save(bookUrl, merged)
+            merged = TtsCastStore.markChapterAnalyzed(bookUrl, chapterIndex)
         }
 
         return Result(

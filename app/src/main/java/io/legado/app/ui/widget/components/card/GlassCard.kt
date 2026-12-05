@@ -34,6 +34,7 @@ fun GlassCard(
     border: BorderStroke? = null,
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
     content: @Composable () -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
@@ -49,6 +50,7 @@ fun GlassCard(
                 .combinedClickable(
                     onClick = onClick ?: {},
                     onLongClick = onLongClick,
+                    onLongClickLabel = onLongClickLabel,
                 ),
             shape = shape,
             colors = colors,

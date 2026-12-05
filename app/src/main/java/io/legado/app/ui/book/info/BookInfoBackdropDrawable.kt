@@ -179,7 +179,7 @@ class BookInfoBackdropDrawable(
 
     /** 同 [withAlpha]，但取指定基色 —— seedOverlay 段用封面主色，不能用 baseColor */
     private fun withAlphaOf(color: Int, alpha: Float): Int = Color.argb(
-        (alpha * 255f).toInt().coerceIn(0, 255),
+        (alpha * Color.alpha(color)).toInt().coerceIn(0, 255),
         Color.red(color),
         Color.green(color),
         Color.blue(color),

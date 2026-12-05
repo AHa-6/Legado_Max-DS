@@ -182,7 +182,22 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- 主界面 -->
+        <!-- 图标10（折页） -->
+        <activity
+            android:name=".ui.welcome.Launcher10"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/launcher10">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- 图标11（书架） -->
+                <!-- 图标12（墨滴） -->
+                <!-- 图标13（印鉴） -->
+                <!-- 主界面 -->
         <activity
             android:name=".ui.main.MainActivity"
             android:alwaysRetainTaskState="true"

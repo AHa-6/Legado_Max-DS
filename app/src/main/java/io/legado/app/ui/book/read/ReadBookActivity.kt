@@ -78,6 +78,7 @@ import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.ui.book.bookmark.BookmarkDialog
 import io.legado.app.ui.book.changesource.ChangeBookSourceDialog
 import io.legado.app.ui.book.changesource.ChangeChapterSourceDialog
+import io.legado.app.ui.book.info.AiChapterPurifyDialog
 import io.legado.app.ui.book.info.BookInfoActivity
 import io.legado.app.ui.book.read.config.AutoReadDialog
 import io.legado.app.ui.book.read.config.BgTextConfigDialog.Companion.BG_COLOR
@@ -643,29 +644,11 @@ class ReadBookActivity :
                 R.id.menu_reverse_content -> item.isVisible = onLine
                 R.id.menu_del_ruby_tag -> item.isChecked = book.getDelTag(Book.rubyTag)
                 R.id.menu_del_h_tag -> item.isChecked = book.getDelTag(Book.hTag)
-                // 段评缓存入口的判据 hasPersistedData 要 listFiles，不能在
-                // onPrepareOptionsMenu 的 UI 线程做，所以这里只做「同步复位」，
-                // 真正的显示与否交给下面 IO 块决定。复位是必须的：Menu 的 Item
-                // 实例跨次复用，上一本书把它设成 true 之后，换到一本没缓存的书
-                // 若不先清掉，会出现「菜单里有一条点开空空如也」的窗口。
-                R.id.menu_review_cache -> item.isVisible = false
+                // 首次使用也能进入；规则与已存快照在管理页分别说明。
+                R.id.menu_review_cache -> item.isVisible = true
             }
         }
         lifecycleScope.launch {
-            // 段评缓存管理入口：只有这本书确实有缓存时才显示。
-            // 大部分书源没有段评，常显一条永远打不开东西的菜单项只是噪声。
-            // 判据用 hasPersistedData 而不是「目录里有气泡」——后者要解析正文，
-            // 而用户点这个菜单的目的就是来看已经缓存了什么。
-            val bookUrl = book.bookUrl
-            val hasReviewCache = withContext(IO) {
-                ReviewSnapshotStore.hasPersistedData(book)
-            }
-            // 查磁盘是异步的，期间用户可能已经切到别的书。不加这道校验的话，
-            // 上一本书的协程晚到一步，就会把结果写到当前这本书的菜单上。
-            // 注意只跳过这一项，不能用 return@launch——后面还有两项可见性要设。
-            if (ReadBook.book?.bookUrl == bookUrl) {
-                menu.findItem(R.id.menu_review_cache)?.isVisible = hasReviewCache
-            }
             val show = ReadBook.inBookshelf &&
                 withContext(IO) {
                     AppWebDav.isOk
@@ -757,9 +740,16 @@ class ReadBookActivity :
                 item.isChecked = it.getReSegment()
                 ReadBook.loadContent(false)
             }
-            // 段评缓存管理：入口只在本书确实有快照时可见（见 upMenu），
-            // 这里再加一层判空，避免菜单状态过期后点进来空弹窗。
+            R.id.menu_ai_chat -> ReadBook.book?.let { book ->
+                binding.readMenu.runMenuOut()
+                AiChatActivity.start(this, "当前书：《${book.name}》，作者：${book.author}")
+            }
+            R.id.menu_ai_purify -> ReadBook.book?.let { book ->
+                binding.readMenu.runMenuOut()
+                showDialogFragment(AiChapterPurifyDialog.newInstance(book, ReadBook.durChapterIndex))
+            }
             R.id.menu_review_cache -> ReadBook.book?.let {
+                binding.readMenu.runMenuOut()
                 showDialogFragment(ReviewCacheDialog(it))
             }
 
@@ -1850,7 +1840,9 @@ class ReadBookActivity :
             ReadAloud.stop(this)
             lifecycleScope.launch {
                 withContext(IO) {
-                    ReadBook.book?.migrateTo(book, toc)
+                    ReadBook.book?.let { oldBook ->
+                        io.legado.app.help.book.SourceChangeCacheMigrator.migrateBook(oldBook, book, toc)
+                    }
                     book.removeType(BookType.updateError)
                     ReadBook.book?.delete()
                     appDb.bookDao.insert(book)
@@ -2177,13 +2169,22 @@ class ReadBookActivity :
     override fun onClickReview(reviewKey: String) {
         val book = ReadBook.book ?: return
         val source = ReadBook.bookSource ?: return
+        val chapterIndex = ReadBook.durChapterIndex
         Coroutine.async(lifecycleScope, IO) {
-            val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, ReadBook.durChapterIndex)
+            val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, chapterIndex)
                 ?: return@async
-            val snapshot = ReviewSnapshotStore.get(book, chapter.url, reviewKey)
+            val snapshot = try {
+                ReviewSnapshotStore.get(book, chapter.url, reviewKey)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.put("评论快照读取失败，尝试在线评论", e)
+                withContext(Main) { toastOnUi(R.string.review_cache_read_fallback) }
+                null
+            }
             if (snapshot != null && snapshot.isRenderable) {
                 withContext(Main) {
-                    showSnapshot(snapshot, source)
+                    showSnapshot(snapshot, source, book.bookUrl)
                 }
             } else {
                 // 没有快照：交回书源。result 传 reviewKey——真实点击时它是气泡的 src，
@@ -2211,7 +2212,7 @@ class ReadBookActivity :
      * 快照里记录的真实地址——这样页面里的相对路径资源、`location.href` 判断、
      * 以及「在浏览器中打开」之类的按钮都还指向正确的站点。
      */
-    private fun showSnapshot(snapshot: ReviewSnapshot, source: BookSource) {
+    private fun showSnapshot(snapshot: ReviewSnapshot, source: BookSource, bookUrl: String) {
         showDialogFragment(
             BottomWebViewDialog(
                 sourceKey = source.getKey(),
@@ -2219,6 +2220,7 @@ class ReadBookActivity :
                 url = snapshot.url,
                 html = snapshot.html,
                 title = snapshot.chapterTitle.ifBlank { snapshot.title },
+                reviewResourceBookUrl = bookUrl,
             )
         )
     }

@@ -60,7 +60,7 @@ data class TtsVoice(
     val extra: JsonObject? = null,
 )
 
-/** 合成参数（0~100 的相对值，由脚本按引擎自己的协议换算）。 */
+/** 合成参数（0~100 的相对值，50 表示默认速度/音量/音调，由脚本换算为引擎协议）。 */
 data class TtsSynthesisParams(
     val speed: Int = 50,
     val volume: Int = 50,
@@ -129,4 +129,6 @@ data class TtsScriptRequest(
     /** 从响应 JSON 里取音频的路径（如 `audioContent`），为空表示响应体本身就是音频 */
     val audioPath: String? = null,
     val contentType: String? = null,
+    /** 请求体 MIME，与返回音频的 [contentType] 分开。 */
+    val requestContentType: String? = null,
 )

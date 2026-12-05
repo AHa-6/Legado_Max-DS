@@ -109,7 +109,7 @@ class BookshelfViewModel(application: Application) : BaseViewModel(application) 
                     val dbBook = appDb.bookDao.getBook(it.name, it.author)
                     if (dbBook != null) {
                         val toc = WebBook.getChapterListAwait(bookSource, it).getOrThrow()
-                        dbBook.migrateTo(it, toc)
+                        io.legado.app.help.book.SourceChangeCacheMigrator.migrateBook(dbBook, it, toc)
                         appDb.bookDao.insert(it)
                         appDb.bookChapterDao.insert(*toc.toTypedArray())
                     } else {

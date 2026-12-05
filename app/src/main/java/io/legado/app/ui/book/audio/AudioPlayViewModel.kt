@@ -104,7 +104,9 @@ class AudioPlayViewModel(application: Application) : BaseViewModel(application) 
 
     fun changeTo(source: BookSource, book: Book, toc: List<BookChapter>) {
         execute {
-            AudioPlay.book?.migrateTo(book, toc)
+            AudioPlay.book?.let { oldBook ->
+                io.legado.app.help.book.SourceChangeCacheMigrator.migrateBook(oldBook, book, toc)
+            }
             book.removeType(BookType.updateError)
             AudioPlay.book?.delete()
             appDb.bookDao.insert(book)

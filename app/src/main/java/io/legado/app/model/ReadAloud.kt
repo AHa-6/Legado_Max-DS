@@ -11,6 +11,8 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.help.book.isAudio
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.tts.TtsEngineStore
+import io.legado.app.help.tts.TtsCacheParams
 import io.legado.app.service.BaseReadAloudService
 import io.legado.app.service.AudioPlayService
 import io.legado.app.model.AudioPlay
@@ -26,21 +28,26 @@ import io.legado.app.utils.toastOnUi
 import splitties.init.appCtx
 
 object ReadAloud {
-    private var aloudClass: Class<*> = getReadAloudClass()
     val ttsEngine get() = ReadBook.book?.getTtsEngine() ?: AppConfig.ttsEngine
     var httpTTS: HttpTTS? = null
+    private var aloudClass: Class<*> = getReadAloudClass()
 
     /**
      * 获取朗读服务�?
      * @return 服务�?
      */
     private fun getReadAloudClass(): Class<*> {
+        httpTTS = null
+        val selectedBook = ReadBook.book
+        val usesBuiltin = selectedBook?.let { TtsCacheParams.kind(it) == TtsCacheParams.Kind.BUILTIN }
+            ?: TtsEngineStore.isBuiltinEnabled()
+        if (usesBuiltin) return HttpReadAloudService::class.java
         val ttsEngine = ttsEngine
         if (ttsEngine.isNullOrBlank()) {
             return TTSReadAloudService::class.java
         }
         if (StringUtils.isNumeric(ttsEngine)) {
-            httpTTS = appDb.httpTTSDao.get(ttsEngine.toLong())
+            httpTTS = ttsEngine.toLongOrNull()?.let { appDb.httpTTSDao.get(it) }
             if (httpTTS != null) {
                 return HttpReadAloudService::class.java
             }
@@ -69,6 +76,8 @@ object ReadAloud {
         pageIndex: Int = ReadBook.durPageIndex,
         startPos: Int = 0
     ) {
+        // 首次进入或修改引擎后重新解析，不能沿用 object 初始化时的系统TTS路由。
+        if (!BaseReadAloudService.isRun) aloudClass = getReadAloudClass()
         val intent = Intent(context, aloudClass)
         intent.action = IntentAction.play
         intent.putExtra("play", play)
@@ -240,7 +249,12 @@ object ReadAloud {
      * 此时用共享的文本位置回退，保证面板不会因为「刚停止」而空白。
      */
     fun progressForSelectedEngine(): ReadAloudProgress? {
-        BaseReadAloudService.readAloudProgress?.let { return it }
+        BaseReadAloudService.readAloudProgress
+            ?.takeIf {
+                BaseReadAloudService.isActiveBook(ReadBook.book?.bookUrl) &&
+                    isProgressForSelectedEngine(it)
+            }
+            ?.let { return it }
         val book = ReadBook.book ?: return null
         val chapter = ReadBook.curTextChapter ?: return null
         if (book.isAudio) {
@@ -263,11 +277,14 @@ object ReadAloud {
         val chapterPosition = book.durChapterPos
         val position = paragraphs.indexOfLast { chapterPosition >= it.chapterPosition }
             .coerceAtLeast(0)
+        val characterTotal = chapter.getContent().length
         return ReadAloudProgress(
             chapterIndex = chapter.chapter.index,
             position = position.coerceIn(0, paragraphs.lastIndex),
             total = paragraphs.size,
             kind = ReadAloudProgress.Kind.PARAGRAPH,
+            characterPosition = chapterPosition.coerceIn(0, characterTotal),
+            characterTotal = characterTotal,
         )
     }
 

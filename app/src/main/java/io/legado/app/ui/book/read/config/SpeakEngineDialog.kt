@@ -16,6 +16,7 @@ import io.legado.app.base.adapter.ItemViewHolder
 import io.legado.app.base.adapter.RecyclerAdapter
 import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
+import io.legado.app.data.repository.TtsPickerRepository
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.databinding.DialogEditTextBinding
 import io.legado.app.databinding.DialogRecyclerViewBinding
@@ -23,6 +24,7 @@ import io.legado.app.databinding.ItemHttpTtsBinding
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.tts.TtsEngineStore
+import io.legado.app.help.tts.TtsCacheParams
 import io.legado.app.help.source.SourceRecycleBinHelp
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.lib.dialogs.alert
@@ -57,6 +59,9 @@ import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -66,14 +71,18 @@ import java.io.File
 class SpeakEngineDialog() : BaseDialogFragment(R.layout.dialog_recycler_view),
     Toolbar.OnMenuItemClickListener {
 
+    constructor(book: io.legado.app.data.entities.Book) : this() {
+        arguments = Bundle().apply { putParcelable("book", book) }
+    }
+
     private val binding by viewBinding(DialogRecyclerViewBinding::bind)
     private val viewModel: SpeakEngineViewModel by viewModels()
     private val ttsUrlKey = "ttsUrlKey"
     private val adapter by lazy { Adapter(requireContext()) }
-    private var ttsEngine: String? = ReadAloud.ttsEngine
+    private var currentBook: io.legado.app.data.entities.Book? = null
+    private var ttsEngine: String? = null
+    private var selectedBuiltin = false
     private val sysTtsViews = arrayListOf<RadioButton>()
-    private val callBack: CallBack?
-        get() = parentFragment as? CallBack ?: (activity as? CallBack)
     private var currentSelect = -1
     private val importDocResult = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->
@@ -92,6 +101,14 @@ requireContext().sendToClip(text)
     }
 
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        @Suppress("DEPRECATION")
+        val argumentBook = arguments?.getParcelable<io.legado.app.data.entities.Book>("book")
+        currentBook = if (argumentBook == null) ReadBook.book else {
+            ReadBook.book?.takeIf { it.bookUrl == argumentBook.bookUrl } ?: argumentBook
+        }
+        ttsEngine = TtsCacheParams.engineSelection(currentBook)
+            .takeUnless { it == TtsEngineStore.BOOK_ENGINE_SELECTION } ?: AppConfig.ttsEngine
+        selectedBuiltin = TtsCacheParams.kind(currentBook) == TtsCacheParams.Kind.BUILTIN
         initView()
         initMenu()
         initData()
@@ -109,21 +126,17 @@ requireContext().sendToClip(text)
                 ivEdit.gone()
                 ivMenuDelete.gone()
                 labelSys.visible()
-                cbName.text = "系统默认"
+                cbName.text = getString(R.string.tts_picker_system_default)
                 cbName.tag = ""
-                cbName.isChecked = ttsEngine == null || ttsEngine!!.isJsonObject()
+                cbName.isChecked = !selectedBuiltin && (ttsEngine == null || ttsEngine!!.isJsonObject()
                         && GSON.fromJsonObject<SelectItem<String>>(ttsEngine)
-                    .getOrNull()?.value.isNullOrEmpty()
+                            .getOrNull()?.value.isNullOrEmpty())
                 cbName.setOnClickListener {
-                    upTts(GSON.toJson(SelectItem("系统默认", "")))
+                    upTts(GSON.toJson(SelectItem(getString(R.string.tts_picker_system_default), "")))
                 }
             }
         }
-        // ── 内置脚本引擎（微软翻译）──────────────────────────────────
-        //
-        // 它不是一个「选择项」，而是一个**开关**：开启后朗读走内置引擎，
-        // 与用户在下面选的 httpTts / 系统 TTS 互斥。
-        // 放在列表最上面是因为它是零配置可用的默认方案 —— 新用户不需要先去找书源。
+        // 内置项的启用范围在保存时决定：书级使用哨兵值，全局沿用原开关。
         adapter.addHeaderView {
             ItemHttpTtsBinding.inflate(layoutInflater, recyclerView, false).apply {
                 sysTtsViews.add(cbName)
@@ -132,25 +145,9 @@ requireContext().sendToClip(text)
                 labelSys.visible()
                 cbName.setText(getString(R.string.tts_builtin_microsoft))
                 cbName.tag = TtsEngineStore.MICROSOFT_TRANSLATOR_ID
-                cbName.isChecked = TtsEngineStore.isBuiltinEnabled()
+                cbName.isChecked = selectedBuiltin
                 cbName.setOnClickListener {
-                    val next = !TtsEngineStore.isBuiltinEnabled()
-                    TtsEngineStore.setBuiltinEnabled(next)
-                    if (next) {
-                        // 启用内置引擎时把 httpTts 选择清掉：两者同时「选中」会让
-                        // 上面那段互斥逻辑看起来没生效，实际播放却走内置分支。
-                        //
-                        // 必须传合法的 `SelectItem` JSON 而不是空串：`upTts` 内部用
-                        // `GSON.fromJsonObject<SelectItem<String>>(tts)` 解析后比对 tag，
-                        // 空串会解析失败、返回 null，结果是所有单选项都变成未选中，
-                        // 连「系统默认」都不再高亮 —— 看上去像整个列表坏了。
-                        upTts(GSON.toJson(SelectItem("系统默认", "")))
-                    } else {
-                        // 关闭内置引擎：保持当前 httpTts 选择不变，按原逻辑刷新高亮
-                        upTts(ttsEngine ?: GSON.toJson(SelectItem("系统默认", "")))
-                    }
-                    callBack?.upSpeakEngineSummary()
-                    dismissAllowingStateLoss()
+                    upTts(ttsEngine ?: GSON.toJson(SelectItem(getString(R.string.tts_picker_system_default), "")), builtin = true)
                 }
             }
         }
@@ -163,7 +160,7 @@ requireContext().sendToClip(text)
                     labelSys.visible()
                     cbName.text = engine.label
                     cbName.tag = engine.name
-                    cbName.isChecked = GSON.fromJsonObject<SelectItem<String>>(ttsEngine)
+                    cbName.isChecked = !selectedBuiltin && GSON.fromJsonObject<SelectItem<String>>(ttsEngine)
                         .getOrNull()?.value == cbName.tag
                     cbName.setOnClickListener {
                         upTts(GSON.toJson(SelectItem(engine.label, engine.name)))
@@ -173,24 +170,63 @@ requireContext().sendToClip(text)
         }
         tvFooterLeft.setText(R.string.book)
         tvFooterLeft.visible()
-        tvFooterLeft.setOnClickListener {
-            ReadBook.book?.setTtsEngine(ttsEngine)
-            callBack?.upSpeakEngineSummary()
-            ReadAloud.upReadAloudClass()
-            dismissAllowingStateLoss()
-        }
+        tvFooterLeft.isEnabled = currentBook != null
+        tvFooterLeft.setOnClickListener { saveSelection(global = false) }
         tvOk.setText(R.string.general)
         tvOk.visible()
-        tvOk.setOnClickListener {
-            ReadBook.book?.setTtsEngine(null)
-            AppConfig.ttsEngine = ttsEngine
-            callBack?.upSpeakEngineSummary()
-            ReadAloud.upReadAloudClass()
-            dismissAllowingStateLoss()
-        }
+        tvOk.setOnClickListener { saveSelection(global = true) }
         tvCancel.visible()
         tvCancel.setOnClickListener {
             dismissAllowingStateLoss()
+        }
+    }
+
+    private var savingSelection = false
+
+    private fun saveSelection(global: Boolean) {
+        if (savingSelection) return
+        savingSelection = true
+        isCancelable = false
+        binding.tvFooterLeft.isEnabled = false
+        binding.tvOk.isEnabled = false
+        val targetBook = currentBook
+        val selection = ttsEngine
+        val builtin = selectedBuiltin
+        // Fragment 作为手动 DI 组装入口，沿用原选择串和书级/全局语义。
+        val database = appDb
+        val repository = TtsPickerRepository(
+            bookDao = database.bookDao,
+            chapterDao = database.bookChapterDao,
+            httpTtsDao = database.httpTTSDao,
+            database = database,
+            fallbackBook = targetBook,
+        )
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                repository.saveLegacySelection(targetBook?.bookUrl, selection, builtin, global)
+                val affectsCurrent = targetBook?.bookUrl == ReadBook.book?.bookUrl ||
+                    (global && ReadBook.book?.getTtsEngine() == null)
+                if (affectsCurrent) {
+                    withContext(Dispatchers.IO) { ReadAloud.upReadAloudClass() }
+                }
+                notifyTtsEngineSummary()
+                parentFragmentManager.setFragmentResult(TtsEnginePickerDialog.RESULT_KEY, Bundle())
+                activity?.toastOnUi(getString(R.string.tts_picker_saved))
+                dismissAllowingStateLoss()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                AppLog.put("朗读引擎选择保存失败", error)
+                activity?.toastOnUi(getString(R.string.tts_picker_error,
+                    error.localizedMessage ?: error.javaClass.simpleName))
+            } finally {
+                savingSelection = false
+                isCancelable = true
+                view?.let {
+                    binding.tvFooterLeft.isEnabled = currentBook != null
+                    binding.tvOk.isEnabled = true
+                }
+            }
         }
     }
 
@@ -294,11 +330,14 @@ requireContext().sendToClip(text)
         }
     }
 
-    private fun upTts(tts: String) {
+    private fun upTts(tts: String, builtin: Boolean = false) {
+        selectedBuiltin = builtin
         ttsEngine = tts
         sysTtsViews.forEach {
-            val isChecked = GSON.fromJsonObject<SelectItem<String>>(ttsEngine)
-                .getOrNull()?.value == it.tag
+            val isChecked = if (it.tag == TtsEngineStore.MICROSOFT_TRANSLATOR_ID) selectedBuiltin else {
+                !selectedBuiltin && GSON.fromJsonObject<SelectItem<String>>(ttsEngine)
+                    .getOrNull()?.value == it.tag
+            }
             if (isChecked) {
                 currentSelect = -1
             }
@@ -322,7 +361,7 @@ requireContext().sendToClip(text)
         ) {
             binding.apply {
                 cbName.text = item.name
-                val isChecked = item.id.toString() == ttsEngine
+                val isChecked = !selectedBuiltin && item.id.toString() == ttsEngine
                 if (isChecked) {
                     currentSelect = holder.layoutPosition - getHeaderCount()
                 }

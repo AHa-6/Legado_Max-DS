@@ -219,6 +219,7 @@ class TextActionMenu(private val context: Context, private val callBack: CallBac
                 R.id.menu_replace -> R.drawable.ic_cfg_replace
                 R.id.menu_copy -> R.drawable.ic_copy
                 R.id.menu_bookmark -> R.drawable.ic_bookmark
+                R.id.menu_ask_ai -> R.drawable.ic_ai_chat_suggestion
                 R.id.menu_aloud -> R.drawable.ic_read_aloud
                 R.id.menu_dict -> R.drawable.ic_translate
                 R.id.menu_share_image -> R.drawable.ic_image

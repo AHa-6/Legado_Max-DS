@@ -60,6 +60,7 @@ object TextMenuConfig {
         MenuItemInfo("menu_replace", R.id.menu_replace, R.string.replace),
         MenuItemInfo("menu_copy", R.id.menu_copy, android.R.string.copy),
         MenuItemInfo("menu_bookmark", R.id.menu_bookmark, R.string.bookmark),
+        MenuItemInfo("menu_ask_ai", R.id.menu_ask_ai, R.string.ask_ai),
         MenuItemInfo("menu_aloud", R.id.menu_aloud, R.string.read_aloud),
         MenuItemInfo("menu_dict", R.id.menu_dict, R.string.dict),
         MenuItemInfo("menu_share_image", R.id.menu_share_image, R.string.share_note_menu),

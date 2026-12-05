@@ -348,7 +348,9 @@ class AudioPlayActivity :
             AudioPlay.stop()
             lifecycleScope.launch {
                 withContext(IO) {
-                    AudioPlay.book?.migrateTo(book, toc)
+                    AudioPlay.book?.let { oldBook ->
+                        io.legado.app.help.book.SourceChangeCacheMigrator.migrateBook(oldBook, book, toc)
+                    }
                     book.removeType(BookType.updateError)
                     AudioPlay.book?.delete()
                     appDb.bookDao.insert(book)

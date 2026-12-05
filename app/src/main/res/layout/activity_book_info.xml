@@ -1,73 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
-    android:layout_height="match_parent"
-    android:orientation="vertical">
+    android:layout_height="match_parent">
 
-    <!-- 模糊封面。高度固定 480dp（md3 `BookInfoBackdrop` 的 `height(480.dp)`），
-         不要写 match_parent：centerCrop 会把封面按整屏高度放大，可见区域只剩封面的
-         一小块放大图，模糊后往往塌成一两种颜色，完全看不出「封面弥散进页面」。
-         480dp 下缩放比接近「按宽度铺满」，能看到封面的色块构成，与 md3 观感一致。
-         高度够不够安全：内容区 ll_content_bg 从头部底边往下是不透明底色，
-         头部本身远低于 480dp，因此 480dp 之外不会被看到。 -->
+    <!-- 与 MD3 一致：480dp 背景、整张封面居中裁切，模糊只在一个层级执行。 -->
     <ImageView
         android:id="@+id/bg_book"
         android:layout_width="match_parent"
         android:layout_height="480dp"
-        android:contentDescription="@string/bg_image"
+        android:importantForAccessibility="no"
         android:scaleType="centerCrop"
         app:layout_constraintTop_toTopOf="parent" />
 
-    <!-- 整页蒙层改由 Activity 运行时绘制（BookInfoBackdropDrawable，md3 曲线渐变）。
-         这里必须留空：静态 drawable 有三个硬伤——① XML gradient 只有三个色标，画不出
-         md3 那条「先平后陡」的曲线，观感是均匀磨砂；② 没有 night 变体，深色主题下浅字压
-         浅底不可读；③ 基色无法跟随「整页跟随封面取色」实时变化。
-         渐变按 md3 的 `fillMaxSize()` 铺满整屏（2026-11-18 起不再收口到头部底边）。
-         蒙层必须盖住 bg_book，所以仍在 vw_bg 这一层，只是由代码上色。 -->
     <androidx.coordinatorlayout.widget.CoordinatorLayout
         android:id="@+id/vw_bg"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="@android:color/transparent"
-        android:orientation="vertical">
-        <!-- 保留 TitleBar 的菜单宿主；折叠几何由详情页独立控制。 -->
-        <com.google.android.material.appbar.AppBarLayout
-            android:id="@+id/book_info_app_bar"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:background="@android:color/transparent"
-            android:stateListAnimator="@null"
-            app:elevation="0dp"
-            app:liftOnScroll="false">
-
-            <com.google.android.material.appbar.CollapsingToolbarLayout
-                android:id="@+id/book_info_collapsing_bar"
-                android:layout_width="match_parent"
-                android:layout_height="112dp"
-                android:minHeight="64dp"
-                android:background="@android:color/transparent"
-                app:layout_scrollFlags="scroll|exitUntilCollapsed|snap"
-                app:titleEnabled="false">
-
-                <io.legado.app.ui.widget.TitleBar
-                    android:id="@+id/title_bar"
-                    android:layout_width="match_parent"
-                    android:layout_height="64dp"
-                    android:layout_gravity="top"
-                    app:fitStatusBar="false"
-                    app:pillActionItems="true"
-                    app:skipTopBarConfig="true"
-                    app:layout_collapseMode="pin" />
-            </com.google.android.material.appbar.CollapsingToolbarLayout>
-        </com.google.android.material.appbar.AppBarLayout>
+        android:background="@android:color/transparent">
 
         <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
             android:id="@+id/refresh_layout"
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            app:layout_behavior="@string/appbar_scrolling_view_behavior">
+            android:layout_height="match_parent">
 
             <io.legado.app.ui.widget.NoChildScrollNestedScrollView
                 android:id="@+id/scroll_view"
@@ -76,107 +31,72 @@
                 android:fillViewport="true"
                 android:fitsSystemWindows="false"
                 android:focusable="true"
-                android:padding="0dp"
                 android:scrollbarStyle="outsideOverlay"
                 android:scrollbars="vertical">
 
+                <!-- 顶部避让由控制器按状态栏 + 64dp 按钮区写入，并随内容一起滚走。 -->
                 <LinearLayout
+                    android:id="@+id/book_info_scroll_content"
                     android:layout_width="match_parent"
-                    android:layout_height="match_parent"
+                    android:layout_height="wrap_content"
                     android:orientation="vertical">
 
                     <RelativeLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp">
-                        <!-- 头部改为 Compose（BookInfoHeader）：封面左置，右侧书名/作者，
-                             下面分类胶囊行。版式取自 md3 详情页，信息密度比「封面独占一行 +
-                             下面再堆文字」更高。
-                             必须留在 ll_content_bg 之外：那一层有不透明 @color/background，
-                             套进去会挡住 bg_book 的模糊封面。文字色因此固定走
-                             BookInfoOnBackdrop（浅色），与这层暗底匹配，不随主题翻深色。
-                             注意 layout-land 仍是旧版 View 头部，故本 id 只在竖屏存在，
-                             Activity 侧对 iv_cover_c/iv_cover/tv_name/lb_kind 一律用安全调用。 -->
+
                         <androidx.compose.ui.platform.ComposeView
                             android:id="@+id/compose_header"
                             android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_alignParentStart="true" />
+                            android:layout_height="wrap_content" />
 
-                        <!-- 弧形装饰已移除（用户反馈「弧形遮罩仍存在」）。
-                             弧是「拱形 + 下方实心块」，实心块本身就是一块不透明色，天生
-                             与渐变打架：它盖住渐变末段，拱顶又让过渡线与实际底色错位，
-                             看上去永远像多贴了一块色板。
-                             改用 md3 的纯渐变方案：渐变做在 Compose 头部内部
-                             （BookInfoHeaderWithBackdrop），从透明收到不透明内容底色，
-                             没有形状参与，也就不存在接缝和遮挡。 -->
+                        <!-- 72dp 与 BookInfoHeaderBottomPadding(80dp)联动，颜色只能运行时设置。 -->
+                        <View
+                            android:id="@+id/vw_backdrop_fade"
+                            android:layout_width="match_parent"
+                            android:layout_height="72dp"
+                            android:layout_alignBottom="@id/compose_header"
+                            android:importantForAccessibility="no" />
                     </RelativeLayout>
+
                     <LinearLayout
                         android:id="@+id/ll_content_bg"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:background="@color/background"
+                        android:layout_weight="1"
                         android:orientation="vertical">
 
-                        <!-- 正文区已整体 Compose 化（2026-11-17 用户「先统一」）。
-
-                             此前这里是 6 个并列的 View 子节点：compose_actions / ll_info
-                             （内含 compose_info_rows + tv_intro_container）/ ll_author_other_works
-                             / v_spacer_fab / v_spacer_bottom。四块 Compose 内容各占一个
-                             ComposeView，中间夹着三层 LinearLayout 壳，导致 MaterialTheme 只能
-                             覆盖单块、Activity 还要逐层 setBackgroundColor，而「整页跟随封面取色」
-                             也因此做不成（Compose 的 colorScheme 管不到 View）。
-
-                             现在只剩一个 compose_body，由 BookInfoBody 用 Column 排出全部区块。
-                             简介（TextView / WebView 四分支）与「作者其他作品」（RecyclerView +
-                             SearchAdapter）的渲染逻辑一行没动，改用 AndroidView 作为叶子挂进来。
-
-                             保留 ll_content_bg 这一层而不是连它一起删，有两个实际原因：
-                             ① `@color/background` 的不透明底色挂在这里，是页级渐变
-                                （BookInfoBackdropDrawable）之后的最终底色。渐变按 md3
-                                铺满整屏（2026-11-18 起不再「收口到头部底边」），
-                                这一层的底色由 BookInfoBody 运行时同步成同一个 surface，
-                                两者同源，交界处无色阶差；
-                             ② 下面那个 v_spacer_bottom（0dp + weight=1）负责「内容不满屏时把
-                                内容区撑满整屏」，这是 View 的权重语义，Compose 的 wrap_content
-                                里没有等价物。 -->
                         <androidx.compose.ui.platform.ComposeView
                             android:id="@+id/compose_body"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content" />
 
-                        <!-- 内容不满屏时把 ll_content_bg 撑满整屏，避免下方露出 bg_book 的模糊封面。
-                             必须留在 View 层：Compose 里没有「吃掉剩余空间」的权重语义
-                             （fillMaxHeight 会把滚动内容也钉死）。 -->
                         <View
                             android:id="@+id/v_spacer_bottom"
                             android:layout_width="match_parent"
                             android:layout_height="0dp"
                             android:layout_weight="1" />
-
                     </LinearLayout>
-
                 </LinearLayout>
-
             </io.legado.app.ui.widget.NoChildScrollNestedScrollView>
-
         </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
+        <!-- 透明菜单宿主覆盖在滚动内容上：只有独立按钮有表面，不再绘制折叠白条。 -->
+        <io.legado.app.ui.widget.TitleBar
+            android:id="@+id/title_bar"
+            android:layout_width="match_parent"
+            android:layout_height="64dp"
+            android:layout_gravity="top"
+            android:background="@android:color/transparent"
+            android:stateListAnimator="@null"
+            app:elevation="0dp"
+            app:fitStatusBar="false"
+            app:liftOnScroll="false"
+            app:pillActionItems="true"
+            app:skipTopBarConfig="true" />
     </androidx.coordinatorlayout.widget.CoordinatorLayout>
 
-    <!-- 悬浮阅读按钮（md3 的 `ExtendedFloatingActionButton`，用户主清单第 2 条：
-         「md3 的阅读按钮为悬浮的」）。
-
-         2026-11-17 从底部条改成真正的悬浮层：
-         - 位置：从 `vw_bg` 内移到这里，成为 `ConstraintLayout` 的直接子元素，
-           声明在 `vw_bg` 之后 → 绘制在上层，浮在滚动内容之上；
-         - 尺寸：`wrap_content` × `wrap_content` + 右下约束。**不能**再用
-           `match_parent` 宽：那样会在底部铺出一条不可滚动的触摸带，把页面滑动手势吃掉；
-         - 背景：透明。旧实现是 `@color/background_menu` 的整条底色 + 上方 1px 分隔线，
-           那是「底栏」而不是「悬浮」；分隔线一并删除，否则有悬浮按钮还压着一条栏线；
-         - 导航栏避让：Activity 里 `flAction.applyNavigationBarPadding(withInitialPadding = true)`
-           原样保留 —— 现在它给的是这颗按钮的 bottom padding，三键导航下按钮不会压到导航键。
-         横屏 layout-land 仍是旧的双按钮条，未受影响。 -->
     <LinearLayout
         android:id="@+id/fl_action"
         android:layout_width="wrap_content"
@@ -190,7 +110,5 @@
             android:id="@+id/compose_action_bar"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content" />
-
     </LinearLayout>
-
 </androidx.constraintlayout.widget.ConstraintLayout>

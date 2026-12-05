@@ -9,6 +9,7 @@ import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
+import android.os.Looper
 import android.util.Base64
 import android.util.TypedValue
 import android.view.Gravity
@@ -41,6 +42,7 @@ import io.legado.app.data.entities.BaseSource
 import io.legado.app.databinding.DialogWebViewBinding
 import io.legado.app.help.WebCacheManager
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.review.ReviewSnapshotResourceStore
 import io.legado.app.help.webView.PooledWebView
 import io.legado.app.help.webView.WebJsExtensions
 import io.legado.app.help.webView.WebJsExtensions.Companion.JS_INJECTION
@@ -93,6 +95,8 @@ import java.net.URLDecoder
 import java.util.Date
 import androidx.core.graphics.createBitmap
 
+private const val ARG_REVIEW_RESOURCE_BOOK_URL = "reviewResourceBookUrl"
+
 class BottomWebViewDialog() :
     BottomSheetDialogFragment(R.layout.dialog_web_view),
     WebJsExtensions.Callback {
@@ -105,6 +109,7 @@ class BottomWebViewDialog() :
         preloadJs: String? = null,
         config: String? = null,
         title: String? = null,
+        reviewResourceBookUrl: String? = null,
     ) : this() {
         arguments = Bundle().apply {
             putString("sourceKey", sourceKey)
@@ -114,6 +119,7 @@ class BottomWebViewDialog() :
             putString("preloadJs", preloadJs)
             putString("config", config)
             putString("title", title)
+            putString(ARG_REVIEW_RESOURCE_BOOK_URL, reviewResourceBookUrl)
         }
     }
 
@@ -844,6 +850,14 @@ class BottomWebViewDialog() :
             request: WebResourceRequest,
         ): WebResourceResponse? {
             val url = request.url.toString()
+            if (
+                request.url.scheme.equals(
+                    ReviewSnapshotResourceStore.RESOURCE_SCHEME,
+                    ignoreCase = true,
+                )
+            ) {
+                return interceptReviewResource(request.url)
+            }
             if (request.isForMainFrame) {
                 if (!preloadJs.isNullOrEmpty()) {
                     jsInjected = false
@@ -865,6 +879,42 @@ class BottomWebViewDialog() :
             }
             return super.shouldInterceptRequest(view, request)
         }
+
+        private fun interceptReviewResource(uri: Uri): WebResourceResponse {
+            val key = ReviewSnapshotResourceStore.keyFromReference(uri.toString())
+            if (key == null ||
+                uri.host != key ||
+                uri.userInfo != null ||
+                uri.port != -1 ||
+                !uri.encodedPath.isNullOrEmpty() ||
+                uri.query != null ||
+                uri.fragment != null ||
+                Looper.myLooper() == Looper.getMainLooper()
+            ) {
+                return emptyReviewResourceResponse()
+            }
+
+            val bookUrl = arguments?.getString(ARG_REVIEW_RESOURCE_BOOK_URL)
+                ?.takeIf(String::isNotBlank)
+                ?: return emptyReviewResourceResponse()
+            val resource = try {
+                val book = appDb.bookDao.getBook(bookUrl) ?: return emptyReviewResourceResponse()
+                ReviewSnapshotResourceStore.open(book, key) ?: return emptyReviewResourceResponse()
+            } catch (_: Exception) {
+                return emptyReviewResourceResponse()
+            }
+            return WebResourceResponse(resource.mimeType, null, resource.inputStream)
+        }
+
+        private fun emptyReviewResourceResponse(): WebResourceResponse = WebResourceResponse(
+            "application/octet-stream",
+            null,
+            404,
+            "Not Found",
+            emptyMap(),
+            ByteArrayInputStream(ByteArray(0)),
+        )
+
         private val webCookieManager by lazy { android.webkit.CookieManager.getInstance() }
         private suspend fun getModifiedContentWithJs(url: String, request: WebResourceRequest): WebResourceResponse? {
             try {

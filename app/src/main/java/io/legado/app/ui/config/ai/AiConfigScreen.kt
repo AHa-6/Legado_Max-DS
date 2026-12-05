@@ -40,10 +40,9 @@ import io.legado.app.R
 import io.legado.app.data.entities.ai.AiModelConfig
 import io.legado.app.data.entities.ai.AiModelRef
 import io.legado.app.data.entities.ai.AiProviderConfig
-import io.legado.app.help.ai.AiChatService
 import io.legado.app.help.ai.AiConfigStore
+import io.legado.app.help.ai.ChatModelPicker
 import io.legado.app.ui.theme.pageCardContainerColor
-import kotlinx.coroutines.launch
 
 /**
  * AI 设置页。
@@ -63,151 +62,180 @@ internal fun AiConfigScreen(
     modifier: Modifier = Modifier,
     onToast: (String) -> Unit,
 ) {
-    // providers 只是触发重组用的版本号，真实数据始终从 store 现取，
-    // 免得两处状态各自演化后不同步
-    var revision by remember { mutableStateOf(0) }
-    val providers = remember(revision) { AiConfigStore.all() }
     val scope = rememberCoroutineScope()
+    val state = remember(scope) { AiConfigState(scope, onToast) }
+    with(state) {
+        val providers = remember(revision) { AiConfigStore.all() }
 
-    var editingProvider by remember { mutableStateOf<AiProviderConfig?>(null) }
-    var showProviderDialog by remember { mutableStateOf(false) }
-    var editingModelTarget by remember { mutableStateOf<String?>(null) }
-    var editingModel by remember { mutableStateOf<AiModelConfig?>(null) }
-    var testingRef by remember { mutableStateOf<AiModelRef?>(null) }
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        AiSectionTitle(stringResource(R.string.ai_provider_section))
-        AiCard {
-            if (providers.isEmpty()) {
-                AiEmptyHint(stringResource(R.string.ai_provider_empty))
-            } else {
-                providers.forEachIndexed { index, provider ->
-                    AiProviderRow(
-                        provider = provider,
-                        showDivider = index != providers.lastIndex,
-                        onEdit = {
-                            editingProvider = provider
-                            showProviderDialog = true
-                        },
-                        onDelete = {
-                            AiConfigStore.remove(provider.id)
-                            revision++
-                        },
-                        onAddModel = {
-                            editingModelTarget = provider.id
-                            editingModel = null
-                        },
-                    )
-                    // 模型行挂在供应商下面：用户看「某家有哪些模型」时不该再跳一层
-                    provider.models.forEach { model ->
-                        AiModelRow(
-                            model = model,
-                            testing = testingRef == AiModelRef(provider.id, model.id),
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            AiSectionTitle(stringResource(R.string.ai_provider_section))
+            AiCard {
+                if (providers.isEmpty()) {
+                    AiEmptyHint(stringResource(R.string.ai_provider_empty))
+                } else {
+                    providers.forEachIndexed { index, provider ->
+                        AiProviderRow(
+                            provider = provider,
+                            showDivider = index != providers.lastIndex,
                             onEdit = {
-                                editingModelTarget = provider.id
-                                editingModel = model
+                                editingProvider = provider
+                                showProviderDialog = true
                             },
                             onDelete = {
-                                AiConfigStore.removeModel(provider.id, model.id)
-                                revision++
+                                removeProvider(provider.id)
                             },
-                            onTest = {
-                                testingRef = AiModelRef(provider.id, model.id)
-                                scope.launch {
-                                    val message = try {
-                                        AiChatService.testConnection(provider, model)
-                                        appCtxGetString(R.string.ai_test_success)
-                                    } catch (e: Exception) {
-                                        e.message ?: appCtxGetString(R.string.ai_test_failed)
-                                    }
-                                    testingRef = null
-                                    onToast(message)
-                                }
+                            onAddModel = {
+                                editingModelTarget = provider.id
+                                editingModel = null
                             },
                         )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            TextButton(
+                                onClick = { refreshModels(provider) },
+                                enabled = provider.id !in fetching,
+                            ) {
+                                Text(stringResource(R.string.ai_models_refresh))
+                            }
+                            if (provider.id in fetching) {
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            }
+                            Text(
+                                text = stringResource(R.string.ai_models_count, provider.models.size),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        discoveryErrors[provider.id]?.let { message ->
+                            Text(
+                                text = message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                        val expanded = provider.id in expandedProviders
+                        val visibleModels = if (expanded) provider.models else provider.models.take(6)
+                        visibleModels.forEach { model ->
+                            AiModelRow(
+                                model = model,
+                                testing = testingRef == AiModelRef(provider.id, model.id),
+                                onEdit = {
+                                    editingModelTarget = provider.id
+                                    editingModel = model
+                                },
+                                onDelete = {
+                                    removeModel(provider.id, model.id)
+                                },
+                                onTest = {
+                                    testModel(provider, model)
+                                },
+                            )
+                        }
+                        if (provider.models.size > 6) {
+                            TextButton(onClick = { toggleExpanded(provider.id) }) {
+                                Text(stringResource(if (expanded) R.string.ai_models_collapse else R.string.ai_models_expand))
+                            }
+                        }
                     }
                 }
+                AiActionRow(
+                    text = stringResource(R.string.ai_provider_add),
+                    showDivider = false,
+                    onClick = {
+                        editingProvider = null
+                        showProviderDialog = true
+                    },
+                )
             }
-            AiActionRow(
-                text = stringResource(R.string.ai_provider_add),
-                showDivider = false,
-                onClick = {
-                    editingProvider = null
-                    showProviderDialog = true
+
+            AiSectionTitle(stringResource(R.string.ai_binding_section))
+            AiCard {
+                AiBindingRow(
+                    title = stringResource(R.string.ai_chat_title),
+                    summary = stringResource(R.string.ai_binding_chat_summary),
+                    providers = providers,
+                    ref = ChatModelPicker.resolve(),
+                    onPick = { ref ->
+                        ChatModelPicker.bind(ref)
+                        revision++
+                    },
+                )
+                AiBindingRow(
+                    title = stringResource(R.string.ai_binding_purify),
+                    providers = providers,
+                    summary = stringResource(R.string.ai_binding_purify_summary),
+                    ref = AiConfigStore.purifyModel(),
+                    onPick = { ref ->
+                        AiConfigStore.setPurifyModel(ref)
+                        revision++
+                    },
+                )
+                AiBindingRow(
+                    title = stringResource(R.string.ai_binding_casting),
+                    providers = providers,
+                    summary = stringResource(R.string.ai_binding_casting_summary),
+                    ref = AiConfigStore.castingModel(),
+                    showDivider = false,
+                    onPick = { ref ->
+                        AiConfigStore.setCastingModel(ref)
+                        revision++
+                    },
+                )
+            }
+
+            Text(
+                text = stringResource(R.string.ai_config_footer),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+
+        if (showProviderDialog) {
+            AiProviderEditDialog(
+                initial = editingProvider,
+                onDismissRequest = { showProviderDialog = false },
+                onConfirm = { provider ->
+                    val saved = if (editingProvider == null) {
+                        AiConfigStore.add(provider)
+                    } else {
+                        // 编辑弹窗期间模型请求可能完成，保留仓库中最新的模型列表。
+                        val latest = AiConfigStore.provider(provider.id)
+                        provider.copy(models = latest?.models ?: provider.models).also(AiConfigStore::upsert)
+                    }
+                    showProviderDialog = false
+                    revision++
+                    refreshModels(saved)
                 },
             )
         }
 
-        AiSectionTitle(stringResource(R.string.ai_binding_section))
-        AiCard {
-            AiBindingRow(
-                title = stringResource(R.string.ai_binding_purify),
-                summary = stringResource(R.string.ai_binding_purify_summary),
-                ref = AiConfigStore.purifyModel(),
-                onPick = { ref ->
-                    AiConfigStore.setPurifyModel(ref)
-                    revision++
-                },
-            )
-            AiBindingRow(
-                title = stringResource(R.string.ai_binding_casting),
-                summary = stringResource(R.string.ai_binding_casting_summary),
-                ref = AiConfigStore.castingModel(),
-                showDivider = false,
-                onPick = { ref ->
-                    AiConfigStore.setCastingModel(ref)
-                    revision++
+        val modelTarget = editingModelTarget
+        if (modelTarget != null) {
+            AiModelEditDialog(
+                initial = editingModel,
+                onDismissRequest = { editingModelTarget = null },
+                onConfirm = { model ->
+                    val providerId = modelTarget
+                    val withId = if (model.id.isBlank()) {
+                        model.copy(id = AiConfigStore.newModelId(providerId, model.modelId))
+                    } else {
+                        model
+                    }
+                    saveModel(providerId, withId)
+                    editingModelTarget = null
                 },
             )
         }
-
-        Text(
-            text = stringResource(R.string.ai_config_footer),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
-    }
-
-    if (showProviderDialog) {
-        AiProviderEditDialog(
-            initial = editingProvider,
-            onDismissRequest = { showProviderDialog = false },
-            onConfirm = { provider ->
-                if (editingProvider == null) {
-                    AiConfigStore.add(provider)
-                } else {
-                    AiConfigStore.upsert(provider)
-                }
-                showProviderDialog = false
-                revision++
-            },
-        )
-    }
-
-    val modelTarget = editingModelTarget
-    if (modelTarget != null) {
-        AiModelEditDialog(
-            initial = editingModel,
-            onDismissRequest = { editingModelTarget = null },
-            onConfirm = { model ->
-                val providerId = modelTarget
-                val withId = if (model.id.isBlank()) {
-                    model.copy(id = AiConfigStore.newModelId(providerId, model.modelId))
-                } else {
-                    model
-                }
-                AiConfigStore.upsertModel(providerId, withId)
-                editingModelTarget = null
-                revision++
-            },
-        )
     }
 }
 
@@ -357,13 +385,13 @@ private fun AiModelRow(
 private fun AiBindingRow(
     title: String,
     summary: String,
+    providers: List<AiProviderConfig>,
     ref: AiModelRef,
     showDivider: Boolean = true,
     onPick: (AiModelRef) -> Unit,
 ) {
     var showPicker by remember { mutableStateOf(false) }
-    val providers = remember(showPicker) { AiConfigStore.all() }
-    val current = AiConfigStore.model(ref)
+    val current = providers.firstOrNull { it.id == ref.providerId }?.model(ref.modelId)
     val valueText = current?.displayName
         ?: stringResource(R.string.ai_binding_none)
 

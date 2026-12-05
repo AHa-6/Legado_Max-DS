@@ -11,10 +11,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -47,9 +48,9 @@ object ReviewSnapshotManager {
     private fun lockOf(bookUrl: String): Mutex =
         bookLocks.getOrPut(bookUrl) { Mutex() }
 
-    /** 已有快照（含 partial）即视为命中，用于跳过判定。 */
+    /** partial 可离线显示，但在下载/重试统计中仍算未完成，与存储层及阅读C一致。 */
     private fun isCached(book: Book, chapter: BookChapter, buttonSrc: String): Boolean =
-        ReviewSnapshotStore.has(book, chapter, buttonSrc)
+        ReviewSnapshotStore.hasComplete(book, chapter, buttonSrc)
 
     /**
      * 缓存一个评论按钮。
@@ -112,6 +113,9 @@ object ReviewSnapshotManager {
         commentUrl: String,
         bookSource: BookSource? = null,
     ): ReviewSnapshot? {
+        // 纯文字/JSON 页面也需要资源索引；不能等到第一张图片落盘时才创建。
+        ReviewSnapshotResourceStore.prepareForCapture(book)
+        ReviewResourceEpoch.markReviewStarted()
         // 路径 1：JSON 数据通道
         //
         // 注意 `supports` 的 protocol 是非空 String，而书源里 `snapshotProtocol` 是可空的，
@@ -180,8 +184,8 @@ object ReviewSnapshotManager {
      * 与 [cacheChapter] 的区别只在「按钮身份怎么来」：这里的 key 直接就是
      * `ImageColumn.reviewKey`，不需要再从 src 的选项区里解析脚本。
      *
-     * 与 [cacheChapter] 一致地写一次章节状态：**这是缓存管理页「N/M 已缓存」的唯一来源**，
-     * 快照文件本身只能证明成功，证明不了「一共有几个按钮」。
+     * 与 [cacheChapter] 一致地写一次章节状态。retryOnly 只接受旧状态里的失败按钮，
+     * 保留原章总数；普通调用的 reviewKeys 必须包含本章全部按钮。
      */
     suspend fun cacheChapterByClicks(
         book: Book,
@@ -189,10 +193,11 @@ object ReviewSnapshotManager {
         rule: ReviewRule,
         reviewKeys: List<String>,
         source: BookSource? = null,
+        retryOnly: Boolean = false,
     ): Int {
         val targets = reviewKeys.map(String::trim).filter { it.isNotBlank() }.distinct()
         val src = source ?: withContext(Dispatchers.IO) { book.getBookSource() }
-        return runBatch(book, chapter, targets) { key ->
+        return runBatch(book, chapter, targets, retryOnly) { key ->
             if (src == null) null else cacheButtonByClick(book, chapter, rule, key, src)
         }
     }
@@ -208,27 +213,33 @@ object ReviewSnapshotManager {
         book: Book,
         chapter: BookChapter,
         targets: List<String>,
+        retryOnly: Boolean = false,
         cacheOne: suspend (String) -> ReviewSnapshot?,
-    ): Int = lockOf(book.bookUrl).withLock {
-        if (targets.isEmpty()) return@withLock 0
-        val failed = Collections.synchronizedList(mutableListOf<String>())
-        // 并发抓这一章的多个按钮。真正的网络限流在抓取层内部，这里若串行
-        // 等于把并发配置废掉——一章 5 个按钮会老实等 5 轮。
-        val snapshots = coroutineScope {
-            targets.map { src ->
-                async {
-                    runCatchingCancellable { cacheOne(src) }
-                        .onFailure { failed += src }
-                        .getOrNull()
+    ): Int = withContext(Dispatchers.IO) {
+        lockOf(book.bookUrl).withLock {
+            if (targets.isEmpty()) return@withLock 0
+            ReviewSnapshotResourceStore.prepareForCapture(book)
+            ReviewResourceEpoch.markReviewStarted()
+            val previous = if (retryOnly) ReviewSnapshotStore.chapterStatus(book, chapter) else null
+            val previousFailures = previous?.failedButtonSourcesForRetry()
+            if (retryOnly) {
+                check(previous != null && previousFailures != null && targets.all { it in previousFailures }) {
+                    "review retry no longer matches persisted failed button identities"
                 }
-            }.awaitAll()
+            }
+            val snapshots = coroutineScope {
+                targets.map { key ->
+                    async { runCatchingCancellable { cacheOne(key) }.getOrNull() }
+                }.awaitAll()
+            }
+            currentCoroutineContext().ensureActive()
+            // 精确重试只处理失败子集，不能把“原章5个、重试2个”改成“整章只有2个”。
+            val checkedTargets = if (retryOnly) previousFailures.orEmpty() else targets
+            val failed = checkedTargets.filterNot { isCached(book, chapter, it) }
+            val total = if (retryOnly) checkNotNull(previous).totalSnapshots else targets.size
+            writeChapterStatus(book, chapter, total, failed)
+            snapshots.count { it != null }
         }
-        // 已经有快照的按钮不算失败——那是「上次就成功了，这次跳过」。
-        val realFailed = targets.filter { src ->
-            src in failed && !isCached(book, chapter, src)
-        }
-        writeChapterStatus(book, chapter, targets.size, realFailed)
-        snapshots.count { it != null }
     }
 
     /**
@@ -262,7 +273,7 @@ object ReviewSnapshotManager {
     ): Int {
         var written = 0
         chapters.forEachIndexed { index, chapter ->
-            val srcs = runCatching { buttonSrcsOf(chapter) }.getOrDefault(emptyList())
+            val srcs = runCatchingCancellable { buttonSrcsOf(chapter) }.getOrDefault(emptyList())
             written += cacheChapter(book, chapter, rule, srcs, fetchCommentUrl)
             onProgress(index + 1, chapters.size)
         }
@@ -292,49 +303,25 @@ object ReviewSnapshotManager {
             failedButtonSources = failed,
             updatedAt = System.currentTimeMillis(),
         )
-        runCatching { ReviewSnapshotStore.putChapterStatus(book, status) }
+        // 状态写入失败必须反馈给管理页；成功快照不能证明整章统计也已持久化。
+        ReviewSnapshotStore.putChapterStatus(book, status)
     }
 
-    /**
-     * 判断这一章是否需要抓取。
-     *
-     * 三种情况都不需要：已经全部成功、状态里没有失败、或者根本没有按钮。
-     * 注意 `partial` 的快照算「已有」但不算「完整」，这里的判定用
-     * [ReviewSnapshotStore.has] 而非 `hasComplete`——部分快照可以离线渲染，
-     * 不该在每次打开章节时都触发一次重抓。
-     */
-    fun needsCapture(book: Book, chapter: BookChapter, buttonSrcs: List<String>): Boolean {
-        val targets = buttonSrcs.map(String::trim).filter { it.isNotBlank() }.distinct()
-        if (targets.isEmpty()) return false
-        val status = ReviewSnapshotStore.chapterStatus(book, chapter)
-        // 状态说这章已经全做完了，且按钮数量对得上 → 不用抓。
-        if (status != null && status.isAllDone && status.totalSnapshots == targets.size) {
-            return false
-        }
-        return targets.any { !isCached(book, chapter, it) }
-    }
+    /** 以真实完整快照为准；旧成功状态不能掩盖缺失文件或新增的评论按钮。 */
+    fun needsCapture(book: Book, chapter: BookChapter, buttonSrcs: List<String>): Boolean =
+        missingButtons(book, chapter, buttonSrcs).isNotEmpty()
 
-    /**
-     * 列出这一章还缺哪些按钮的快照。
-     *
-     * 供「详情页显示 3/5 已缓存」和「只重试缺失的」使用。优先用状态里的
-     * [ReviewChapterSnapshotStatus.failedButtonSourcesForRetry] 精确重试；
-     * 拿不到可信身份时退回逐个 `has()` 探测。
-     */
-    fun missingButtons(book: Book, chapter: BookChapter, buttonSrcs: List<String>): List<String> {
-        val targets = buttonSrcs.map(String::trim).filter { it.isNotBlank() }.distinct()
-        val status = ReviewSnapshotStore.chapterStatus(book, chapter)
-        val precise = status?.failedButtonSourcesForRetry()
-        if (precise != null) {
-            return precise.filter { it in targets && !isCached(book, chapter, it) }
-        }
-        return targets.filter { !isCached(book, chapter, it) }
-    }
+    /** 返回当前按钮清单中缺少完整快照的身份，不从上次失败子集推断全部按钮。 */
+    fun missingButtons(book: Book, chapter: BookChapter, buttonSrcs: List<String>): List<String> =
+        buttonSrcs.map(String::trim).filter(String::isNotEmpty).distinct()
+            .filterNot { isCached(book, chapter, it) }
 
     /** 删除整本书的评论快照目录。清缓存时调用。 */
-    fun clearBook(book: Book): Boolean {
-        val dir = ReviewSnapshotStore.reviewsDir(book)
-        return !dir.exists() || dir.deleteRecursively()
+    suspend fun clearBook(book: Book): Boolean = withContext(Dispatchers.IO) {
+        lockOf(book.bookUrl).withLock {
+            val dir = ReviewSnapshotStore.reviewsDir(book)
+            !dir.exists() || dir.deleteRecursively()
+        }
     }
 }
 

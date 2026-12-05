@@ -68,12 +68,22 @@ object TtsDialogueSplitter {
         text: String,
         config: TtsCastConfig,
         paragraphIndex: Int = 0,
+    ): List<TtsCastSegment> = splitWithContext(text, config, paragraphIndex, null)
+
+    /** null 表示没有归因；实例内 speaker 为 null 表示有显式归因但角色未知。 */
+    private data class Attribution(val speaker: TtsCastSpeaker?)
+
+    private fun splitWithContext(
+        text: String,
+        config: TtsCastConfig,
+        paragraphIndex: Int,
+        previousSpeaker: TtsCastSpeaker?,
     ): List<TtsCastSegment> {
         if (text.isBlank()) return emptyList()
         val segments = mutableListOf<TtsCastSegment>()
         var cursor = 0
         // 上一段对白的说话人。「他说完就沉默了。“……”」这种连续对白靠它归因
-        var lastSpeaker: TtsCastSpeaker? = null
+        var lastSpeaker: TtsCastSpeaker? = previousSpeaker
 
         while (cursor < text.length) {
             val open = findNextOpenQuote(text, cursor)
@@ -96,9 +106,21 @@ object TtsDialogueSplitter {
                 if (it < 0) text.length else it
             }
             val afterQuote = text.substring(afterStart, afterEnd)
-            val postSpeaker = guessPostAttribution(afterQuote, config)
+            // 冒号前缀属于下一个引号，不能拿它给当前对白做后置归因。
+            val nextPreAttribution = if (afterEnd < text.length) {
+                PRE_ATTRIBUTION.find(afterQuote.trim())
+            } else null
+            val postText = nextPreAttribution?.let {
+                afterQuote.trim().substring(0, it.range.first)
+            } ?: afterQuote
+            val postSpeaker = guessPostAttribution(postText, config)
 
-            val speaker = postSpeaker ?: preSpeaker ?: lastSpeaker
+            // 显式未知（新名字/代词）阻断上下文继承，留给 AI 补识别。
+            val speaker = when {
+                postSpeaker != null -> postSpeaker.speaker
+                preSpeaker != null -> preSpeaker.speaker
+                else -> lastSpeaker
+            }
             if (dialogue.isNotBlank()) {
                 segments.add(
                     TtsCastSegment(
@@ -110,8 +132,8 @@ object TtsDialogueSplitter {
                 )
                 lastSpeaker = speaker
             }
-            appendNarration(segments, afterQuote, paragraphIndex)
-            cursor = afterEnd
+            // 下轮再处理引号后的旁白，保留其对下句的前置归因且避免重复输出。
+            cursor = afterStart
         }
 
         return segments.filter { it.text.isNotBlank() }
@@ -128,8 +150,11 @@ object TtsDialogueSplitter {
         config: TtsCastConfig,
     ): List<TtsCastSegment> {
         val output = mutableListOf<TtsCastSegment>()
+        var lastSpeaker: TtsCastSpeaker? = null
         paragraphs.forEachIndexed { index, paragraph ->
-            output.addAll(split(paragraph, config, index))
+            val segments = splitWithContext(paragraph, config, index, lastSpeaker)
+            output.addAll(segments)
+            segments.lastOrNull { it.isDialogue }?.let { lastSpeaker = it.speaker }
         }
         return output
     }
@@ -170,19 +195,19 @@ object TtsDialogueSplitter {
     private fun guessPostAttribution(
         afterQuote: String,
         config: TtsCastConfig,
-    ): TtsCastSpeaker? {
+    ): Attribution? {
         if (afterQuote.isBlank()) return null
         val match = POST_ATTRIBUTION.find(afterQuote.trim()) ?: return null
-        return resolveName(match.groupValues[1], config)
+        return Attribution(resolveName(match.groupValues[1], config))
     }
 
     private fun guessPreAttribution(
         beforeQuote: String,
         config: TtsCastConfig,
-    ): TtsCastSpeaker? {
+    ): Attribution? {
         if (beforeQuote.isBlank()) return null
         val match = PRE_ATTRIBUTION.find(beforeQuote.trim()) ?: return null
-        return resolveName(match.groupValues[1], config)
+        return Attribution(resolveName(match.groupValues[1], config))
     }
 
     /**

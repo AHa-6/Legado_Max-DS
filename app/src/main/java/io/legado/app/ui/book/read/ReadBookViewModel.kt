@@ -392,7 +392,9 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
         changeSourceCoroutine = execute {
             ReadBook.upMsg(context.getString(R.string.loading))
             val oldBook = ReadBook.book
-            oldBook?.migrateTo(book, toc)
+            oldBook?.let {
+                io.legado.app.help.book.SourceChangeCacheMigrator.migrateBook(it, book, toc)
+            }
             // 书签（划线）按章节名重新挂到新目录：必须在旧 book 被替换、
             // 新目录还没落库之前做，此时 book 里还是旧书名/作者（换源不改这两项），
             // 而 toc 已经是新目录。

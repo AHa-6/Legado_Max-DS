@@ -85,8 +85,8 @@ object TtsCastUnitPlanner {
             return singleUnit(text, config, paragraphIndex, offset, speakFilter)
         }
         val segments = TtsDialogueSplitter.split(text, config, paragraphIndex)
-        if (segments.size <= 1) {
-            // 没有对白（或只剩一段），同样退化成一个单元——避免为纯旁白走拆分逻辑
+        if (segments.none { it.isDialogue }) {
+            // 纯旁白保留原文；单句对白也必须保留说话人与对白兜底音色。
             return singleUnit(text, config, paragraphIndex, offset, speakFilter)
         }
         return expandSegments(text, segments, config, paragraphIndex, offset, speakFilter)
@@ -115,11 +115,22 @@ object TtsCastUnitPlanner {
                 planParagraph(paragraph, config, index, from, speakFilter).firstOrNull()
             }
         }
+        // 即使从半章续读，也先看前文，保留连续对白的说话人上下文。
+        val segmentsByParagraph = TtsDialogueSplitter.splitChapter(paragraphs, config)
+            .groupBy { it.paragraphIndex }
         val output = mutableListOf<TtsCastUnit>()
         paragraphs.forEachIndexed { index, paragraph ->
             if (index < startParagraph) return@forEachIndexed
-            val from = if (index == startParagraph) startOffset else 0
-            output.addAll(planParagraph(paragraph, config, index, from, speakFilter))
+            val from = (if (index == startParagraph) startOffset else 0)
+                .coerceIn(0, paragraph.length)
+            val segments = segmentsByParagraph[index].orEmpty()
+            output.addAll(
+                if (segments.none { it.isDialogue }) {
+                    singleUnit(paragraph, config, index, from, speakFilter)
+                } else {
+                    expandSegments(paragraph, segments, config, index, from, speakFilter)
+                }
+            )
         }
         return output
     }
@@ -195,7 +206,9 @@ object TtsCastUnitPlanner {
                     text = body,
                     speakText = if (cut > 0) speakFilter(body) else speakText,
                     speaker = segment.speaker,
-                    voiceId = config.voiceFor(segment.speaker),
+                    voiceId = if (segment.isDialogue && segment.speaker == null) {
+                        config.fallbackVoice(TtsSpeakerKind.UNKNOWN)
+                    } else config.voiceFor(segment.speaker),
                     paragraphIndex = paragraphIndex,
                     charStartInParagraph = charStart + cut,
                     // 最后一块才算段尾。中间的块不推进段落光标，
@@ -207,6 +220,8 @@ object TtsCastUnitPlanner {
         if (units.isEmpty()) {
             return singleUnit(text, config, paragraphIndex, startOffset, speakFilter)
         }
+        // 末尾可能是过滤掉的标点片段，仍由最后一个可播放单元结算段落。
+        units[units.lastIndex] = units.last().copy(paragraphEnd = true)
         return units
     }
 

@@ -137,6 +137,23 @@ object AppDimens {
     /** 封面圆角，对齐 View 版 CoverImageView 的 12px 描边圆角 */
     val bookCoverCornerRadius: Dp = 4.dp
 
+    // ── 详情页：MD3 版式，视觉尺寸与触控尺寸分别定义 ──
+    val bookInfoCoverWidth: Dp = 112.dp
+    val bookInfoSpacing: Dp = 12.dp
+    val bookInfoSmallSpacing: Dp = 4.dp
+    val bookInfoSectionSpacing: Dp = 8.dp
+    val bookInfoTagHorizontalPadding: Dp = 8.dp
+    val bookInfoTagVerticalPadding: Dp = 4.dp
+    val bookInfoTagCornerRadius: Dp = 8.dp
+    val bookInfoTouchTarget: Dp = 48.dp
+    val bookInfoActionMinHeight: Dp = 72.dp
+    val bookInfoIconSize: Dp = 24.dp
+    val bookInfoSourceIconSize: Dp = 14.dp
+    val bookInfoFabIconSize: Dp = 18.dp
+    val bookInfoFabSpacer: Dp = 88.dp
+    /** 与 activity_book_info.xml 的 vw_backdrop_fade(72dp) 联动：72 + 8。 */
+    val bookInfoHeaderBottomPadding: Dp = 80.dp
+
     // ── 书架条目（列表 / 网格，尺寸对齐原 item_bookshelf_* 布局）──
 
     /** 标准列表条目：开启"显示外边框"时的内边距 */

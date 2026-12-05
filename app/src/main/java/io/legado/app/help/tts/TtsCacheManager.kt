@@ -6,6 +6,8 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.HttpTTS
+import io.legado.app.help.ai.TtsCastPlaybackPlanner
+import io.legado.app.help.ai.TtsCastStore
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import kotlinx.coroutines.CancellationException
@@ -26,14 +28,15 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Response
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
 
 /**
  * 批量预缓存执行器。
  *
- * 取自 legadoC 的 `TtsCacheManager`，但砍掉了插件/脚本引擎分支——
- * 蝶书只有系统 TTS 与 HTTP TTS，而系统 TTS 的 `synthesizeToFile` 需要单独
- * 一套异步回调桥接，先把 HTTP 这条（也是多数人用的）打通。
+ * 参考 legadoC 的 `TtsCacheManager`，支持 HTTP 与蝶书内置脚本引擎。
+ * 系统 TTS 的 synthesizeToFile 尚未接入，界面必须明确提示不可用。
  *
  * 关键设计：
  * 1. **并发但限流**：TTS 服务通常有 QPS 限制，默认 3 并发。开太大容易被封。
@@ -76,6 +79,7 @@ object TtsCacheManager {
      * 界面一关缓存就断在半路，用户下次还得从头点。这里用应用级作用域，只受 [stop] 控制。
      */
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
     private var job: Job? = null
 
     /**
@@ -84,6 +88,7 @@ object TtsCacheManager {
      * 与手动任务分开持有，因为两者语义不同：手动任务要驱动 UI 状态，
      * 自动任务只在后台悄悄跑，关掉朗读就该停掉它。
      */
+    @Volatile
     private var autoJob: Job? = null
 
     val isRunning: Boolean get() = job?.isActive == true
@@ -94,24 +99,35 @@ object TtsCacheManager {
      * @param startChapter 起始章节下标
      * @param chapterCount 要缓存的章节数
      */
+    @Synchronized
     fun start(
         book: Book,
         startChapter: Int,
         chapterCount: Int,
     ): Boolean {
-        if (isRunning) return false
-        val chapters = appDb.bookChapterDao.getChapterList(book.bookUrl)
-        if (chapters.isEmpty()) return false
-        val from = startChapter.coerceIn(0, chapters.lastIndex)
-        val to = (from + chapterCount - 1).coerceAtMost(chapters.lastIndex)
-        val targets = chapters.subList(from, to + 1)
-        if (targets.isEmpty()) return false
-
+        if (isRunning || chapterCount <= 0) return false
+        val previous = job
+        val previousAuto = autoJob
+        previousAuto?.cancel()
         job = scope.launch {
+            previous?.join()
+            previousAuto?.join()
             try {
+                // DAO uses blocking accessors in this app; fetch only after entering the IO scope.
+                val chapters = appDb.bookChapterDao.getChapterList(book.bookUrl)
+                if (chapters.isEmpty()) {
+                    _state.value = State(message = "没有可缓存的章节")
+                    return@launch
+                }
+                val from = startChapter.coerceIn(0, chapters.lastIndex)
+                val to = (from + chapterCount - 1).coerceAtMost(chapters.lastIndex)
+                val targets = chapters.subList(from, to + 1)
+                if (targets.isEmpty()) {
+                    _state.value = State(message = "没有可缓存的章节")
+                    return@launch
+                }
                 run(book, targets)
             } catch (e: CancellationException) {
-                // 取消是用户主动行为，不算失败，向上抛出让协程正常结束
                 throw e
             } catch (e: Throwable) {
                 AppLog.put("批量预缓存失败\n${e.localizedMessage}", e, true)
@@ -126,9 +142,9 @@ object TtsCacheManager {
         return true
     }
 
+    @Synchronized
     fun stop() {
         job?.cancel()
-        job = null
         _state.value = _state.value.copy(running = false, message = "已停止")
     }
 
@@ -142,18 +158,22 @@ object TtsCacheManager {
      * 用户只是翻了一章就冒出进度面板，体验不对。这里另起一个轻量任务，
      * 与手动任务互不干扰——手动任务在跑时直接返回，避免两条链路同时抢配额。
      */
+    @Synchronized
     fun autoPreload(book: Book, startChapter: Int) {
         if (!AppConfig.ttsCacheAutoPreload) return
         if (isRunning || autoJob?.isActive == true) return
         val count = AppConfig.ttsCachePreloadChapterCount.coerceAtLeast(1)
+        val previousAuto = autoJob
         autoJob = scope.launch {
+            previousAuto?.join()
             try {
                 val total = appDb.bookChapterDao.getChapterCount(book.bookUrl)
                 if (total <= 0) return@launch
                 val from = startChapter.coerceIn(0, total - 1)
                 val to = (from + count - 1).coerceAtMost(total - 1)
                 val chapters = appDb.bookChapterDao.getChapterList(book.bookUrl, from, to)
-                val httpTts = resolveHttpTts(book) ?: return@launch
+                val httpTts = resolveHttpTts(book)
+                if (httpTts == null && TtsCacheParams.kind(book) != TtsCacheParams.Kind.BUILTIN) return@launch
                 val innerScope = CoroutineScope(currentCoroutineContext())
                 chapters.forEach { chapter ->
                     currentCoroutineContext().ensureActive()
@@ -163,11 +183,9 @@ object TtsCacheManager {
                         is TtsChapterUnits.Result.Ok -> result.units
                         else -> return@forEach
                     }
-                    val readable = units.filter {
-                        it.replace(AppPattern.notReadAloudRegex, "").isNotBlank()
-                    }
-                    if (readable.isEmpty()) return@forEach
-                    synthesizeChapter(book, chapter, httpTts, readable) { }
+                    val speechUnits = synthesisUnits(book, units)
+                    if (speechUnits.isEmpty()) return@forEach
+                    synthesizeChapter(book, chapter, httpTts, speechUnits) { }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -179,14 +197,15 @@ object TtsCacheManager {
     }
 
     /** 停止自动预取（用户关掉开关或结束朗读时调用）。 */
+    @Synchronized
     fun stopAutoPreload() {
+        // 保留被取消的任务句柄，下次启动先等待其流关闭/临时文件清理完毕。
         autoJob?.cancel()
-        autoJob = null
     }
 
     private suspend fun run(book: Book, chapters: List<BookChapter>) {
         val httpTts = resolveHttpTts(book)
-        if (httpTts == null) {
+        if (httpTts == null && TtsCacheParams.kind(book) != TtsCacheParams.Kind.BUILTIN) {
             _state.value = State(message = "当前引擎不是在线 TTS，暂不支持批量缓存")
             return
         }
@@ -217,17 +236,16 @@ object TtsCacheManager {
                     return@forEachIndexed
                 }
             }
-            // 与播放端一致：去掉朗读排除内容后为空的行不送合成
-            val readable = units.filter { it.replace(AppPattern.notReadAloudRegex, "").isNotBlank() }
-            if (readable.isEmpty()) return@forEachIndexed
-            totalCount += readable.size
+            val speechUnits = synthesisUnits(book, units)
+            if (speechUnits.isEmpty()) return@forEachIndexed
+            totalCount += speechUnits.size
             _state.value = _state.value.copy(
                 chapterIndex = offset,
-                message = "第${chapter.index + 1}章 共${readable.size}段",
+                message = "第${chapter.index + 1}章 共${speechUnits.size}段",
                 totalUnits = totalCount,
                 doneUnits = totalDone
             )
-            val done = synthesizeChapter(book, chapter, httpTts, readable) { finished ->
+            val done = synthesizeChapter(book, chapter, httpTts, speechUnits) { finished ->
                 _state.value = _state.value.copy(doneUnits = totalDone + finished)
             }
             totalDone += done
@@ -246,14 +264,40 @@ object TtsCacheManager {
      * 用信号量而不是 `Channel` + 固定 worker：章节内单元数量波动很大
      * （短章十几段、长章上百段），固定 worker 在短章上启动开销占比过高。
      */
+    private data class SpeechUnit(val text: String, val voiceName: String? = null)
+
+    /** The playback queue and pre-cache share exactly the same multi-speaker split. */
+    private fun synthesisUnits(book: Book, paragraphs: List<String>): List<SpeechUnit> {
+        val config = TtsCastStore.get(book.bookUrl)
+        val plan = TtsCastPlaybackPlanner.plan(
+            paragraphs = paragraphs,
+            config = config,
+            speakFilter = { it.replace(AppPattern.notReadAloudRegex, "") },
+        )
+        val units = if (!plan.isEmpty) {
+            plan.units.map { unit ->
+                SpeechUnit(
+                    unit.speakText,
+                    TtsCastPlaybackPlanner.voiceFor(unit, config).takeIf { it.isNotBlank() },
+                )
+            }
+        } else {
+            paragraphs.map { SpeechUnit(it) }
+        }
+        return units.filter { it.text.replace(AppPattern.notReadAloudRegex, "").isNotBlank() }
+    }
+
     private suspend fun synthesizeChapter(
         book: Book,
         chapter: BookChapter,
-        httpTts: HttpTTS,
-        units: List<String>,
+        httpTts: HttpTTS?,
+        units: List<SpeechUnit>,
         onProgress: (Int) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
-        val semaphore = Semaphore(MAX_CONCURRENCY)
+        val concurrency = if (TtsCacheParams.kind(book) == TtsCacheParams.Kind.BUILTIN) {
+            TtsEngineStore.builtinEngine().maxConcurrency.coerceIn(1, MAX_CONCURRENCY)
+        } else MAX_CONCURRENCY
+        val semaphore = Semaphore(concurrency)
         val counter = java.util.concurrent.atomic.AtomicInteger(0)
         units.mapIndexed { index, raw ->
             async {
@@ -275,26 +319,39 @@ object TtsCacheManager {
     private suspend fun synthesizeUnit(
         book: Book,
         chapter: BookChapter,
-        httpTts: HttpTTS,
-        rawUnit: String,
+        httpTts: HttpTTS?,
+        unit: SpeechUnit,
         index: Int,
     ): Boolean {
-        val speakText = rawUnit.replace(AppPattern.notReadAloudRegex, "")
+        val speakText = unit.text.replace(AppPattern.notReadAloudRegex, "")
         if (speakText.isBlank()) return false
-        val key = TtsCacheParams.playbackUnitKey(book, chapter, speakText)
+        val requestedEngine = TtsCacheParams.engineKey(book)
+        if (!requestedEngine.startsWith("builtin:") && requestedEngine != httpTts?.id?.toString()) return false
+        val key = TtsCacheParams.playbackUnitKey(
+            book, chapter, speakText, unit.voiceName,
+        )
         val target = TtsCacheStore.unitFile(book, key)
         if (TtsCacheStore.has(book, key)) return true
         val tempFile = File(target.parentFile, "${target.name}.$index.tmp")
         return try {
-            val bytes = requestAudio(httpTts, speakText, key)
+            val bytes = requestAudio(httpTts, speakText, key, unit.voiceName)
             if (bytes == null || bytes.isEmpty()) {
                 false
             } else {
-                tempFile.parentFile?.mkdirs()
-                tempFile.writeBytes(bytes)
-                val committed = TtsCacheStore.commit(tempFile, target)
-                if (!committed) tempFile.delete()
-                committed
+                currentCoroutineContext().ensureActive()
+                if (key != TtsCacheParams.playbackUnitKey(
+                        book, chapter, speakText, unit.voiceName,
+                    ) || requestedEngine != TtsCacheParams.engineKey(book)
+                ) {
+                    false
+                } else {
+                    tempFile.parentFile?.mkdirs()
+                    tempFile.writeBytes(bytes)
+                    currentCoroutineContext().ensureActive()
+                    val committed = TtsCacheStore.commit(tempFile, target)
+                    if (!committed) tempFile.delete()
+                    committed
+                }
             }
         } catch (e: CancellationException) {
             tempFile.delete()
@@ -316,30 +373,47 @@ object TtsCacheManager {
      * 区别：批量缓存不做静音兜底（那是播放端的职责），失败就是失败。
      */
     private suspend fun requestAudio(
-        httpTts: HttpTTS,
+        httpTts: HttpTTS?,
         speakText: String,
         key: TtsCacheStore.UnitKey,
+        speakVoice: String?,
     ): ByteArray? {
+        if (key.engineKey.startsWith("builtin:")) {
+            val (stream, _) = TtsScriptEngineClient.synthesize(
+                engine = TtsEngineStore.builtinEngine(),
+                text = speakText,
+                voice = TtsCacheParams.builtinVoice(speakVoice),
+                params = TtsCacheParams.builtinSynthesisParams(),
+            )
+            return readBytesCancellable(stream)
+        }
+        val httpTts = httpTts ?: return null
         val analyzeUrl = AnalyzeUrl(
             httpTts.url,
             speakText = speakText,
             speakSpeed = AppConfig.speechRatePlay + 5,
-            speakVoice = key.voiceKey?.takeIf { it != TtsCacheStore.DEFAULT_VOICE_KEY },
+            speakVoice = speakVoice?.takeIf { it.isNotBlank() },
             source = httpTts,
             readTimeout = 300 * 1000L,
             coroutineContext = currentCoroutineContext()
         )
         val checkJs = httpTts.loginCheckJs
         val response = runCatching {
-            analyzeUrl.getResponseAwait().let {
-                currentCoroutineContext().ensureActive()
-                if (!checkJs.isNullOrBlank()) {
-                    analyzeUrl.evalJS(checkJs, it) as Response
-                } else {
-                    it
+            analyzeUrl.getResponseAwait().let { original ->
+                try {
+                    currentCoroutineContext().ensureActive()
+                    if (!checkJs.isNullOrBlank()) {
+                        analyzeUrl.evalJS(checkJs, original) as Response
+                    } else {
+                        original
+                    }
+                } catch (e: Throwable) {
+                    original.close()
+                    throw e
                 }
             }
         }.getOrElse { throwable ->
+            if (throwable is CancellationException) throw throwable
             currentCoroutineContext().ensureActive()
             if (!checkJs.isNullOrBlank()) {
                 val errResponse = analyzeUrl.getErrResponse(throwable)
@@ -347,7 +421,10 @@ object TtsCacheManager {
                     (analyzeUrl.evalJS(checkJs, errResponse) as Response).also {
                         if (it.code == 500) throw throwable
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Throwable) {
+                    currentCoroutineContext().ensureActive()
                     throw throwable
                 }
             } else {
@@ -356,8 +433,30 @@ object TtsCacheManager {
         }
         return response.use {
             if (!it.isSuccessful) return@use null
-            it.body?.bytes()
+            val contentType = it.header("Content-Type").orEmpty().substringBefore(';')
+            if (contentType == "application/json" || contentType.startsWith("text/")) return@use null
+            val expected = httpTts.contentType
+            if (!expected.isNullOrBlank() && contentType.isNotBlank()
+                && !contentType.matches(expected.toRegex())
+            ) return@use null
+            readBytesCancellable(it.body.byteStream())
         }
+    }
+
+    /** Read in bounded chunks so cancellation is observed between network/file reads. */
+    private suspend fun readBytesCancellable(inputStream: InputStream): ByteArray {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+        inputStream.use { input ->
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (count > 0) output.write(buffer, 0, count)
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        return output.toByteArray()
     }
 
     /** 解析本书当前生效的 HTTP TTS；不是数字 id 引擎则返回 null。 */

@@ -9,7 +9,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
+import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.help.tts.TtsCacheManager
@@ -27,6 +28,7 @@ import io.legado.app.ui.widget.components.dialog.AppAdaptiveDialog
 import io.legado.app.ui.widget.components.dialog.AppCacheRangeContent
 import io.legado.app.ui.widget.components.dialog.BaseComposeDialogFragment
 import io.legado.app.utils.ConvertUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -82,22 +84,32 @@ class TtsCacheProgressDialog(
 
     @Composable
     override fun DialogContent() {
-        val state by TtsCacheManager.state.collectAsState()
+        val state by TtsCacheManager.state.collectAsStateWithLifecycle()
         // 磁盘统计不能在组合里同步做，先给空值再异步填
-        var statText by remember { mutableStateOf<String?>(null) }
-        // 任务推进时统计会变，跟着 running / doneUnits 重算
-        LaunchedEffect(state.running, state.doneUnits) {
-            statText = withContext(Dispatchers.IO) {
-                val count = TtsCacheStore.countOf(book)
-                val size = ConvertUtils.formatFileSize(TtsCacheStore.sizeOf(book))
-                "$count · $size"
+        var statistics by remember(book.bookUrl) { mutableStateOf<Pair<Int, String>?>(null) }
+        var statisticsFailed by remember(book.bookUrl) { mutableStateOf(false) }
+        // 任务推进时统计会变，目录权限变化只能影响统计，不能让进度面板崩溃。
+        LaunchedEffect(book.bookUrl, state.running, state.doneUnits) {
+            try {
+                statistics = withContext(Dispatchers.IO) {
+                    val count = TtsCacheStore.countOf(book)
+                    val size = ConvertUtils.formatFileSize(TtsCacheStore.sizeOf(book))
+                    count to size
+                }
+                statisticsFailed = false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                statistics = null
+                statisticsFailed = true
+                AppLog.put("AppTag.TtsCacheDialog: read statistics failed", error)
             }
         }
 
         AppAdaptiveDialog(
             title = stringResource(R.string.tts_cache_range_title),
             onDismiss = { dismiss() },
-            description = book.name,
+            description = if (state.running) state.bookName.ifBlank { book.name } else book.name,
             buttons = {
                 TextButton(onClick = { dismiss() }) {
                     Text(stringResource(R.string.close))
@@ -165,12 +177,20 @@ class TtsCacheProgressDialog(
                 )
                 Spacer(Modifier.height(8.dp))
             }
-            statText?.let { stat ->
+            if (statisticsFailed) {
+                Text(
+                    text = stringResource(R.string.tts_cache_stat_failed),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                Spacer(Modifier.height(8.dp))
+            }
+            statistics?.let { (count, size) ->
                 Text(
                     text = stringResource(
                         R.string.tts_cache_stat,
-                        TtsCacheStore.countOf(book).toString(),
-                        stat,
+                        count.toString(),
+                        size,
                     ),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -187,12 +207,12 @@ class TtsCacheProgressDialog(
 
     companion object {
         /**
-         * 当前引擎是否支持批量预缓存（目前只有在线 TTS 支持）。
+         * 当前引擎是否支持批量预缓存（HTTP 与内置 JS 可用；系统 TTS 尚未实现文件合成）。
          *
          * 放在这里，让宿主页在弹窗之前就能判断并提示，
          * 免得用户选完范围才被告知不支持。
          */
         fun isSupported(book: Book): Boolean =
-            TtsCacheParams.kind(book) == TtsCacheParams.Kind.HTTP
+            TtsCacheParams.kind(book) != TtsCacheParams.Kind.SYSTEM
     }
 }

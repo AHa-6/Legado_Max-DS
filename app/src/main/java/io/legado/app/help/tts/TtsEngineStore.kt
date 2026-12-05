@@ -33,6 +33,7 @@ object TtsEngineStore {
 
     /** 内置微软翻译引擎的固定 id，与脚本头部的 `@uuid` 必须一致。 */
     const val MICROSOFT_TRANSLATOR_ID = "builtin_microsoft_translator"
+    const val BOOK_ENGINE_SELECTION = "builtin_microsoft_translator"
 
     private const val ASSET_PATH = "defaultData/tts/microsoft_translator.js"
     private const val PREF_ENABLED = "ttsEngineEnabled"
