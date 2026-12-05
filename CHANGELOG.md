@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(JS引擎): 修正 BaseSourceExtensions 的 JS 包名
+
+## 2026/12/6
 - fix(JS引擎): 修正 NativeBaseSource 的 JS 包名，改用 htmlunit 分支
 
 ## 2026/12/6
