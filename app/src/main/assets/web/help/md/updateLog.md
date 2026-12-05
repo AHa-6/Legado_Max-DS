@@ -24,6 +24,9 @@
 - [Github分支Suml-1](https://github.com/Suml-1/Legado_Max)
 
 **2026/12/6**
+- fix(测试): androidTest 的 JS 引擎包名改为 org.htmlunit.corejs.javascript
+
+**2026/12/6**
 - fix(听书): 修正占位书 origin 可空类型不匹配
 
 **2026/12/6**
