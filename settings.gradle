@@ -25,6 +25,15 @@ plugins {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        // 本地离线依赖（HtmlUnit Rhino 分支 htmlunit-core-js，见 third_party/maven 的 SOURCE.md）
+        // 该坐标 5.3.0-legado.4-android21.1 是自建产物，Maven Central 上没有，
+        // 必须靠这个仓库提供，否则 :modules:rhino 无法解析、构建在配置阶段直接失败。
+        maven {
+            url = uri("$rootDir/third_party/maven")
+            content {
+                includeModule("org.htmlunit", "htmlunit-core-js")
+            }
+        }
         //原仓库
         google {
             content {
