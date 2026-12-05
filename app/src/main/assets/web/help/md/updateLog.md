@@ -24,6 +24,9 @@
 - [Github分支Suml-1](https://github.com/Suml-1/Legado_Max)
 
 **2026/12/6**
+- fix(清单): 删除合并上游图标时残留的重复 Launcher10 声明
+
+**2026/12/6**
 - fix(构建): 补回 AutoTaskRecoveryWorker 需要的 androidx.work 依赖
 
 **2026/12/6**
