@@ -24,6 +24,9 @@
 - [Github分支Suml-1](https://github.com/Suml-1/Legado_Max)
 
 **2026/12/6**
+- fix(资源): 补回合并时丢失的上游新增字符串（values-zh-rTW）
+
+**2026/12/6**
 - fix(资源): 补回合并时丢失的上游新增字符串（values-zh）
 
 **2026/12/6**
