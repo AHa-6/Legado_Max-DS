@@ -24,6 +24,9 @@
 - [Github分支Suml-1](https://github.com/Suml-1/Legado_Max)
 
 **2026/12/6**
+- fix(登录UI): 恢复 RowUi 的 v2 字段（key/label/countdown 等）
+
+**2026/12/6**
 - fix(JS引擎): AnalyzeUrl 改回 chainTo，保留蝶书 speakVoice 增强
 
 **2026/12/6**
