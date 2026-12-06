@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(JS引擎): 恢复 AnalyzeRule 的 TopLevel 缓存与 chainTo
+
+## 2026/12/6
 - fix(JS引擎): 恢复 getShareScope 的 TopLevel 返回类型与类访问策略
 
 ## 2026/12/6
