@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(听书): ReadAloudActivity 占位书 origin 补齐默认值
+
+## 2026/12/6
 - fix(听书): TtsEnginePickerDraft 补默认值，修复构造函数缺参
 
 ## 2026/12/6
