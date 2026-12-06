@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(JS引擎): 恢复 getShareScope 的 TopLevel 返回类型与类访问策略
+
+## 2026/12/6
 - fix(JS引擎): 恢复上游 htmlunit 适配的 NativeBaseSource
 
 ## 2026/12/6
