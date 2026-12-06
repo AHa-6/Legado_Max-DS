@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(听书): TtsEnginePickerDraft 补默认值，修复构造函数缺参
+
+## 2026/12/6
 - fix(定时任务): 补上 Debug.startSimpleDebug（调试页依赖）
 
 ## 2026/12/6
