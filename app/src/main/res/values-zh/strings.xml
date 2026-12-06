@@ -3259,7 +3259,6 @@
     <string name="tts_resource_mirror_hint">部分网络下无法直连 GitHub，因此优先走镜像。留空则使用内置镜像。</string>
     <string name="tts_resource_mirror_invalid">请填写以斜杠结尾的 https 地址，例如 https://gh-proxy.com/</string>
     <string name="tts_resource_updatable">有新版本</string>
-    <string name="tts_resource_update">更新</string>
     <string name="tts_resource_installed_version">已安装 %1$s</string>
     <string name="tts_resource_remove_confirm">确定删除引擎「%1$s」？正在使用它的书会回落到全局引擎。</string>
     <string name="tts_resource_percent">%1$d%%</string>

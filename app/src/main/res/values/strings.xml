@@ -3276,7 +3276,6 @@ Night: %5$s / %6$s / %7$s / %8$s</string>
     <string name="tts_resource_mirror_hint">Direct GitHub is unreachable on some networks, so a mirror is used first. Leave empty to use the built-in one.</string>
     <string name="tts_resource_mirror_invalid">Enter an https address ending with a slash, for example https://gh-proxy.com/</string>
     <string name="tts_resource_updatable">Update available</string>
-    <string name="tts_resource_update">Update</string>
     <string name="tts_resource_installed_version">Installed %1$s</string>
     <string name="tts_resource_remove_confirm">Remove the engine “%1$s”? Books using it will fall back to the global engine.</string>
     <string name="tts_resource_percent">%1$d%%</string>
