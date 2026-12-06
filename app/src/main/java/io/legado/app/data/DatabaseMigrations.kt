@@ -21,7 +21,8 @@ object DatabaseMigrations {
             migration_35_36, migration_36_37, migration_37_38, migration_38_39,
             migration_39_40, migration_40_41, migration_41_42, migration_42_43,
             migration_95_96, migration_96_97, migration_97_98, migration_98_99,
-            migration_99_100, migration_100_101
+            migration_99_100, migration_100_101,
+            migration_103_104, migration_104_105
         )
     }
 
@@ -715,6 +716,57 @@ object DatabaseMigrations {
                     android.util.Log.e("DatabaseMigrations", "100→101: 添加 $column 列失败", e)
                 }
             }
+        }
+    }
+
+    /**
+     * 104 -> 105: `book_sources` 新增可空列 `mainJs`（纯 JS 单文件书源主脚本），
+     * 并重建 `book_sources_part` 视图：hasLoginUrl 需要把「JS 书源用 loginUi/loginAction
+     * 做登录界面 v2」也算作可登录，否则列表/发现页不显示登录入口。
+     *
+     * 视图定义变了必须重建（Room 不会自动迁移视图），列用 PRAGMA 探测做幂等。
+     */
+    private val migration_104_105 = object : Migration(104, 105) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            var hasMainJs = false
+            try {
+                db.query("SELECT name FROM pragma_table_info('book_sources') WHERE name='mainJs'").use { cursor ->
+                    hasMainJs = cursor.moveToFirst()
+                }
+            } catch (_: Exception) {
+            }
+            if (!hasMainJs) {
+                try {
+                    db.execSQL("ALTER TABLE book_sources ADD COLUMN mainJs TEXT")
+                } catch (e: Exception) {
+                    android.util.Log.e("DatabaseMigrations", "104→105: 添加 mainJs 列失败", e)
+                }
+            }
+            db.execSQL("DROP VIEW IF EXISTS `book_sources_part`")
+            db.execSQL(
+                """CREATE VIEW `book_sources_part` AS select bookSourceUrl, bookSourceName, bookSourceGroup, customOrder, enabled, enabledExplore,
+    ((loginUrl is not null and trim(loginUrl) <> '')
+        or (instr(ifnull(loginUi, ''), '"version":2') > 0)
+        or (instr(ifnull(mainJs, ''), 'loginUi') > 0 and instr(ifnull(mainJs, ''), 'loginAction') > 0))
+        hasLoginUrl,
+    lastUpdateTime, respondTime, weight,
+    (exploreUrl is not null and trim(exploreUrl) <> '') hasExploreUrl, eventListener, bookSourceType
+    from book_sources"""
+            )
+        }
+    }
+
+    /**
+     * 103 -> 104: 新增 `auto_task_rules` 定时任务规则表（同步上游 Suml-1/Legado_Max）。
+     *
+     * 原先走 AutoMigration，但仓库里没有 104.json，编译期取不到两侧 schema。
+     * 这里改为显式建表，字段与实体 AutoTaskRule 一一对应。
+     */
+    private val migration_103_104 = object : Migration(103, 104) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """CREATE TABLE IF NOT EXISTS `auto_task_rules` (`id` TEXT NOT NULL, `name` TEXT NOT NULL, `enable` INTEGER NOT NULL, `cron` TEXT, `loginUrl` TEXT, `loginUi` TEXT, `loginCheckJs` TEXT, `comment` TEXT, `script` TEXT NOT NULL, `header` TEXT, `jsLib` TEXT, `concurrentRate` TEXT, `enabledCookieJar` INTEGER NOT NULL, `lastRunAt` INTEGER NOT NULL, `lastResult` TEXT, `lastError` TEXT, `lastLog` TEXT, `sortOrder` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`id`))"""
+            )
         }
     }
 
