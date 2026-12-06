@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(tts): TtsCacheManager 补上缺失的 SCRIPT_KINDS 定义
+
+## 2026/12/6
 - fix(tts): TtsResourceEntry 使用 TtsResourceProtocol.FORMAT_JS 全限定引用
 
 ## 2026/12/6
