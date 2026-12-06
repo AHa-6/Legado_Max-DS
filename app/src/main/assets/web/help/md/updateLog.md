@@ -24,6 +24,9 @@
 - [Github分支Suml-1](https://github.com/Suml-1/Legado_Max)
 
 **2026/12/6**
+- fix(书源管理): 菜单补回「新建 JS 书源」项（menu_add_js_source）
+
+**2026/12/6**
 - fix(JS书源): 恢复 CodeEditViewModel 的 JS 书源编辑态
 
 **2026/12/6**
