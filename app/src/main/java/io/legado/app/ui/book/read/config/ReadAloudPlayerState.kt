@@ -62,7 +62,7 @@ internal data class ReadAloudPlayerSeek(
 internal sealed interface ReadAloudPlayerAction {
     enum class Command : ReadAloudPlayerAction {
         MINIMIZE, MORE, PLAY_PAUSE, PREVIOUS, NEXT, PREVIOUS_CHAPTER, NEXT_CHAPTER,
-        CATALOG, TIMER, SPEED, ENGINE, VOICE, CAST, CACHE, STOP, RETRY_TEXT,
+        CATALOG, TIMER, SPEED, ENGINE, VOICE, CAST, CACHE, STOP, RETRY_TEXT, MODE,
     }
     data class SelectPage(val page: ReadAloudPlayerPage) : ReadAloudPlayerAction
     data class SelectMode(val multiVoice: Boolean) : ReadAloudPlayerAction

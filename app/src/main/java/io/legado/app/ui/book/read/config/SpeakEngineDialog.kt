@@ -109,6 +109,12 @@ requireContext().sendToClip(text)
         ttsEngine = TtsCacheParams.engineSelection(currentBook)
             .takeUnless { it == TtsEngineStore.BOOK_ENGINE_SELECTION } ?: AppConfig.ttsEngine
         selectedBuiltin = TtsCacheParams.kind(currentBook) == TtsCacheParams.Kind.BUILTIN
+        // 这个管理页只认「内置 / 系统 / HTTP」三类，导入的脚本引擎不在这里管理。
+        // 若本书当前用的是脚本引擎，不拦一下就会把它的选择串当成「系统默认」显示，
+        // 用户随手一保存就把脚本引擎覆盖掉了。这里给出提示，并让系统默认项保持未选中。
+        if (TtsCacheParams.kind(currentBook) == TtsCacheParams.Kind.SCRIPT) {
+            toastOnUi(R.string.tts_engine_script_not_managed_here)
+        }
         initView()
         initMenu()
         initData()
@@ -128,7 +134,11 @@ requireContext().sendToClip(text)
                 labelSys.visible()
                 cbName.text = getString(R.string.tts_picker_system_default)
                 cbName.tag = ""
-                cbName.isChecked = !selectedBuiltin && (ttsEngine == null || ttsEngine!!.isJsonObject()
+                // 脚本引擎的选择串不是系统 TTS 的 JSON，上面那个条件会把它的 value 取成空
+                // 而误判成「系统默认」勾上。这里显式排除，避免误导用户以为自己用的是系统 TTS。
+                cbName.isChecked = !selectedBuiltin &&
+                    TtsCacheParams.scriptEngineId(ttsEngine) == null &&
+                    (ttsEngine == null || ttsEngine!!.isJsonObject()
                         && GSON.fromJsonObject<SelectItem<String>>(ttsEngine)
                             .getOrNull()?.value.isNullOrEmpty())
                 cbName.setOnClickListener {

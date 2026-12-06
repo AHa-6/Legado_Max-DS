@@ -43,6 +43,9 @@ import io.legado.app.help.tts.TtsScriptEngineClient
 import io.legado.app.help.tts.TtsEngineStore
 import io.legado.app.help.tts.TtsCacheParams
 import io.legado.app.help.tts.TtsCacheStore
+import io.legado.app.help.tts.TtsEngineSetting
+import io.legado.app.help.tts.TtsSynthesisParams
+import io.legado.app.help.tts.TtsVoice
 import kotlinx.coroutines.withContext
 import io.legado.app.help.ai.TtsCastStore
 import io.legado.app.help.exoplayer.InputStreamDataSource
@@ -787,6 +790,11 @@ class HttpReadAloudService : BaseReadAloudService(),
         if (useBuiltin) {
             return getBuiltinEngineStream(speakText, speakVoice)
         }
+        // 用户导入的脚本引擎：与内置引擎同一套重试，只是换成该书的脚本与其音色目录
+        val useScript = session?.let { TtsCacheParams.kind(it) == TtsCacheParams.Kind.SCRIPT } == true
+        if (useScript) {
+            return getImportedEngineStream(speakText, speakVoice)
+        }
         // 走到这里必然要用 httpTts（内置引擎已在上面返回）。非空断言比在调用方
         // 逐个判空更集中：这条路径的所有使用点都在本函数内。
         val resolvedHttpTts = httpTts
@@ -909,6 +917,34 @@ class HttpReadAloudService : BaseReadAloudService(),
         }
         val voice = TtsCacheParams.builtinVoice(speakVoice)
         val params = TtsCacheParams.builtinSynthesisParams(speechRate)
+        return synthesizeWithScriptEngine(engine, speakText, voice, params)
+    }
+
+    /**
+     * 用**用户导入的脚本引擎**合成一段音频。
+     *
+     * 与内置引擎共用同一套重试与失败语义，只有「引擎从哪来」和「音色目录是谁的」不同。
+     * 这条分支就是把「导入引擎」真正接进播放链路的关键：没有它，
+     * 导入的引擎只能看不能用来读书。
+     */
+    private suspend fun getImportedEngineStream(speakText: String, speakVoice: String?): InputStream? {
+        val engine = TtsCacheParams.scriptEngine(currentSessionBook)
+            ?: throw NoStackTraceException("未找到该书的脚本引擎，可能已被删除")
+        if (engine.script.isBlank()) {
+            throw NoStackTraceException("脚本引擎「${engine.name}」内容为空，无法合成")
+        }
+        val voice = TtsCacheParams.scriptVoice(currentSessionBook, speakVoice)
+        val params = TtsCacheParams.scriptSynthesisParams(speechRate)
+        return synthesizeWithScriptEngine(engine, speakText, voice, params)
+    }
+
+    /** 脚本引擎合成的公共实现（内置 / 导入共用），只负责重试与错误上报。 */
+    private suspend fun synthesizeWithScriptEngine(
+        engine: TtsEngineSetting,
+        speakText: String,
+        voice: TtsVoice?,
+        params: TtsSynthesisParams,
+    ): InputStream? {
         var lastError: Throwable? = null
         repeat(BUILTIN_ENGINE_RETRY + 1) { attempt ->
             currentCoroutineContext().ensureActive()
@@ -925,7 +961,7 @@ class HttpReadAloudService : BaseReadAloudService(),
             } catch (e: Throwable) {
                 lastError = e
                 AppLog.put(
-                    "内置 TTS 合成失败（第 ${attempt + 1} 次）：${e.localizedMessage}",
+                    "脚本 TTS 合成失败（${engine.name}，第 ${attempt + 1} 次）：${e.localizedMessage}",
                     e
                 )
                 if (attempt < BUILTIN_ENGINE_RETRY) {

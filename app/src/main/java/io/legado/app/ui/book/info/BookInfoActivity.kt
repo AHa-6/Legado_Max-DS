@@ -984,14 +984,22 @@ class BookInfoActivity :
         if (bgBook.width <= 0 || bgBook.height <= 0) return
         val backdropSize = Size(bgBook.width, bgBook.height)
         if (applyDisplayBlur(bgBook)) {
-            // 显示层只模糊一次；保留完整封面，由 ImageView 按实际比例居中裁切。
+            // 显示层（GPU）模糊：不再做位图预模糊，因此这里不能沿用位图路径的 384px 降采样。
+            //
+            // 384 是给「CPU 侧 stackBlur」准备的尺寸（小图模糊后放大，等效半径才够大）。
+            // 但如果照搬到 RenderEffect 路径，就变成「384px 的图被放大到 1080px 宽，再在显示层糊一次」：
+            // 模糊本身是顺的，可底图早已被放大成一团色块——这正是用户说的
+            // 「比以前好多了，但依旧没有 MD3 清晰」。MD3 是直接对原始封面做显示层模糊，没有这一步降采样。
+            //
+            // 因此这里按 ImageView 的实际像素尺寸解码（与 View 版 CoverImageView 的默认行为一致），
+            // 用 GPU 模糊把它糊开。位图只是「更大的底」，代价是一次性解码，换来真正干净的过渡。
             BookCover.load(
                 context = this,
                 path = cover.path,
                 loadOnlyWifi = false,
                 sourceOrigin = cover.sourceOrigin,
             )
-                .override(384, 384)
+                .override(backdropSize.width, backdropSize.height)
                 .dontTransform()
                 // 800ms 交叉淡入，与 md3 的 `Crossfade(animationSpec = tween(800))` 对齐。
                 // 没有这一层时，进页面背景图是硬切上来的（用户第 9 条「无动画」的另一处）。
@@ -1019,7 +1027,11 @@ class BookInfoActivity :
                 android.graphics.RenderEffect.createBlurEffect(
                     radius,
                     radius,
-                    android.graphics.Shader.TileMode.DECAL,
+                    // CLAMP 而不是 DECAL：DECAL 会让模糊取样越界处按透明处理，
+                    // 于是画面四周出现一圈「越靠边越淡」的暗边，和内容区的过渡渐变接不上，
+                    // 看起来就是「顶部有一层没模糊干净的色带」。CLAMP 边缘取样，
+                    // 整屏颜色连续，也和 md3 用 Compose blur(DECAL 不适用) 的观感一致。
+                    android.graphics.Shader.TileMode.CLAMP,
                 ),
             )
             true

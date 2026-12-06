@@ -13,7 +13,7 @@ import androidx.compose.runtime.Immutable
 internal fun immutableStrings(source: Iterable<String> = emptyList()): List<String> =
     java.util.Collections.unmodifiableList(ArrayList(source.toList()))
 
-enum class TtsPickerEngineKind { SYSTEM, HTTP, BUILTIN }
+enum class TtsPickerEngineKind { SYSTEM, HTTP, BUILTIN, SCRIPT }
 
 data class TtsPickerBook(val bookUrl: String, val name: String)
 

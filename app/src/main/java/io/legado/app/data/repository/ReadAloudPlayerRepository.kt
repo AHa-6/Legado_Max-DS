@@ -52,6 +52,8 @@ class ReadAloudPlayerRepository(
         val selection = TtsCacheParams.engineSelection(book)
         val engineLabel = when (kind) {
             TtsCacheParams.Kind.BUILTIN -> context.getString(R.string.tts_builtin_microsoft)
+            // 导入的脚本引擎直接用它自己的名字，用户在引擎列表里看到的就是这个名字
+            TtsCacheParams.Kind.SCRIPT -> TtsCacheParams.scriptEngine(book)?.name
             TtsCacheParams.Kind.HTTP ->
                 selection?.toLongOrNull()?.let { httpTtsDao.getName(it) }
             TtsCacheParams.Kind.SYSTEM -> selection?.let {
@@ -65,9 +67,12 @@ class ReadAloudPlayerRepository(
             chapterCount = chapterDao.getChapterCount(bookUrl),
             engineKey = TtsCacheParams.engineKey(book),
             engineLabel = engineLabel,
-            voiceLabel = if (kind == TtsCacheParams.Kind.BUILTIN) {
-                TtsEngineStore.selectedVoice()?.name.orEmpty()
-            } else "",
+            voiceLabel = when (kind) {
+                TtsCacheParams.Kind.BUILTIN -> TtsEngineStore.selectedVoice()?.name.orEmpty()
+                // 脚本引擎的音色名来自它自己的目录；取不到就留空由界面兜底
+                TtsCacheParams.Kind.SCRIPT -> TtsCacheParams.scriptVoice(book)?.name.orEmpty()
+                else -> ""
+            },
             multiVoice = cast.enabled && kind != TtsCacheParams.Kind.SYSTEM,
             multiVoiceSupported = kind != TtsCacheParams.Kind.SYSTEM,
             speakerCount = cast.speakers.size,

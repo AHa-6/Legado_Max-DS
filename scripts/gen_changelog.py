@@ -34,6 +34,12 @@ CST = timezone(timedelta(hours=8))
 # 约定式提交：type(scope)!: subject
 CONV_RE = re.compile(r"^(?P<type>[a-zA-Z]+)(?:\((?P<scope>[^)]*)\))?(?P<bang>!)?:\s*(?P<subject>.+)$")
 
+# 判定「这条提交是同步上游」：subject 或 scope 里出现这些词。
+UPSTREAM_RE = re.compile(r"合并上游|同步上游|合入上游|上游同步")
+
+# 日志里的日期标题行：**2026/11/19**
+DATE_RE = re.compile(r"^\*\*\d{4}/\d{1,2}/\d{1,2}\*\*$")
+
 
 def run_git(args):
     out = subprocess.run(
@@ -76,6 +82,9 @@ def parse_entry(msg):
     subject = m.group("subject").strip().rstrip("。.")
     if not subject:
         return None
+    # 合并上游的提交单独标注来源，便于区分「蝶书自己改的」和「跟着上游走的」
+    if UPSTREAM_RE.search(subject) or UPSTREAM_RE.search(scope):
+        return f"- （合并上游）{subject}"
     prefix = TYPE_LABEL[ctype] + (f"({scope})" if scope else "")
     return f"- {prefix}: {subject}"
 
@@ -148,12 +157,68 @@ def insert_into_log(text, blocks):
     if not new_lines:
         return text
 
+    # 同一天已经在日志里出现过：直接把新条目并进那一段，不要再起一个同名日期标题。
+    # 否则一天连续推几次就会堆出多个 **2026/12/6**，读起来像不同的日子。
+    merged = merge_same_day(lines, new_lines)
+    if merged is not None:
+        return merged
+
     head_part = lines[:first_date_idx]
     tail_part = lines[first_date_idx:]
     # 去掉头尾多余的空白，保证拼接后只有一个空行分隔
     while head_part and head_part[-1].strip() == "":
         head_part.pop()
     out = head_part + [""] + new_lines + tail_part
+    return "\n".join(out)
+
+
+def merge_same_day(lines, new_lines):
+    """把同日新条目并入已有日期块；没有可并入的日期时返回 None。"""
+    # 把 new_lines 拆成 {日期: [条目...]}，保持出现顺序
+    pending = {}
+    order = []
+    cur = None
+    for ln in new_lines:
+        s = ln.strip()
+        m = DATE_RE.match(s)
+        if m:
+            cur = s[2:-2]
+            if cur not in pending:
+                pending[cur] = []
+                order.append(cur)
+        elif s.startswith("- ") and cur:
+            pending[cur].append(ln)
+    if not pending:
+        return None
+
+    out = list(lines)
+    merged_any = False
+    for d in order:
+        items = pending[d]
+        if not items:
+            continue
+        header = f"**{d}**"
+        # 找已有同名日期块
+        idx = None
+        for i, ln in enumerate(out):
+            if ln.strip() == header:
+                idx = i
+                break
+        if idx is None:
+            continue
+        # 插到该块最后一条 "- " 之后，保持块内连续
+        insert_at = idx + 1
+        for i in range(idx + 1, len(out)):
+            s = out[i].strip()
+            if DATE_RE.match(s):
+                break
+            if s.startswith("- "):
+                insert_at = i + 1
+        out[insert_at:insert_at] = items
+        merged_any = True
+
+    if not merged_any:
+        return None
     return "\n".join(out)
 
 

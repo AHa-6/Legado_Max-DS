@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.Role
 import io.legado.app.R
 import io.legado.app.domain.model.TtsPickerSpeakerKind
 import io.legado.app.domain.model.TtsPickerEngineKind
+import io.legado.app.help.tts.TtsEngineStore
 import io.legado.app.ui.theme.AppDimens
 
 internal class TtsEnginePickerCastActions(
@@ -59,6 +60,9 @@ internal fun TtsCastConfigScreen(
     var query by rememberSaveable { mutableStateOf("") }
     val cast = castState.cast
     val editable = !castState.loading && !castState.busy && !castState.analyzing
+    // 试听宿主挂在屏幕根上：面板会被切来切去，播放状态必须活在更外层
+    val previewHost = rememberVoicePreviewHost()
+    val previewEngine = remember { TtsEngineStore.builtinEngine() }
     val speakers = remember(cast.speakers, query) {
         cast.speakers.filter { query.isBlank() || it.name.contains(query.trim(), true) ||
             it.aliases.any { name -> name.contains(query.trim(), true) } }
@@ -73,10 +77,15 @@ internal fun TtsCastConfigScreen(
             val voiceId = target.speaker?.let { cast.speaker(it)?.voiceId }
                 ?: target.kind?.let { cast.fallbackVoice(it) }.orEmpty()
             TtsEnginePickerVoicePanel(
-                voices = if (castState.kind == TtsPickerEngineKind.BUILTIN) castState.voices else emptyList(),
+                voices = if (castState.kind == TtsPickerEngineKind.BUILTIN ||
+                    castState.kind == TtsPickerEngineKind.SCRIPT
+                ) castState.voices else emptyList(),
                 selectedVoiceId = voiceId,
                 onSelect = actions.onSaveVoice,
                 onBack = { actions.onVoiceTarget(null) },
+                previewStatus = previewHost.status,
+                previewKeyOf = { voice -> previewKeyOf(previewEngine, voice) },
+                onPreview = { voice -> previewHost.preview(previewEngine, voice.toTtsVoice(), null) },
             )
         }
         castState.clearConfirmation -> {
@@ -109,6 +118,8 @@ internal fun TtsCastConfigScreen(
                     TtsPickerEngineKind.SYSTEM -> R.string.tts_picker_cast_system_hint
                     TtsPickerEngineKind.HTTP -> R.string.tts_picker_cast_http_hint
                     TtsPickerEngineKind.BUILTIN -> R.string.tts_picker_cast_builtin_hint
+                    // 脚本引擎同样有音色目录，多角色可用；提示与内置一致即可
+                    TtsPickerEngineKind.SCRIPT -> R.string.tts_picker_cast_builtin_hint
                 }), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row {
                     TextButton(onClick = actions.onPicker, enabled = editable, modifier = Modifier.weight(1f)) {

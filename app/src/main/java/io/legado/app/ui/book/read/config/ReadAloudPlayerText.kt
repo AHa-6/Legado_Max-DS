@@ -3,16 +3,15 @@ package io.legado.app.ui.book.read.config
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -20,13 +19,26 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import io.legado.app.R
 import io.legado.app.ui.book.read.config.ReadAloudPlayerAction.Command
 import io.legado.app.ui.theme.AppDimens
-import io.legado.app.ui.theme.composePanelShape
 
-/** 本章正文与当前发声段分开：多人切分更细时，不把屏幕段落号当成引擎传送坐标。 */
+/**
+ * 整章正文。
+ *
+ * 与旧实现的三点差别：
+ * 1. 不再用「卡片」包每一段。旧版每段一个 `Surface`，正文被切成一条条色块，
+ *    朗读时眼睛跟不上；NG 的做法是**同一条文本流**，只有当前段加粗提亮、其余压暗。
+ * 2. 当前段用 `titleMedium` 的粗体，非当前段用 `bodyMedium` 的常规字重，
+ *    靠字号与字重区分，而不是靠背景色反转（反转让整页忽明忽暗）。
+ * 3. 自动滚动用 `scrollToItem` 加一次防抖判断：正在被用户拖动时不抢滚动位置，
+ *    否则用户想看下一段时会被"回到当前段"反复拽回去。
+ *
+ * 段落 id 是服务侧的段落下标，不是列表下标：多人模式下服务会把一个段落切成多个
+ * 角色子单元，列表下标与朗读坐标不再一致，所以高亮必须按 id 匹配。
+ */
 @Composable
 internal fun ReadAloudPlayerText(
     modifier: Modifier = Modifier,
@@ -36,75 +48,94 @@ internal fun ReadAloudPlayerText(
     val listState = rememberLazyListState()
     LaunchedEffect(playerState.bookUrl, playerState.chapterIndex, playerState.currentParagraph) {
         if (playerState.currentParagraph >= 0 && !listState.isScrollInProgress) {
-            // 首项是章节与当前发声段；额外一项是正文加载说明。
-            listState.scrollToItem((playerState.currentParagraph + 1).coerceAtMost(playerState.paragraphs.size))
+            listState.scrollToItem(playerState.currentParagraph.coerceAtMost(
+                (playerState.paragraphs.size - 1).coerceAtLeast(0)
+            ))
         }
     }
-    Surface(modifier = modifier, shape = composePanelShape(), color = MaterialTheme.colorScheme.surfaceContainer) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing),
+    if (playerState.textLoading) {
+        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            PlayerLoadingBars()
+        }
+        return
+    }
+    if (playerState.paragraphs.isEmpty()) {
+        PlayerTextPlaceholder(modifier = modifier, playerState = playerState, onAction = onAction)
+        return
+    }
+    LazyColumn(
+        state = listState,
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            horizontal = AppDimens.playerParagraphPaddingHorizontal,
+            vertical = AppDimens.playerParagraphPaddingVertical,
+        ),
+        verticalArrangement = Arrangement.spacedBy(AppDimens.playerParagraphSpacing),
+    ) {
+        itemsIndexed(
+            items = playerState.paragraphs,
+            key = { index, item -> "${item.id}:$index" },
+        ) { _, paragraph ->
+            val active = paragraph.id == playerState.currentParagraph
+            Text(
+                text = paragraph.text,
+                modifier = Modifier.fillMaxWidth(),
+                style = if (active) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (active) ReadAloudPlayerColors.onSurface else ReadAloudPlayerColors.onSurfaceSubtle,
+                maxLines = if (active) Int.MAX_VALUE else 4,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * 正文不可用时的兜底。
+ *
+ * 这里刻意保留「当前正在念的那一段」：章节正文取不到（源失效、排版失败）时，
+ * 服务已经合成好的那一段仍然可以显示，用户至少知道现在在听什么。
+ */
+@Composable
+private fun PlayerTextPlaceholder(
+    modifier: Modifier = Modifier,
+    playerState: ReadAloudPlayerState,
+    onAction: (ReadAloudPlayerAction) -> Unit,
+) {
+    Column(
+        modifier = modifier.fillMaxSize().padding(AppDimens.playerParagraphPaddingHorizontal),
+        verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSpacing),
+    ) {
+        if (playerState.previewText.isNotBlank()) {
+            Text(
+                text = stringResource(R.string.read_aloud_player_current_text),
+                style = MaterialTheme.typography.labelMedium,
+                color = ReadAloudPlayerColors.onSurfaceMuted,
+            )
+            Text(
+                text = playerState.previewText,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = ReadAloudPlayerColors.onSurface,
+            )
+        }
+        Text(
+            text = stringResource(
+                if (playerState.textFailed) R.string.read_aloud_player_text_failed
+                else R.string.read_aloud_player_text_pending,
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+            color = ReadAloudPlayerColors.onSurfaceMuted,
+        )
+        TextButton(
+            onClick = { onAction(Command.RETRY_TEXT) },
+            enabled = playerState.hasBook,
+            modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget),
         ) {
-            item(key = "current") {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(AppDimens.manageCardPadding)
-                        .semantics(mergeDescendants = true) {},
-                    verticalArrangement = Arrangement.spacedBy(AppDimens.manageActionSpacing),
-                ) {
-                    Text(playerState.chapterTitle, style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        stringResource(R.string.read_aloud_player_current_text),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    Text(
-                        playerState.previewText.ifBlank { stringResource(R.string.read_aloud_player_preparing) },
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                }
-            }
-            if (playerState.textLoading) {
-                item(key = "loading") {
-                    Box(Modifier.fillMaxWidth().padding(AppDimens.manageCardPadding), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
-                }
-            } else if (playerState.paragraphs.isEmpty()) {
-                item(key = "unavailable") {
-                    Column(modifier = Modifier.fillMaxWidth().padding(AppDimens.manageCardPadding)) {
-                        Text(
-                            stringResource(
-                                if (playerState.textFailed) R.string.read_aloud_player_text_failed
-                                else R.string.read_aloud_player_text_pending,
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        TextButton(
-                            onClick = { onAction(Command.RETRY_TEXT) },
-                            enabled = playerState.hasBook,
-                            modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget),
-                        ) { Text(stringResource(R.string.read_aloud_player_reload_text)) }
-                    }
-                }
-            }
-            items(playerState.paragraphs, key = { it.id }) { paragraph ->
-                val active = paragraph.id == playerState.currentParagraph
-                Surface(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = AppDimens.manageActionSpacing)
-                        .semantics(mergeDescendants = true) {},
-                    shape = composePanelShape(),
-                    color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                ) {
-                    Text(
-                        text = paragraph.text,
-                        modifier = Modifier.padding(AppDimens.manageCardPadding),
-                        style = if (active) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
-                        color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            Text(
+                text = stringResource(R.string.read_aloud_player_reload_text),
+                color = ReadAloudPlayerColors.onSurface,
+            )
         }
     }
 }

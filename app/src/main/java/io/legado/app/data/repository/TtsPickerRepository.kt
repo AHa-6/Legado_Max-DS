@@ -63,10 +63,25 @@ class TtsPickerRepository(
     override fun observeEngines(bookUrl: String?): Flow<TtsPickerEngineSnapshot> = flow {
         val system = systemEngines()
         val voices = TtsEngineStore.voices().map { it.toPickerVoice() }
+        // 用户导入的脚本引擎与内置引擎在 UI 上是同一类东西（都有音色目录），
+        // 但要单独列出来，否则「导入」完在引擎列表里根本看不到、也就无从设为本书引擎。
+        // 只列「启用」的脚本引擎：脚本头写 @enabled false 的引擎（多为需要自行填 API Key 的）
+        // 若出现在可选列表里，用户选中后合成必然失败，且失败点是网络 401 而不是界面。
+        val scripts = TtsEngineStore.importedEngines()
+            .filter { TtsEngineStore.parseScriptEnabled(it.script) }
+            .map {
+                TtsPickerEngine(
+                    key = TtsCacheParams.scriptSelection(it.id),
+                    name = it.name,
+                    detail = TtsEngineStore.parseVersion(it.script),
+                    kind = TtsPickerEngineKind.SCRIPT,
+                    value = it.id,
+                )
+            }
         httpTtsDao.flowAll().collect { engines ->
             val book = bookUrl?.let { bookFor(it) }
             emit(TtsPickerEngineSnapshot(
-                entries = system + engines.map {
+                entries = system + scripts + engines.map {
                     TtsPickerEngine(
                         key = "http:${it.id}",
                         name = it.name,
@@ -106,12 +121,24 @@ class TtsPickerRepository(
         val selection = engine?.let { selected ->
             when (selected.kind) {
                 TtsPickerEngineKind.BUILTIN -> TtsEngineStore.BOOK_ENGINE_SELECTION
+                // 导入脚本写 `script:<engineId>`：kind() 靠前缀识别，
+                // 不会与 HTTP 的数字 id、系统 TTS 的 JSON 混淆
+                TtsPickerEngineKind.SCRIPT -> TtsCacheParams.scriptSelection(
+                    requireNotNull(selected.value)
+                )
                 TtsPickerEngineKind.HTTP -> requireNotNull(selected.value)
                 TtsPickerEngineKind.SYSTEM -> GSON.toJson(SelectItem(selected.name, selected.value.orEmpty()))
             }
         }
         persistEngine(bookUrl, selection, builtin, global)
-        if (builtin) TtsEngineStore.setSelectedVoiceId(voiceId)
+        when (engine?.kind) {
+            TtsPickerEngineKind.BUILTIN -> TtsEngineStore.setSelectedVoiceId(voiceId)
+            // 脚本引擎的音色是按引擎存的：同名音色 id 在不同脚本里是两套请求
+            TtsPickerEngineKind.SCRIPT -> engine.value?.let {
+                TtsEngineStore.setImportedSelectedVoiceId(it, voiceId)
+            }
+            else -> Unit
+        }
     }
 
     /** 旧引擎管理页仍持有原选择串；在数据层保留该入口，避免调用方重复解析路由。 */
@@ -178,6 +205,10 @@ class TtsPickerRepository(
 
     private fun selectedKey(book: Book?): String = when (TtsCacheParams.kind(book)) {
         TtsCacheParams.Kind.BUILTIN -> "builtin"
+        // 导入脚本的条目 key 与引擎列表里拼的一致：`script:<engineId>`
+        TtsCacheParams.Kind.SCRIPT -> "script:${TtsCacheParams.scriptEngineId(
+            TtsCacheParams.engineSelection(book)
+        ).orEmpty()}"
         TtsCacheParams.Kind.HTTP -> "http:${TtsCacheParams.engineSelection(book)}"
         TtsCacheParams.Kind.SYSTEM -> TtsCacheParams.engineValue(book)
             ?.takeIf { it.isNotBlank() }?.let { "system:$it" } ?: "system"
@@ -238,6 +269,8 @@ class TtsPickerRepository(
         TtsCacheParams.Kind.SYSTEM -> TtsPickerEngineKind.SYSTEM
         TtsCacheParams.Kind.HTTP -> TtsPickerEngineKind.HTTP
         TtsCacheParams.Kind.BUILTIN -> TtsPickerEngineKind.BUILTIN
+        // 脚本引擎在 UI 上按「内置同类的脚本引擎」处理：它同样有音色目录、同样支持多角色
+        TtsCacheParams.Kind.SCRIPT -> TtsPickerEngineKind.BUILTIN
     }
 
     private fun TtsSpeakerKind.toPickerKind(): TtsPickerSpeakerKind = when (this) {

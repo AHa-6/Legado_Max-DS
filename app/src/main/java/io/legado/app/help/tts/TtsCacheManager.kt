@@ -173,7 +173,8 @@ object TtsCacheManager {
                 val to = (from + count - 1).coerceAtMost(total - 1)
                 val chapters = appDb.bookChapterDao.getChapterList(book.bookUrl, from, to)
                 val httpTts = resolveHttpTts(book)
-                if (httpTts == null && TtsCacheParams.kind(book) != TtsCacheParams.Kind.BUILTIN) return@launch
+                // 内置脚本与导入脚本都能离线合成，HTTP 规则才需要 resolveHttpTts 非空
+                if (httpTts == null && TtsCacheParams.kind(book) !in SCRIPT_KINDS) return@launch
                 val innerScope = CoroutineScope(currentCoroutineContext())
                 chapters.forEach { chapter ->
                     currentCoroutineContext().ensureActive()
@@ -205,7 +206,7 @@ object TtsCacheManager {
 
     private suspend fun run(book: Book, chapters: List<BookChapter>) {
         val httpTts = resolveHttpTts(book)
-        if (httpTts == null && TtsCacheParams.kind(book) != TtsCacheParams.Kind.BUILTIN) {
+        if (httpTts == null && TtsCacheParams.kind(book) !in SCRIPT_KINDS) {
             _state.value = State(message = "当前引擎不是在线 TTS，暂不支持批量缓存")
             return
         }
@@ -294,9 +295,17 @@ object TtsCacheManager {
         units: List<SpeechUnit>,
         onProgress: (Int) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
-        val concurrency = if (TtsCacheParams.kind(book) == TtsCacheParams.Kind.BUILTIN) {
-            TtsEngineStore.builtinEngine().maxConcurrency.coerceIn(1, MAX_CONCURRENCY)
-        } else MAX_CONCURRENCY
+        val concurrency = when (TtsCacheParams.kind(book)) {
+            // 并发上限由脚本自己声明：内置与导入脚本都可能被服务端限速
+            TtsCacheParams.Kind.BUILTIN ->
+                TtsEngineStore.builtinEngine().maxConcurrency.coerceIn(1, MAX_CONCURRENCY)
+
+            TtsCacheParams.Kind.SCRIPT ->
+                (TtsCacheParams.scriptEngine(book)?.maxConcurrency ?: 1)
+                    .coerceIn(1, MAX_CONCURRENCY)
+
+            else -> MAX_CONCURRENCY
+        }
         val semaphore = Semaphore(concurrency)
         val counter = java.util.concurrent.atomic.AtomicInteger(0)
         units.mapIndexed { index, raw ->
@@ -326,7 +335,11 @@ object TtsCacheManager {
         val speakText = unit.text.replace(AppPattern.notReadAloudRegex, "")
         if (speakText.isBlank()) return false
         val requestedEngine = TtsCacheParams.engineKey(book)
-        if (!requestedEngine.startsWith("builtin:") && requestedEngine != httpTts?.id?.toString()) return false
+        // 允许的三种引擎键：内置脚本（builtin:）、导入脚本（script:）、HTTP 规则（数字 id）
+        if (!requestedEngine.startsWith("builtin:") &&
+            !requestedEngine.startsWith("script:") &&
+            requestedEngine != httpTts?.id?.toString()
+        ) return false
         val key = TtsCacheParams.playbackUnitKey(
             book, chapter, speakText, unit.voiceName,
         )
@@ -384,6 +397,21 @@ object TtsCacheManager {
                 text = speakText,
                 voice = TtsCacheParams.builtinVoice(speakVoice),
                 params = TtsCacheParams.builtinSynthesisParams(),
+            )
+            return readBytesCancellable(stream)
+        }
+        if (key.engineKey.startsWith("script:")) {
+            // 导入脚本：引擎与音色目录都取自本书的选择，不能沿用内置那套
+            val engine = TtsCacheParams.scriptEngineFor(key.engineKey)
+            if (engine == null) {
+                AppLog.put("预缓存：找不到脚本引擎 ${key.engineKey}，跳过该单元")
+                return null
+            }
+            val (stream, _) = TtsScriptEngineClient.synthesize(
+                engine = engine,
+                text = speakText,
+                voice = TtsCacheParams.scriptVoiceFor(engine, speakVoice),
+                params = TtsCacheParams.scriptSynthesisParams(),
             )
             return readBytesCancellable(stream)
         }

@@ -265,6 +265,9 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
             is Command -> when (action) {
                 Command.MINIMIZE -> finish()
                 Command.MORE -> showMore()
+                // 模式切换原本是播放器首屏的一张常驻卡片；播放器改成沉浸式后，
+                // 它属于"设定当前怎么念"的低频入口，收进顶栏更多菜单，避免占用封面首屏。
+                Command.MODE -> showModeSelector()
                 Command.PLAY_PAUSE -> when {
                     !BaseReadAloudService.isRun -> lifecycleScope.launch(Dispatchers.IO) {
                         ReadAloud.play(applicationContext)
@@ -336,6 +339,33 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
 
     private fun showCast() {
         currentBook?.let { showDialogFragment(TtsCastConfigDialog(it, playerState.chapterIndex.coerceAtLeast(0))) }
+    }
+
+    /**
+     * 单音色 / 多角色切换。
+     *
+     * 行为与旧版首屏的模式卡一致：先校验「当前引擎是否支持多角色」（系统 TTS 不支持），
+     * 再写 Store + 通知服务切模式。这里只是把入口从首屏挪进菜单，逻辑本身不动，
+     * 免得摘掉入口时把 `changeMode` 的兼容处理也一起丢了。
+     */
+    private fun showModeSelector() {
+        val single = getString(R.string.tts_cast_single_mode)
+        val multi = getString(R.string.tts_cast_multi_mode)
+        // 当前模式用前缀勾选：AndroidSelectors 没有单选态重载，前缀是仓库里既有的做法
+        // （TtsEnginePickerScreen 的作用范围选择也是同样写法）。
+        val items = arrayListOf(
+            (if (!playerState.multiVoice) "✓ " else "") + single,
+            (if (playerState.multiVoice) "✓ " else "") + multi,
+        )
+        selector(getString(R.string.tts_cast_mode), items) { _, index ->
+            val target = index == 1
+            if (target == playerState.multiVoice) return@selector
+            if (target && !playerState.multiVoiceSupported) {
+                toastOnUi(R.string.tts_picker_cast_system_hint)
+                return@selector
+            }
+            changeMode(target)
+        }
     }
 
     private fun openChapterList() {

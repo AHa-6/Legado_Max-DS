@@ -33,6 +33,8 @@ import io.legado.app.R
 import io.legado.app.domain.model.TtsPickerBook
 import io.legado.app.domain.model.TtsPickerEngine
 import io.legado.app.domain.model.TtsPickerEngineKind
+import io.legado.app.help.tts.TtsCacheParams
+import io.legado.app.help.tts.TtsEngineStore
 import io.legado.app.ui.theme.AppDimens
 import io.legado.app.ui.theme.composePanelShape
 
@@ -52,11 +54,13 @@ private data class TtsEnginePickerDraft(
     val engineKey: String = "",
     val voiceId: String = "",
     val choosingVoice: Boolean = false,
+    val importing: Boolean = false,
+    val library: Boolean = false,
 )
 private val pickerDraftSaver = listSaver<TtsEnginePickerDraft, Any>(
-    save = { listOf(it.query, it.global, it.engineKey, it.voiceId, it.choosingVoice) },
+    save = { listOf(it.query, it.global, it.engineKey, it.voiceId, it.choosingVoice, it.importing, it.library) },
     restore = { TtsEnginePickerDraft(it[0] as String, it[1] as Boolean, it[2] as String,
-        it[3] as String, it[4] as Boolean) },
+        it[3] as String, it[4] as Boolean, it[5] as Boolean, it[6] as Boolean) },
 )
 
 /** 搜索和选择草稿按稳定 key 保存；标题与保存按钮固定，窄屏说明及引擎列表可滚动。 */
@@ -98,16 +102,51 @@ internal fun TtsEnginePickerScreen(
         ?: stringResource(R.string.tts_picker_unavailable)
     // 全局入口没有书籍身份，草稿必须按全局语义展示作用范围。
     if (book == null && !draft.global) draft = draft.copy(global = true)
-    BackHandler(draft.choosingVoice) { draft = draft.copy(choosingVoice = false) }
+    // 试听状态必须活在「音色面板」与「引擎列表」之上：两处都要显示同一份播放状态，
+    // 而且面板关闭再打开时正在响的那一段不能被重建掉。
+    val previewHost = rememberVoicePreviewHost()
+    // 试听身份键需要引擎 id（同一音色 id 在不同引擎里是两套请求），
+    // 这里取同一个内置引擎实例，仅用于算 key。
+    val previewEngine = remember { TtsEngineStore.builtinEngine() }
+    // 导入结果的提示与已导入列表：列表要在导入后立刻变化，因此存在本地状态里，
+    // 与 Store 的 pref 读写在同一次点击内串起来（导入是同步 pref 写，不需要额外刷新链路）。
+    var importNotice by rememberSaveable(draftKey) { mutableStateOf<String?>(null) }
+    var importedEngines by remember {
+        mutableStateOf(TtsEngineStore.importedEngines())
+    }
+    BackHandler(draft.choosingVoice || draft.importing || draft.library) {
+        draft = draft.copy(choosingVoice = false, importing = false, library = false)
+    }
     Surface(shape = composePanelShape(), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
         Column(modifier = Modifier.fillMaxWidth()
             .heightIn(max = (LocalConfiguration.current.screenHeightDp * DrawerHeightFraction).dp)
             .padding(AppDimens.screenPadding),
             verticalArrangement = Arrangement.spacedBy(AppDimens.cardSpacing)) {
-            if (draft.choosingVoice) {
-                TtsEnginePickerVoicePanel(voices = pickerState.voices, selectedVoiceId = draft.voiceId,
+            if (draft.library) {
+                ReadAloudEngineLibraryPanel(
+                    onBack = { draft = draft.copy(library = false) },
+                )
+            } else if (draft.importing) {
+                ReadAloudEngineImportPanel(
+                    onImported = { name ->
+                        draft = draft.copy(importing = false)
+                        importNotice = name
+                        importedEngines = TtsEngineStore.importedEngines()
+                    },
+                    onBack = { draft = draft.copy(importing = false) },
+                )
+            } else if (draft.choosingVoice) {
+                TtsEnginePickerVoicePanel(
+                    voices = pickerState.voices,
+                    selectedVoiceId = draft.voiceId,
                     onSelect = { draft = draft.copy(voiceId = it, choosingVoice = false) },
-                    onBack = { draft = draft.copy(choosingVoice = false) })
+                    onBack = { draft = draft.copy(choosingVoice = false) },
+                    previewStatus = previewHost.status,
+                    previewKeyOf = { voice -> previewKeyOf(previewEngine, voice) },
+                    onPreview = { voice ->
+                        previewHost.preview(previewEngine, voice.toTtsVoice(), null)
+                    },
+                )
             } else {
                 Row(Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.speak_engine), modifier = Modifier.weight(1f),
@@ -145,18 +184,38 @@ internal fun TtsEnginePickerScreen(
                     items(filtered, key = { it.key }) { entry ->
                         val typeLabel = stringResource(when (entry.kind) {
                             TtsPickerEngineKind.BUILTIN -> R.string.tts_picker_builtin
+                            TtsPickerEngineKind.SCRIPT -> R.string.tts_picker_script
                             TtsPickerEngineKind.HTTP -> R.string.tts_picker_http
                             TtsPickerEngineKind.SYSTEM -> R.string.tts_picker_system
                         })
+                        // 内置引擎与导入脚本都给试听：两者下面都挂着音色目录。
+                        // 脚本引擎的音色目录要按它自己的脚本取，因此进度条缩进到列表项本身。
+                        val previewVoice = pickerState.voices.firstOrNull {
+                            it.id == pickerState.voiceId
+                        } ?: pickerState.voices.firstOrNull()
+                        val previewKey = previewVoice?.takeIf {
+                            entry.kind == TtsPickerEngineKind.BUILTIN
+                        }?.let { voice -> previewKeyOf(previewEngine, voice) }
                         TtsEnginePickerCard(title = entry.name,
                             detail = listOf(typeLabel, entry.detail,
                                 if (entry.key == pickerState.selectedKey) stringResource(R.string.tts_picker_in_use) else "")
                                 .filter { it.isNotBlank() }.joinToString(" · "),
                             selected = entry.key == draft.engineKey,
-                            onClick = { if (!pickerState.saving) draft = draft.copy(engineKey = entry.key) })
+                            // 点一下就选中：选中之后按下方「保存并切换」才落到本书/全局
+                            onClick = { if (!pickerState.saving) draft = draft.copy(engineKey = entry.key) },
+                            previewState = if (previewKey != null && previewHost.status?.key == previewKey)
+                                previewHost.status.state else VoicePreviewState.IDLE,
+                            onPreview = previewVoice?.takeIf { entry.kind == TtsPickerEngineKind.BUILTIN }
+                                ?.let { voice ->
+                                    { previewHost.preview(previewEngine, voice.toTtsVoice(), null) }
+                                },
+                        )
                     }
                     if (filtered.isEmpty()) item(key = "empty") { Text(stringResource(R.string.tts_picker_empty)) }
-                    if (selectedEntry?.kind == TtsPickerEngineKind.BUILTIN) item(key = "voice") {
+                    // 脚本引擎与内置引擎一样有默认音色可选；HTTP 规则的音色由服务自己决定
+                    if (selectedEntry?.kind == TtsPickerEngineKind.BUILTIN ||
+                        selectedEntry?.kind == TtsPickerEngineKind.SCRIPT
+                    ) item(key = "voice") {
                         TextButton(onClick = { draft = draft.copy(choosingVoice = true) }, enabled = !pickerState.loading && !pickerState.saving,
                             modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget)) {
                             Text(stringResource(R.string.tts_picker_default_voice,
@@ -180,10 +239,59 @@ internal fun TtsEnginePickerScreen(
                     TextButton(onClick = actions.onManage, enabled = !pickerState.saving, modifier = Modifier.weight(1f)) {
                         Text(stringResource(R.string.tts_picker_manage))
                     }
+                    // 脚本导入：NG 允许用户自己加脚本引擎，蝶书此前只有内置那一份。
+                    TextButton(
+                        onClick = { draft = draft.copy(importing = true) },
+                        enabled = !pickerState.saving,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.tts_engine_import))
+                    }
+                    // 引擎库：对应 NG 资源中心的听书引擎栏，直接从 legado-resources 下载
+                    TextButton(
+                        onClick = { draft = draft.copy(library = true) },
+                        enabled = !pickerState.saving,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(stringResource(R.string.tts_resource_center))
+                    }
                     if (book != null && pickerState.bookOverride) TextButton(
                         onClick = { actions.onSave(null, false, draft.voiceId) }, enabled = !pickerState.saving,
                         modifier = Modifier.weight(1f)) { Text(stringResource(R.string.tts_picker_follow_global)) }
                 }
+                importNotice?.let { name ->
+                    Text(
+                        stringResource(R.string.tts_engine_import_done, 1) + " · " + name,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                // 已导入引擎：可设为本书引擎 / 可删除。
+                // selectedId 取当前生效的脚本引擎 id，用来标出「使用中」并禁用重复点击。
+                ReadAloudImportedEngineList(
+                    engines = importedEngines,
+                    selectedId = TtsCacheParams.scriptEngineId(pickerState.selectedKey),
+                    onRemove = { engine ->
+                        TtsEngineStore.removeImportedEngine(engine.id)
+                        importedEngines = TtsEngineStore.importedEngines()
+                        importNotice = null
+                    },
+                    onSelect = { engine ->
+                        // 走与引擎列表完全相同的保存通道：写 Book.ttsEngine = script:<id>，
+                        // 由 TtsCacheParams.kind 识别为脚本引擎并路由到 HttpReadAloudService。
+                        actions.onSave(
+                            TtsPickerEngine(
+                                key = TtsCacheParams.scriptSelection(engine.id),
+                                name = engine.name,
+                                detail = TtsEngineStore.parseVersion(engine.script),
+                                kind = TtsPickerEngineKind.SCRIPT,
+                                value = engine.id,
+                            ),
+                            draft.global,
+                            draft.voiceId,
+                        )
+                    },
+                )
             }
         }
     }

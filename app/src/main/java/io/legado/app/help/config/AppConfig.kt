@@ -833,6 +833,46 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefString(PreferKey.ttsEngine, value)
         }
 
+    /**
+     * 朗读引擎库的仓库坐标（`owner/repo`）。
+     *
+     * 默认是 NG 作者的资源仓库。允许改的原因：那是个人仓库且无 license，
+     * 作者改名/删除或不再维护时，用户仍能指向自己的镜像继续用。
+     */
+    var ttsResourceRepository: String
+        get() = appCtx.getPrefString(
+            PreferKey.ttsResourceRepository,
+            io.legado.app.help.tts.resource.TtsResourceProtocol.DEFAULT_REPOSITORY
+        ).orEmpty()
+        set(value) {
+            appCtx.putPrefString(PreferKey.ttsResourceRepository, value.trim())
+        }
+
+    /**
+     * 引擎库下载使用的 GitHub 镜像前缀。
+     *
+     * 默认 `https://gh-proxy.com/`。直连 raw.githubusercontent 在部分网络下不可达，
+     * 因此镜像优先、直连兜底；镜像本身也可能失效，所以开放配置。
+     */
+    var ttsResourceMirror: String
+        get() = appCtx.getPrefString(
+            PreferKey.ttsResourceMirror,
+            io.legado.app.help.tts.resource.GitHubRelay.DEFAULT_MIRROR_PREFIX
+        ).orEmpty()
+        set(value) {
+            appCtx.putPrefString(PreferKey.ttsResourceMirror, value.trim())
+        }
+
+    /** 引擎库的目录分支，默认 `catalog`。 */
+    var ttsResourceCatalogBranch: String
+        get() = appCtx.getPrefString(
+            PreferKey.ttsResourceCatalogBranch,
+            io.legado.app.help.tts.resource.TtsResourceProtocol.DEFAULT_CATALOG_BRANCH
+        ).orEmpty()
+        set(value) {
+            appCtx.putPrefString(PreferKey.ttsResourceCatalogBranch, value.trim())
+        }
+
     var webPort: Int
         get() = appCtx.getPrefInt(PreferKey.webPort, 1122)
         set(value) {

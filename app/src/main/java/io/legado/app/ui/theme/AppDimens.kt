@@ -1015,4 +1015,165 @@ object AppDimens {
 
     /** 预览卡右上角按钮距卡片上 / 右沿的距离 */
     val highlightNotePreviewActionInset: Dp = 2.dp
+
+    // ── 听书播放器（ReadAloudPlayer）──
+    //
+    // 这一组对齐 NG `ui/book/read/aloud/ReadAloudPlayerScreen.kt` 的实测几何。
+    // 2026-12-06 用户反馈「听书 UI 被改得太难看」：旧实现把模式选择、场景、控制平铺成纵向堆叠，
+    // 看起来像设置表单。NG 的做法是「模糊封面铺满背景 + 封面页/正文页切换 + 半透明控制坞」，
+    // 尺寸全部来自 NG 源码，不是估的。
+
+    /** 内容区左右留白（NG `padding(horizontal = 28.dp)`；蝶书收到 24dp 给窄屏正文多留一点） */
+    val playerContentHorizontalPadding: Dp = 24.dp
+
+    /** 顶部圆形按钮的视觉直径（NG `size(38.dp)`） */
+    val playerTopBarButtonSize: Dp = 38.dp
+
+    /**
+     * 顶部圆形按钮的命中区。
+     *
+     * 视觉圆仍是 [playerTopBarButtonSize]，但外层保留 48dp 命中区：
+     * 用户明确要求「紧凑不得牺牲点击区域」，NG 的 38dp 圆点直接当热区在单手操作时太难点中。
+     */
+    val playerTopBarTouchSize: Dp = 48.dp
+
+    /** 顶部圆形按钮内的图标边长（NG 22dp） */
+    val playerTopBarIconSize: Dp = 22.dp
+
+    /** 顶栏左右留白 */
+    val playerTopBarHorizontalPadding: Dp = 16.dp
+
+    /** 顶栏上留白（状态栏之外再加一档，让圆钮不贴住状态栏） */
+    val playerTopBarTopPadding: Dp = 4.dp
+
+    /** 页面指示器：选中胶囊宽度（NG 24dp） */
+    val playerPageIndicatorWidthSelected: Dp = 24.dp
+
+    /** 页面指示器：未选中胶囊宽度（NG 6dp） */
+    val playerPageIndicatorWidth: Dp = 6.dp
+
+    /** 页面指示器胶囊高度（NG 5dp） */
+    val playerPageIndicatorHeight: Dp = 5.dp
+
+    /** 页面指示器间距（NG `spacedBy(7.dp)`） */
+    val playerPageIndicatorSpacing: Dp = 7.dp
+
+    /** 封面宽高比（NG 152×216 ≈ 0.7037，即标准竖版书封） */
+    const val PLAYER_COVER_ASPECT = 152f / 216f
+
+    /** 封面最大宽度（NG 152dp）：实际尺寸按可用高度再缩，不超过它 */
+    val playerCoverMaxWidth: Dp = 152.dp
+
+    /** 封面最小宽度：再小封面内容就看不清了 */
+    val playerCoverMinWidth: Dp = 92.dp
+
+    /** 封面圆角（NG 10dp） */
+    val playerCoverCornerRadius: Dp = 10.dp
+
+    /** 快捷操作行的行高（NG `height(58.dp)`） */
+    val playerQuickActionRowHeight: Dp = 58.dp
+
+    /** 快捷操作的圆形底板尺寸（NG 34dp） */
+    val playerQuickActionButtonSize: Dp = 34.dp
+
+    /** 快捷操作图标边长（NG 22dp） */
+    val playerQuickActionIconSize: Dp = 22.dp
+
+    /** 快捷操作标签与圆形底板的间距（NG 5dp） */
+    val playerQuickActionLabelSpacing: Dp = 5.dp
+
+    /** 控制坞高度（NG `height(48.dp)`） */
+    val playerDockHeight: Dp = 48.dp
+
+    /** 控制坞圆角（NG 8dp） */
+    val playerDockCornerRadius: Dp = 8.dp
+
+    /** 控制坞中央播放键的图标边长 */
+    val playerDockPlayIconSize: Dp = 24.dp
+
+    /** 控制坞两侧带文字按钮的图标边长 */
+    val playerDockSideIconSize: Dp = 18.dp
+
+    /** 音色胶囊高度（NG 32dp） */
+    val playerVoicePillHeight: Dp = 32.dp
+
+    /** 音色胶囊的最小 / 最大宽度（NG 120dp / 190dp） */
+    val playerVoicePillMinWidth: Dp = 120.dp
+    val playerVoicePillMaxWidth: Dp = 190.dp
+
+    /** 进度条拇指外径半径（NG 11dp） */
+    val playerProgressThumbRadius: Dp = 11.dp
+
+    /** 进度条拇指内芯半径（NG 7dp） */
+    val playerProgressThumbInnerRadius: Dp = 7.dp
+
+    /** 进度条轨道粗细（NG 6dp） */
+    val playerProgressTrackHeight: Dp = 6.dp
+
+    /** 进度条整条命中区高度（NG 48dp） */
+    val playerProgressHeight: Dp = 48.dp
+
+    /** 播放器半透明表面圆角（控制坞 / 快捷操作 / 音色胶囊共用，NG 8dp） */
+    val playerGlassCornerRadius: Dp = 8.dp
+
+    /** 章节卡内边距 */
+    val playerInfoCardPaddingHorizontal: Dp = 18.dp
+    val playerInfoCardPaddingVertical: Dp = 14.dp
+
+    /** 章节卡最大高度（NG 212dp）：内容再长也只在卡片内部滚动 */
+    val playerInfoCardMaxHeight: Dp = 200.dp
+
+    /** 章节卡最小高度：短屏也要放得下一行标题 + 一行正文 */
+    val playerInfoCardMinHeight: Dp = 96.dp
+
+    /**
+     * 播放器背景的解码宽度。
+     *
+     * 位图模糊受 `Toolkit.blur` 半径上限 25 约束（见 [io.legado.app.model.BookCover]），
+     * 无法像 NG 那样直接用 `Modifier.blur(8.dp)`（需要 API 31）。这里改成
+     * 「小图模糊后放大」：解码宽度 × 模糊半径 决定最终观感强度，
+     * 480px + radius 12 换算到 1080px 屏约等于 27px 半径，与 NG 的 8dp（≈24px）同档位。
+     */
+    const val PLAYER_BACKDROP_DECODE_WIDTH = 480
+
+    /** 播放器背景的位图模糊半径（Toolkit 上限 25） */
+    const val PLAYER_BACKDROP_BLUR_RADIUS = 12
+
+    /** 播放器背景：模糊图整体透明度（NG 0.76f） */
+    const val PLAYER_BACKDROP_ARTWORK_ALPHA = 0.76f
+
+    /** 播放器背景：模糊图的轻微放大，避免边缘露出底色（NG scale 1.06） */
+    const val PLAYER_BACKDROP_SCALE = 1.06f
+
+    /** 半透明浮层（控制坞 / 音色胶囊）的不透明度（NG 0.46f / 0.42f） */
+    const val PLAYER_GLASS_ALPHA = 0.46f
+    const val PLAYER_GLASS_ALPHA_LIGHT = 0.42f
+
+    /** 顶栏圆形按钮的不透明度（NG 0.54f） */
+    const val PLAYER_TOPBAR_ALPHA = 0.54f
+
+    /** 控制区各段之间的竖向间距（NG 用 4dp / 2dp 的 padding 收口） */
+    val playerControlSectionSpacing: Dp = 4.dp
+
+    /** 正文页顶部「小封面 + 书名 + 章节」那一行的高度（NG 72dp） */
+    val playerTextHeaderHeight: Dp = 64.dp
+
+    /** 正文档列表的段落间距（NG `spacedBy(24.dp)`） */
+    val playerParagraphSpacing: Dp = 18.dp
+
+    /** 正文档列表的内容内边距（NG horizontal 22dp / vertical 24dp） */
+    val playerParagraphPaddingHorizontal: Dp = 18.dp
+    val playerParagraphPaddingVertical: Dp = 18.dp
+
+    /** 快捷操作圆底的投影（NG 2dp） */
+    val playerQuickActionElevation: Dp = 2.dp
+
+    /** 控制坞的投影（NG 5dp） */
+    val playerDockElevation: Dp = 5.dp
+
+    /** 音色胶囊的投影（NG 3dp） */
+    val playerVoicePillElevation: Dp = 3.dp
+
+    /** 控制坞内「模式 / 目录」两格图标的轻微上移，让图标与文字在 48dp 里居中得更好 */
+    val playerDockSideIconOffset: Dp = 1.dp
 }

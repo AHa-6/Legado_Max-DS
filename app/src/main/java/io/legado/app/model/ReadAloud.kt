@@ -42,6 +42,14 @@ object ReadAloud {
         val usesBuiltin = selectedBook?.let { TtsCacheParams.kind(it) == TtsCacheParams.Kind.BUILTIN }
             ?: TtsEngineStore.isBuiltinEnabled()
         if (usesBuiltin) return HttpReadAloudService::class.java
+        // 用户导入的脚本引擎同样走 HttpReadAloudService：那边有 ExoPlayer、
+        // 有内置脚本的合成分支，只需要换「用哪个脚本」，不必另起一个服务。
+        // 这条判断必须写在数字 id 之前 —— `script:xxx` 不是数字，会被漏到最后当成系统 TTS。
+        if (selectedBook?.let { TtsCacheParams.kind(it) == TtsCacheParams.Kind.SCRIPT } == true ||
+            TtsCacheParams.scriptEngineId(ttsEngine) != null
+        ) {
+            return HttpReadAloudService::class.java
+        }
         val ttsEngine = ttsEngine
         if (ttsEngine.isNullOrBlank()) {
             return TTSReadAloudService::class.java

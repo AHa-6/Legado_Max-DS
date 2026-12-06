@@ -468,4 +468,34 @@ object PreferKey {
 
     /** 定时任务常驻服务开关（仅旧系统需要；Alarm 可用时不使用） */
     const val autoTaskService = "autoTaskService"
+
+    // ── 脚本朗读引擎导入（对齐 NG 的「导入引擎脚本」）──
+    //
+    // 蝶书此前只有内置的微软翻译脚本，用户无法自行添加脚本引擎；NG 允许粘贴多份脚本。
+    // 这里落一份最朴素但可用的持久化：一个 JSON 字符串数组，每项是一份脚本原文，
+    // 解析与去重由 TtsEngineStore 负责，界面只负责粘贴与冲突选择。
+
+    /**
+     * 朗读引擎库（资源中心）的仓库坐标，格式 `owner/repo`。
+     *
+     * 默认指向 NG 作者的 `joestar817/legado-resources`——蝶书用它的目录与脚本，
+     * 但那是一个个人仓库、无 license、随时可能改名或删除，所以允许用户换成自己的镜像。
+     * 留空表示用默认值。
+     */
+    const val ttsResourceRepository = "ttsResourceRepository"
+
+    /**
+     * 引擎库下载用的 GitHub 镜像前缀，形如 `https://gh-proxy.com/`。
+     *
+     * 直连 raw.githubusercontent / github.com 在部分网络下完全不可达（实测读超时），
+     * 因此镜像不是可选项而是必需品。但它也可能失效，所以允许换。
+     * 留空表示用内置默认前缀。
+     */
+    const val ttsResourceMirror = "ttsResourceMirror"
+
+    /** 引擎库的目录分支，默认 `catalog`；自建仓库结构可能不同。 */
+    const val ttsResourceCatalogBranch = "ttsResourceCatalogBranch"
+
+    /** 用户导入的脚本引擎原文列表（JSON 数组，元素为脚本全文） */
+    const val ttsImportedScripts = "ttsImportedScripts"
 }

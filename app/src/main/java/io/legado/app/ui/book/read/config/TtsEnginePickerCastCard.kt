@@ -47,7 +47,10 @@ internal fun TtsEnginePickerCastAnalysisCard(castState: TtsEnginePickerCastState
                     modifier = Modifier.weight(1f)) { Text(stringResource(R.string.tts_cast_reanalyze_action)) }
             }
             TextButton(onClick = actions.onAssign,
-                enabled = editable && castState.voices.isNotEmpty() && castState.kind == TtsPickerEngineKind.BUILTIN,
+                // 脚本引擎（内置与导入）都有可枚举的音色目录，自动补齐才有意义
+                enabled = editable && castState.voices.isNotEmpty() &&
+                    (castState.kind == TtsPickerEngineKind.BUILTIN ||
+                        castState.kind == TtsPickerEngineKind.SCRIPT),
                 modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget)) {
                 Text(stringResource(R.string.tts_picker_cast_assign))
             }

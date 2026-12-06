@@ -1,6 +1,7 @@
 package io.legado.app.help.tts
 
 import io.legado.app.constant.AppLog
+import io.legado.app.constant.PreferKey
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.getPrefString
@@ -141,4 +142,180 @@ object TtsEngineStore {
         val id = selectedVoiceId()
         return list.firstOrNull { it.id == id } ?: list.first()
     }
+
+    // ── 用户导入的脚本引擎 ─────────────────────────────────────────────
+    //
+    // 设计取舍：蝶书没有 engine 表，也没有 engine 列表 UI（第 6 项之前的版本只认内置那一个）。
+    // 为了「导入脚本」这件事能真正落地又不引出一次数据库迁移，导入的脚本按原文存在
+    // 一个 pref 字符串数组里，读取时现解析脚本头拿 name/id/audioType。
+    // 这与 [builtinEngine] 的「每次从 assets 现读」是同一思路：脚本原文是唯一事实来源，
+    // 元信息不另存一份，避免脚本改了而元信息没跟上。
+
+    /** 导入冲突的策略。 */
+    enum class ImportConflict { OVERWRITE, KEEP_BOTH }
+
+    /** 一条用户导入的脚本引擎。 */
+    data class ImportedEngine(
+        val id: String,
+        val name: String,
+        val script: String,
+        val audioType: String?,
+    )
+
+    /** 读取全部用户导入的脚本引擎（按导入顺序）。 */
+    fun importedEngines(): List<ImportedEngine> {
+        val raw = appCtx.getPrefString(PreferKey.ttsImportedScripts).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        val list = runCatching {
+            GSON.fromJsonArray<String>(raw).getOrThrow()
+        }.getOrElse { return emptyList() }
+        return list.mapNotNull { script -> parseImported(script) }
+    }
+
+    /**
+     * 把一个 [TtsEngineSetting] 当成可导入的脚本。
+     *
+     * 引擎是否可用于「读」，判定顺序与 [TtsCacheParams.kind] 一致：
+     * 用户导入的引擎暂时不参与 TtsCacheParams 的判定（那里只认内置与 HTTP），
+     * 所以这里只负责「存下来、能列出来、能试听」，
+     * 真正把它设为全书引擎还需要后续把 kind 判定打通，不在本次范围。
+     */
+    fun importScript(
+        script: String,
+        conflict: ImportConflict = ImportConflict.KEEP_BOTH,
+    ): Result<ImportedEngine> {
+        val trimmed = script.trim()
+        if (trimmed.isBlank()) {
+            return Result.failure(IllegalArgumentException("导入内容为空"))
+        }
+        val parsed = parseImported(trimmed)
+            ?: return Result.failure(IllegalArgumentException("脚本缺少 @name / @uuid 头部声明"))
+        synchronized(this) {
+            val current = importedEngines()
+            val existing = current.firstOrNull { it.id == parsed.id || it.name == parsed.name }
+            val next = when {
+                existing == null -> current + parsed
+                conflict == ImportConflict.OVERWRITE -> current.map { if (it === existing) parsed else it }
+                else -> current + parsed.copy(
+                    // 保留两者时 id 必须唯一：脚本头的 uuid 相同，加序号后缀区分
+                    id = uniqueImportedId(parsed.id, current),
+                )
+            }
+            writeImported(next)
+        }
+        return Result.success(parsed)
+    }
+
+    /** 删除一个用户导入的引擎。内置引擎不在这个列表里，因此不会被删掉。 */
+    fun removeImportedEngine(id: String): Boolean {
+        synchronized(this) {
+            val current = importedEngines()
+            val next = current.filterNot { it.id == id }
+            if (next.size == current.size) return false
+            writeImported(next)
+        }
+        // 顺带清掉该引擎的音色选择：引擎删了还留着 pref 会在下次同名导入时串音色
+        appCtx.putPrefString("${PREF_SELECTED_VOICE}_$id", "")
+        return true
+    }
+
+    /** 脚本头里的版本号，用于缓存键失效（脚本升级后旧音频不可复用）。 */
+    fun parseVersion(script: String): String =
+        parseScriptHeader(script)["version"].orEmpty()
+
+    /** 用户为某个导入引擎选中的音色 id；空表示用脚本目录第一项。 */
+    fun importedSelectedVoiceId(engineId: String): String =
+        appCtx.getPrefString("${PREF_SELECTED_VOICE}_$engineId").orEmpty()
+
+    fun setImportedSelectedVoiceId(engineId: String, voiceId: String) {
+        appCtx.putPrefString("${PREF_SELECTED_VOICE}_$engineId", voiceId)
+        voicesCache = null
+    }
+
+    /** 导入引擎的音色目录（各引擎独立缓存，避免切换引擎时互相覆盖）。 */
+    fun importedVoices(engine: TtsEngineSetting, forceReload: Boolean = false): List<TtsVoice> {
+        if (!forceReload) importedVoicesCache[engine.id]?.let { return it }
+        val list = runCatching { TtsScriptEngineClient.fetchVoices(engine) }.getOrElse { emptyList() }
+        importedVoicesCache[engine.id] = list
+        return list
+    }
+
+    private val importedVoicesCache = mutableMapOf<String, List<TtsVoice>>()
+
+    private fun writeImported(engines: List<ImportedEngine>) {
+        appCtx.putPrefString(
+            PreferKey.ttsImportedScripts,
+            GSON.toJson(engines.map { it.script }),
+        )
+    }
+
+    private fun uniqueImportedId(base: String, existing: List<ImportedEngine>): String {
+        val used = existing.mapTo(mutableSetOf()) { it.id }
+        var index = 2
+        while (true) {
+            val candidate = "$base-$index"
+            if (candidate !in used) return candidate
+            index++
+        }
+    }
+
+    /**
+     * 解析一份导入的脚本。
+     *
+     * 只要头里有 `@name` 就认为是一份引擎脚本：`@uuid` 可以由名字派生，
+     * 但名字不能凭空来——一个没有名字的引擎在列表里没法选。
+     */
+    private fun parseImported(script: String): ImportedEngine? {
+        val meta = parseScriptHeader(script)
+        val name = meta["name"]?.takeIf { it.isNotBlank() } ?: return null
+        val id = meta["uuid"]?.takeIf { it.isNotBlank() }
+            ?: ("imported_" + Integer.toHexString(name.hashCode()))
+        return ImportedEngine(
+            id = id,
+            name = name,
+            script = script,
+            audioType = meta["audioType"],
+        )
+    }
+
+    /**
+     * 把导入条目转成可执行引擎。
+     *
+     * 与 [builtinEngine] 走同一条解析，唯一区别是脚本来自 pref 而不是 assets。
+     */
+    fun toEngine(setting: ImportedEngine): TtsEngineSetting {
+        val meta = parseScriptHeader(setting.script)
+        return TtsEngineSetting(
+            id = setting.id,
+            name = setting.name,
+            type = TtsEngineType.SCRIPT,
+            script = setting.script,
+            // 尊重脚本头里的 @enabled：资源中心里 StepAudio 这类需要自己填 API Key 的引擎
+            // 在脚本里标了 false，若强行置 true，列表里会出现一个点了必然报错的引擎。
+            // 用户确实要用时在引擎管理里手动启用。
+            enabled = parseScriptEnabled(setting.script),
+            audioType = setting.audioType ?: meta["audioType"] ?: "audio/mpeg",
+            capabilities = (meta["capabilities"] ?: "")
+                .split(',')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() },
+            defaultSpeed = meta["defaultSpeed"]?.toIntOrNull() ?: 50,
+            defaultVolume = meta["defaultVolume"]?.toIntOrNull() ?: 50,
+            defaultPitch = meta["defaultPitch"]?.toIntOrNull() ?: 50,
+            description = meta["description"],
+            version = meta["version"],
+            maxConcurrency = meta["maxConcurrency"]?.toIntOrNull() ?: 1,
+            concurrentRate = (meta["maxConcurrency"] ?: "1"),
+            enabledCookieJar = meta["cookieJar"] == "true",
+        )
+    }
+
+    /**
+     * 脚本头里的 `@enabled`。
+     *
+     * 缺省视为启用：绝大多数脚本没写这一行，而不写就意味着「装上就能用」。
+     * 只有显式写 `false` 时才视为未启用。
+     */
+    fun parseScriptEnabled(script: String): Boolean =
+        parseScriptHeader(script)["enabled"]?.trim()?.equals("false", ignoreCase = true) != true
 }

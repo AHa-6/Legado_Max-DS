@@ -380,7 +380,27 @@ interface BaseSource : JsExtensions {
             getShareScope()
         }
         val scope = if (sharedScope == null) {
-            RhinoScriptEngine.getRuntimeScope(bindings)
+            // 没有 jsLib 时不能只给一个裸作用域：内置 TTS 脚本（微软翻译）依赖
+            // CryptoJS 做请求签名，书源脚本也常直接调 CryptoJS.MD5(...)。
+            // NG 在这里回退到「只装内置 CryptoJS 的共享作用域」，蝶书此前漏了这一步，
+            // 结果就是内置微软翻译一执行就抛 ReferenceError: CryptoJS is not defined，
+            // 界面上表现为「内置引擎不能用」。
+            val cryptoScope = SharedJsScope.getCryptoScope(
+                scopeNamespace = getKey(),
+                coroutineContext = null,
+                bookSourceClassPolicy = this is BookSource,
+                bookSourceLabel = getTag(),
+            )
+            if (cryptoScope == null) {
+                // 资源缺失（极老安装包没有 cryptojs.min.js）时才退到裸作用域：
+                // 至少让不依赖 CryptoJS 的脚本继续能跑，并留下可查的日志。
+                AppLog.put("内置 CryptoJS 不可用，脚本作用域将缺少 CryptoJS")
+                RhinoScriptEngine.getRuntimeScope(bindings)
+            } else {
+                // 与下面 sharedScope 分支同一写法：chainTo 只挂父作用域，
+                // 本层的 java/source/cookie 绑定仍要生效，所以返回 bindings 本身。
+                bindings.apply { chainTo(cryptoScope) }
+            }
         } else {
             bindings.apply {
                 chainTo(sharedScope)
