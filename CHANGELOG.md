@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(定时任务): 补上 Debug.startSimpleDebug（调试页依赖）
+
+## 2026/12/6
 - fix(书源编辑): 菜单补回「编辑 JS 脚本」项（menu_edit_js）
 
 ## 2026/12/6
