@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(听书UI): 补齐 semantics 尾随 lambda（同 properties 缺失根因）
+
+## 2026/12/6
 - fix(听书UI): 补齐 semantics 的尾随 lambda，修复缺 properties 参数
 
 ## 2026/12/6
