@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(tts): TtsResourceEntry 使用 TtsResourceProtocol.FORMAT_JS 全限定引用
+
+## 2026/12/6
 - fix(资源): 移除 tts_resource_update 重复定义
 
 ## 2026/12/6

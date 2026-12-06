@@ -35,6 +35,7 @@
 - feat(引擎库): 下载显示实际进度（按目录声明的体积），已安装项能识别版本差异并显示「更新」，下载镜像地址也改成可配置（默认 gh-proxy.com）；删除引擎前先弹一次确认
 - feat(听书): 播放器沉浸式重写、引擎试听与引擎库；修复内置微软翻译与详情页模糊
 - fix(资源): 移除 tts_resource_update 重复定义
+- fix(tts): TtsResourceEntry 使用 TtsResourceProtocol.FORMAT_JS 全限定引用
 
 **2026/12/5**
 
