@@ -24,6 +24,9 @@
 - [Github分支Suml-1](https://github.com/Suml-1/Legado_Max)
 
 **2026/12/6**
+- fix(登录): 恢复定时任务源专属 WebView profile 隔离
+
+**2026/12/6**
 - fix(登录界面): 恢复上游 loginUi v2 动态登录界面
 
 **2026/12/6**
