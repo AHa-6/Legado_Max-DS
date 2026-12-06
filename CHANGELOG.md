@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(书源): 视图 hasLoginUrl 恢复 mainJs 登录判定
+
+## 2026/12/6
 - fix(测试): androidTest 的 JS 引擎包名改为 org.htmlunit.corejs.javascript
 
 ## 2026/12/6
