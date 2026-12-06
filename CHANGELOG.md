@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(JS书源): 恢复 CodeEditViewModel 的 JS 书源编辑态
+
+## 2026/12/6
 - fix(听书): ReadAloudActivity 占位书 origin 补齐默认值
 
 ## 2026/12/6
