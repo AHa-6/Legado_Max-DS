@@ -24,6 +24,9 @@
 - [Github分支Suml-1](https://github.com/Suml-1/Legado_Max)
 
 **2026/12/6**
+- fix(书源): 恢复 hasMainJs 查询（避免把 mainJs 正文读进内存）
+
+**2026/12/6**
 - fix(书源): 视图 hasLoginUrl 恢复 mainJs 登录判定
 
 **2026/12/6**
