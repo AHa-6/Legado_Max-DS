@@ -24,6 +24,9 @@
 - [Github分支Suml-1](https://github.com/Suml-1/Legado_Max)
 
 **2026/12/6**
+- fix(听书UI): 补齐 semantics 的尾随 lambda，修复缺 properties 参数
+
+**2026/12/6**
 - fix(听书UI): Surface/Column 显式传 properties，适配 Compose 1.10 布局新参数
 
 **2026/12/6**
