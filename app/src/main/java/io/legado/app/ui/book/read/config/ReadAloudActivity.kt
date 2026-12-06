@@ -10,6 +10,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import io.legado.app.R
 import io.legado.app.base.BaseActivity
+import io.legado.app.constant.BookType
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.data.appDb
@@ -191,7 +192,8 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
                             bookUrl = session.book.bookUrl,
                             name = session.book.name,
                             author = session.book.author,
-                            origin = session.book.origin,
+                            // Book.origin 是非空列（默认 loc_book）；快照里可为空，这里补齐。
+                            origin = session.book.origin ?: BookType.localTag,
                         )
                     playerState = playerState.copy(
                         chapterCount = BaseReadAloudService.activeChapterSize.takeIf { active && it > 0 } ?: session.chapterCount,
