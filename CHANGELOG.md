@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(听书): 播放器控制坞补上 SkipNext/SkipPrevious 的图标 import
+
+## 2026/12/6
 - fix(tts): catalog 空判断改为 == null
 
 ## 2026/12/6

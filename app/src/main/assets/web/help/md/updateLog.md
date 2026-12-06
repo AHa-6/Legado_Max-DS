@@ -41,6 +41,7 @@
 - fix(tts): TtsResourceInstaller 补上 ensureActive 的 import
 - fix(tts): 引擎库补 height import，catalog 空判断改用 null 比较
 - fix(tts): catalog 空判断改为 == null
+- fix(听书): 播放器控制坞补上 SkipNext/SkipPrevious 的图标 import
 
 **2026/12/5**
 
