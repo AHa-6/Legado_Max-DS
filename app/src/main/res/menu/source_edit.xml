@@ -43,6 +43,11 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/menu_edit_js"
+        android:title="@string/edit_js_script"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/menu_edit_json"
         android:title="@string/edit_json"
         app:showAsAction="never" />
