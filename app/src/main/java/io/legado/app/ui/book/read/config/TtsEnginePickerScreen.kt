@@ -49,8 +49,8 @@ private const val GLOBAL_DRAFT_KEY = "global"
 private data class TtsEnginePickerDraft(
     val query: String = "",
     val global: Boolean,
-    val engineKey: String,
-    val voiceId: String,
+    val engineKey: String = "",
+    val voiceId: String = "",
     val choosingVoice: Boolean = false,
 )
 private val pickerDraftSaver = listSaver<TtsEnginePickerDraft, Any>(
