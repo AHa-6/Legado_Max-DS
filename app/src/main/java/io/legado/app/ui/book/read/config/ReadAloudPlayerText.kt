@@ -49,7 +49,7 @@ internal fun ReadAloudPlayerText(
             item(key = "current") {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(AppDimens.manageCardPadding)
-                        .semantics(mergeDescendants = true),
+                        .semantics(mergeDescendants = true) {},
                     verticalArrangement = Arrangement.spacedBy(AppDimens.manageActionSpacing),
                 ) {
                     Text(playerState.chapterTitle, style = MaterialTheme.typography.titleMedium)
@@ -93,7 +93,7 @@ internal fun ReadAloudPlayerText(
                 val active = paragraph.id == playerState.currentParagraph
                 Surface(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = AppDimens.manageActionSpacing)
-                        .semantics(mergeDescendants = true),
+                        .semantics(mergeDescendants = true) {},
                     shape = composePanelShape(),
                     color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
                 ) {
