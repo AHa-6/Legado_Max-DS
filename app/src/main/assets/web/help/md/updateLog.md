@@ -24,6 +24,9 @@
 - [Github分支Suml-1](https://github.com/Suml-1/Legado_Max)
 
 **2026/12/6**
+- fix(JS引擎): 恢复上游 htmlunit 适配的 NativeBaseSource
+
+**2026/12/6**
 - fix(数据库): 新增 103→104 与 104→105 显式迁移
 
 **2026/12/6**
