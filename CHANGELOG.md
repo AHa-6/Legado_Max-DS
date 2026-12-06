@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(tts): catalog 空判断改为 == null
+
+## 2026/12/6
 - fix(tts): 引擎库补 height import，catalog 空判断改用 null 比较
 
 ## 2026/12/6

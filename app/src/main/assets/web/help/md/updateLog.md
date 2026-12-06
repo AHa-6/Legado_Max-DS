@@ -40,6 +40,7 @@
 - fix(tts): TtsResourceRepository 补上 fromJsonObject 与 ensureActive 的 import
 - fix(tts): TtsResourceInstaller 补上 ensureActive 的 import
 - fix(tts): 引擎库补 height import，catalog 空判断改用 null 比较
+- fix(tts): catalog 空判断改为 == null
 
 **2026/12/5**
 
