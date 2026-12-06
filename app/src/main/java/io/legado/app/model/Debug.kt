@@ -38,6 +38,19 @@ object Debug {
     private val debugTimeMap = HashMap<String, Long>()
     var isChecking: Boolean = false
 
+    /**
+     * 开始一次「简易调试」（定时任务调试页用）。
+     *
+     * 只锚定调试来源并重置计时，不拉起书源/RSS 的完整调试流程；
+     * 后续 [log] 写入的日志会归到这个 sourceUrl 下，供调试页展示。
+     */
+    fun startSimpleDebug(sourceUrl: String) {
+        debugSource = sourceUrl
+        debugMessageMap[sourceUrl] = ""
+        debugTimeMap[sourceUrl] = System.currentTimeMillis()
+        startTime = System.currentTimeMillis()
+    }
+
     @SuppressLint("ConstantLocale")
     private val debugTimeFormat = SimpleDateFormat("[mm:ss.SSS]", Locale.getDefault())
     private var startTime: Long = System.currentTimeMillis()
