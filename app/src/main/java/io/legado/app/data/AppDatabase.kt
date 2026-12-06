@@ -88,7 +88,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 104,
+    version = 105,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -161,7 +161,9 @@ val appDb by lazy {
         // 103：仅对齐上游版本号，无表结构变更
         AutoMigration(from = 102, to = 103),
         // 104：新增 auto_task_rules 定时任务规则表（同步上游 Suml-1/Legado_Max）
-        AutoMigration(from = 103, to = 104)
+        // 用显式 Migration 而非 AutoMigration：仓库里没有 104.json，
+        // AutoMigration 编译期必须读到两侧 schema，缺文件会直接失败。
+        // 105：book_sources 新增 mainJs（单文件 JS 书源主脚本）并重建 book_sources_part 视图。
     ]
 )
 abstract class AppDatabase : RoomDatabase() {
