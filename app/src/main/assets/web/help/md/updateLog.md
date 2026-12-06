@@ -38,6 +38,7 @@
 - fix(tts): TtsResourceEntry 使用 TtsResourceProtocol.FORMAT_JS 全限定引用
 - fix(tts): TtsCacheManager 补上缺失的 SCRIPT_KINDS 定义
 - fix(tts): TtsResourceRepository 补上 fromJsonObject 与 ensureActive 的 import
+- fix(tts): TtsResourceInstaller 补上 ensureActive 的 import
 
 **2026/12/5**
 

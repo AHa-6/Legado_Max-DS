@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(tts): TtsResourceInstaller 补上 ensureActive 的 import
+
+## 2026/12/6
 - fix(tts): TtsResourceRepository 补上 fromJsonObject 与 ensureActive 的 import
 
 ## 2026/12/6
