@@ -86,7 +86,7 @@ private fun ReadAloudPlayerBookLabels(
     compact: Boolean,
 ) {
     Column(
-        modifier = modifier.fillMaxWidth().semantics(mergeDescendants = true),
+        modifier = modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
         verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
         horizontalAlignment = if (compact) Alignment.Start else Alignment.CenterHorizontally,
     ) {
