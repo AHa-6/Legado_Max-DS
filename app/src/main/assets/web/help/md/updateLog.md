@@ -24,6 +24,9 @@
 - [Github分支Suml-1](https://github.com/Suml-1/Legado_Max)
 
 **2026/12/6**
+- fix(登录界面): 恢复上游 loginUi v2 动态登录界面
+
+**2026/12/6**
 - fix(登录UI): 恢复 RowUi 的 v2 字段（key/label/countdown 等）
 
 **2026/12/6**
