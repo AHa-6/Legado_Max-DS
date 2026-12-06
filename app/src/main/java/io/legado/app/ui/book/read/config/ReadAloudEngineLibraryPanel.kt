@@ -357,7 +357,7 @@ internal fun ReadAloudEngineLibraryPanel(
                 )
             }
 
-            state.catalog.isNullOrEmpty() -> Text(
+            state.catalog == null -> Text(
                 text = stringResource(R.string.tts_resource_center_empty),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
