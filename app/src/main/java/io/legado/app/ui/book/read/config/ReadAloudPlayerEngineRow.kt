@@ -46,7 +46,7 @@ internal fun ReadAloudPlayerEngineRow(
         ) {
             Row(
                 modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget)
-                    .padding(AppDimens.manageCardPadding).semantics(mergeDescendants = true),
+                    .padding(AppDimens.manageCardPadding).semantics(mergeDescendants = true) {},
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(AppDimens.manageActionSpacing),
             ) {
