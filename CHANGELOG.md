@@ -1,4 +1,7 @@
 ## 2026/12/6
+- fix(tts): 引擎库补 height import，catalog 空判断改用 null 比较
+
+## 2026/12/6
 - fix(tts): TtsResourceInstaller 补上 ensureActive 的 import
 
 ## 2026/12/6
