@@ -163,8 +163,3 @@ private fun ReadRecordSwitch(
         )
     }
 }
-
-@Composable
-fun ReadAchievementContent(onBackClick: () -> Unit) {
-    ReadAchievementScreen(onBackClick = onBackClick)
-}

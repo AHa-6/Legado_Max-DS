@@ -143,7 +143,9 @@ object Restore {
         }
 
     private inline fun <T, R> T.runRestoreCatching(block: T.() -> R): Result<R> =
-        runRestoreCatching { block() }
+        runCatching { block() }.onFailure {
+            if (it is CancellationException) throw it
+        }
 
     private val themeRestorePrefKeys = arrayOf(
         PreferKey.dThemeName,

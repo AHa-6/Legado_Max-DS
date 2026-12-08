@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
@@ -24,6 +25,7 @@ import io.legado.app.ui.widget.components.AppPageTopBar
 import io.legado.app.ui.widget.components.AppScaffold
 
 /** 页面仅收集状态与接线；选择只作用于当前筛选结果。 */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BookCacheSelectorScreen(
     viewModel: BookCacheSelectorViewModel = viewModel(),

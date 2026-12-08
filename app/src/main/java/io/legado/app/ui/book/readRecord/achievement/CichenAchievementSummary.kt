@@ -35,7 +35,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.mergeDescendants
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -213,4 +212,4 @@ private fun CichenCoverSlot(
 }
 
 private fun Modifier.clickableIf(onClick: (() -> Unit)?): Modifier =
-    if (onClick == null) this else androidx.compose.foundation.clickable { onClick() }
+    if (onClick == null) this else this.clickable(onClick = onClick)

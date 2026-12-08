@@ -179,6 +179,7 @@ class RestoreFileSelectorViewModel(application: Application) : BaseViewModel(app
                     )
                 }
             }
+            Unit
         }.onError { error ->
             AppLog.put("验证恢复文件失败\n${error.localizedMessage}", error)
             _events.trySend(
