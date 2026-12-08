@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 
 /** 详情页的展示数据；行为由宿主提供，横竖屏沿用同一份书籍状态。 */
 data class BookInfoUiState(
+    val bookUrl: String = "",
     val name: String = "",
     val author: String = "",
     val originName: String = "",

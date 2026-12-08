@@ -25,6 +25,7 @@ data class TtsPickerEngine(
     val kind: TtsPickerEngineKind,
     val value: String? = null,
     val loginId: Long? = null,
+    val enabled: Boolean = true,
 )
 
 @Immutable
@@ -34,7 +35,13 @@ data class TtsPickerVoice(
     val language: String? = null,
     val gender: String? = null,
     val tags: List<String> = immutableStrings(),
+    val style: String? = null,
+    val sampleText: String? = null,
+    val extraJson: String? = null,
 )
+
+data class TtsPickerVoiceSnapshot(val engineKey: String = "",
+    val voices: List<TtsPickerVoice> = emptyList(), val selectedId: String = "")
 
 data class TtsPickerEngineSnapshot(
     val entries: List<TtsPickerEngine> = emptyList(),
@@ -84,6 +91,7 @@ data class TtsPickerCastSnapshot(
     val voices: List<TtsPickerVoice> = emptyList(),
     val modelConfigured: Boolean = false,
     val modelName: String = "",
+    val engineKey: String = "",
 )
 
 /** 不透出分析器的 Entity；只带页面需要的结果和最新配置。 */
@@ -99,6 +107,7 @@ data class TtsPickerAnalysis(val cast: TtsPickerCast, val result: TtsPickerAnaly
 
 /** 按书的配置命令；Repository 在现有 Store 的最新配置上应用，避免旧快照整包回写。 */
 sealed interface TtsPickerCastChange {
+    data class EditSpeaker(val oldName: String?, val name: String, val aliases: List<String>) : TtsPickerCastChange
     data class Enabled(val value: Boolean) : TtsPickerCastChange
     data class SpeakerVoice(val name: String, val voiceId: String) : TtsPickerCastChange
     data class FallbackVoice(val kind: TtsPickerSpeakerKind, val voiceId: String) : TtsPickerCastChange

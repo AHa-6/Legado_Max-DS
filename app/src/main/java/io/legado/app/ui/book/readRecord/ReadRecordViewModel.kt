@@ -11,12 +11,12 @@ import io.legado.app.data.entities.readRecord.ReadRecordDetail
 import io.legado.app.data.entities.readRecord.ReadRecordSession
 import io.legado.app.data.repository.BookRepository
 import io.legado.app.data.repository.ReadRecordRepository
+import io.legado.app.help.ReadRecordTracking
 import io.legado.app.help.config.AppConfig
 import io.legado.app.utils.getPrefInt
 import io.legado.app.utils.putPrefInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.awaitAll
@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -112,8 +113,10 @@ class ReadRecordViewModel : ViewModel() {
 
     private val _displayMode = MutableStateFlow(loadDisplayMode())
     val displayMode = _displayMode.asStateFlow()
-    private val _enableReadRecord = MutableStateFlow(AppConfig.enableReadRecord)
-    val enableReadRecord = _enableReadRecord.asStateFlow()
+    val enableReadRecord = ReadRecordTracking.enabled.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(0), AppConfig.enableReadRecord
+    )
+    private val _achievementDate = MutableStateFlow<LocalDate?>(null)
     private val _searchKey = MutableStateFlow("")
     private val _selectedDate = MutableStateFlow<LocalDate?>(null)
     private val _isSelectionMode = MutableStateFlow(false)
@@ -179,10 +182,16 @@ class ReadRecordViewModel : ViewModel() {
                     repository.getFilteredDetails(filter.query, filter.dateStr)
                         .map { ModeData(details = it) }
                 }
-                DisplayMode.TIMELINE, DisplayMode.LATEST, DisplayMode.READ_TIME -> flowOf(ModeData())
+                DisplayMode.TIMELINE -> filterState.flatMapLatest { filter ->
+                    flow {
+                        loadTimelineFirstPage(filter.query, filter.dateStr)
+                        emit(ModeData())
+                    }
+                }
+                DisplayMode.LATEST, DisplayMode.READ_TIME -> flowOf(ModeData())
             }
         }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, ModeData())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0), ModeData())
 
     /** 选择模式状态 */
     private val selectionState = combine(_isSelectionMode, _selectedRecords) { isSel, selRecs ->
@@ -204,24 +213,6 @@ class ReadRecordViewModel : ViewModel() {
 
     /** 是否正在加载更多 */
     private val _timelineLoadingMore = MutableStateFlow(false)
-
-    /** 用于取消上一次首屏加载的 Job */
-    private var timelineReloadJob: Job? = null
-
-    init {
-        // 当 displayMode / 搜索 / 日期筛选 变化时，重置 timeline 分页并重新加载首屏
-        viewModelScope.launch(Dispatchers.IO) {
-            combine(_displayMode, filterState) { mode, filter -> mode to filter }
-                .collect { (mode, filter) ->
-                    if (mode == DisplayMode.TIMELINE) {
-                        timelineReloadJob?.cancel()
-                        timelineReloadJob = launch(Dispatchers.IO) {
-                            loadTimelineFirstPage(filter.query, filter.dateStr)
-                        }
-                    }
-                }
-        }
-    }
 
     private suspend fun loadTimelineFirstPage(query: String, dateFilter: String?) {
         _timelineLoadingMore.value = true
@@ -328,46 +319,11 @@ class ReadRecordViewModel : ViewModel() {
             ?.groupBy { it.date }
             ?: emptyMap()
 
-        // daily stats 转 Map
-        val dailyReadCounts = stats.dailyStats.associate {
-            LocalDate.parse(it.date, DateTimeFormatter.ISO_LOCAL_DATE) to it.readCount
-        }
-        val dailyReadTimes = stats.dailyStats.associate {
-            LocalDate.parse(it.date, DateTimeFormatter.ISO_LOCAL_DATE) to it.totalReadTime
-        }
-
-        // 活跃日 = 有阅读记录的天数
-        val activeDays = dailyReadCounts.size
-
-        // 本月阅读时长 = 当月各天阅读时长之和
-        val currentMonth = LocalDate.now().withDayOfMonth(1)
-        val monthReadTime = dailyReadTimes.entries
-            .filter { it.key >= currentMonth }
-            .sumOf { it.value }
-
-        // 连续阅读天数：从有阅读记录的日期集合中计算
-        val sortedActiveDates = dailyReadCounts.keys.sorted()
-        val activeDateSet = dailyReadCounts.keys
-        val currentStreak = calcCurrentStreak(activeDateSet)
-        val longestStreak = calcLongestStreak(sortedActiveDates)
-
-        ReadRecordUiState(
-            isLoading = false,
-            totalReadTime = stats.totalReadTime,
-            todayReadTime = stats.todayReadTime,
-            monthReadTime = monthReadTime,
-            activeDays = activeDays,
-            currentStreak = currentStreak,
-            longestStreak = longestStreak,
-            todayBookCount = stats.todayBookCount,
+        buildStatistics(stats, records).copy(
             groupedRecords = groupedRecords,
             timelineRecords = extra.timelineRecords,
-            latestRecords = records,
-            readTimeRecords = records.sortedByDescending { it.readTime },
             selectedDate = selectedDate,
             searchKey = filter.query,
-            dailyReadCounts = dailyReadCounts,
-            dailyReadTimes = dailyReadTimes,
             isSelectionMode = extra.isSelectionMode,
             selectedRecords = extra.selectedRecords,
             timelineHasMore = extra.timelineHasMore,
@@ -379,6 +335,50 @@ class ReadRecordViewModel : ViewModel() {
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = ReadRecordUiState(isLoading = true),
         )
+
+    /** Global books and light SQL statistics only; no detail or timeline subscription. */
+    val achievementState: StateFlow<ReadRecordUiState> = combine(
+        statsFlow,
+        repository.getRecordsWithDetailTime(""),
+        _achievementDate,
+    ) { stats, records, selectedDate ->
+        buildStatistics(stats, records).copy(selectedDate = selectedDate)
+    }.flowOn(Dispatchers.Default).stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(0), ReadRecordUiState()
+    )
+
+    fun setAchievementDate(date: LocalDate?) {
+        _achievementDate.value = date
+    }
+
+    private fun buildStatistics(stats: StatsData, records: List<ReadRecord>): ReadRecordUiState {
+        val dailyReadCounts = stats.dailyStats.associate {
+            LocalDate.parse(it.date, DateTimeFormatter.ISO_LOCAL_DATE) to it.readCount
+        }
+        val dailyReadTimes = stats.dailyStats.associate {
+            LocalDate.parse(it.date, DateTimeFormatter.ISO_LOCAL_DATE) to it.totalReadTime
+        }
+        val activeDates = (dailyReadCounts.keys + dailyReadTimes.keys).filter {
+            (dailyReadCounts[it] ?: 0) > 0 || (dailyReadTimes[it] ?: 0L) > 0L
+        }.toSet()
+        val today = LocalDate.now()
+        val currentMonth = today.withDayOfMonth(1)
+        return ReadRecordUiState(
+            isLoading = false,
+            totalReadTime = stats.totalReadTime,
+            todayReadTime = stats.todayReadTime,
+            monthReadTime = dailyReadTimes.entries
+                .filter { it.key >= currentMonth && it.key <= today }.sumOf { it.value },
+            activeDays = activeDates.size,
+            currentStreak = calcCurrentStreak(activeDates),
+            longestStreak = calcLongestStreak(activeDates.sorted()),
+            todayBookCount = stats.todayBookCount,
+            latestRecords = records,
+            readTimeRecords = records.sortedByDescending { it.readTime },
+            dailyReadCounts = dailyReadCounts,
+            dailyReadTimes = dailyReadTimes,
+        )
+    }
 
     /**
      * 构建时间线 Map：按日期分组 + 合并连续会话。
@@ -398,8 +398,7 @@ class ReadRecordViewModel : ViewModel() {
     }
 
     fun setEnableReadRecord(enabled: Boolean) {
-        AppConfig.enableReadRecord = enabled
-        _enableReadRecord.value = enabled
+        ReadRecordTracking.setEnabled(enabled)
     }
 
     fun setSelectedDate(date: LocalDate?) {

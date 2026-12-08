@@ -12,6 +12,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.FilterChip
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +37,7 @@ import io.legado.app.ui.theme.AppDimens
  * 返回再进），播放器却必须跨重建继续响，因此状态归调用方；
  * 这里只负责「这一行现在是什么状态」与「点一下要试听谁」。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TtsEnginePickerVoicePanel(
     voices: List<TtsPickerVoice>,
@@ -43,15 +47,19 @@ internal fun TtsEnginePickerVoicePanel(
     previewStatus: VoicePreviewStatus? = null,
     previewKeyOf: ((TtsPickerVoice) -> String)? = null,
     onPreview: ((TtsPickerVoice) -> Unit)? = null,
+    onPreviewText: ((TtsPickerVoice, String) -> Unit)? = null,
 ) {
-    var query by rememberSaveable { mutableStateOf("") }
-    var manual by rememberSaveable(selectedVoiceId) { mutableStateOf(selectedVoiceId) }
-    val filtered = remember(voices, query) {
+    var draft by rememberSaveable(selectedVoiceId, voices.isEmpty(), stateSaver = TtsVoicePickerDraft.Saver) {
+        mutableStateOf(TtsVoicePickerDraft(showManual = voices.isEmpty(), manual = selectedVoiceId))
+    }
+    val filtered = remember(voices, draft.query, draft.gender, draft.chineseOnly) {
         voices.filter { voice ->
-            query.isBlank() || listOf(
+            (draft.gender.isBlank() || voice.gender.equals(draft.gender, true)) &&
+                (!draft.chineseOnly || voice.language?.startsWith("zh", true) == true) &&
+                (draft.query.isBlank() || listOf(
                 voice.name, voice.id, voice.language.orEmpty(),
                 voice.gender.orEmpty(), voice.tags.joinToString(" "),
-            ).any { it.contains(query.trim(), true) }
+            ).any { it.contains(draft.query.trim(), true) })
         }
     }
     Column(
@@ -67,12 +75,26 @@ internal fun TtsEnginePickerVoicePanel(
             TextButton(onClick = onBack) { Text(stringResource(R.string.cancel)) }
         }
         OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
+            value = draft.query,
+            onValueChange = { draft = draft.copy(query = it) },
             singleLine = true,
             label = { Text(stringResource(R.string.tts_picker_voice_search)) },
             modifier = Modifier.fillMaxWidth(),
         )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
+            FilterChip(selected = draft.gender.isBlank(), onClick = { draft = draft.copy(gender = "") },
+                label = { Text(stringResource(R.string.tts_voice_all)) })
+            FilterChip(selected = draft.gender == "Male", onClick = { draft = draft.copy(gender = "Male") },
+                label = { Text(stringResource(R.string.tts_cast_kind_male)) })
+            FilterChip(selected = draft.gender == "Female", onClick = { draft = draft.copy(gender = "Female") },
+                label = { Text(stringResource(R.string.tts_cast_kind_female)) })
+            FilterChip(selected = draft.chineseOnly, onClick = { draft = draft.copy(chineseOnly = !draft.chineseOnly) },
+                label = { Text(stringResource(R.string.tts_voice_chinese)) })
+        }
+        if (onPreviewText != null || onPreview != null) Text(stringResource(R.string.tts_preview_pauses_reading),
+            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        previewStatus?.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall) }
         TextButton(
             onClick = { onSelect("") },
             modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget),
@@ -87,7 +109,7 @@ internal fun TtsEnginePickerVoicePanel(
                 val key = previewKeyOf?.invoke(voice)
                 TtsEnginePickerCard(
                     title = voice.name,
-                    detail = listOf(voice.language.orEmpty(), voice.gender.orEmpty(), voice.id)
+                    detail = listOf(voice.language.orEmpty(), voice.gender.orEmpty(), voice.style.orEmpty(), voice.tags.joinToString(" · "))
                         .filter { it.isNotBlank() }.joinToString(" · "),
                     selected = selectedVoiceId == voice.id,
                     onClick = { onSelect(voice.id) },
@@ -95,7 +117,8 @@ internal fun TtsEnginePickerVoicePanel(
                         key == null || previewStatus?.key != key -> VoicePreviewState.IDLE
                         else -> previewStatus.state
                     },
-                    onPreview = onPreview?.let { preview -> { preview(voice) } },
+                    onPreview = if (onPreviewText != null) { { onPreviewText(voice, draft.sample) } }
+                    else onPreview?.let { preview -> { preview(voice) } },
                 )
             }
             if (filtered.isEmpty()) {
@@ -107,26 +130,26 @@ internal fun TtsEnginePickerVoicePanel(
                 }
             }
         }
-        if (onPreview != null) {
-            Text(
-                stringResource(R.string.tts_preview_long_press_hint),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+        TextButton(onClick = { draft = draft.copy(showManual = !draft.showManual) }) {
+            Text(stringResource(R.string.tts_picker_voice_manual))
         }
+        if (draft.showManual) {
+        if (onPreviewText != null) OutlinedTextField(draft.sample, { draft = draft.copy(sample = it) }, singleLine = true,
+            label = { Text(stringResource(R.string.tts_voice_sample)) }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(
-            value = manual,
-            onValueChange = { manual = it },
+            value = draft.manual,
+            onValueChange = { draft = draft.copy(manual = it) },
             singleLine = true,
             label = { Text(stringResource(R.string.tts_picker_voice_manual)) },
             modifier = Modifier.fillMaxWidth(),
         )
         Button(
-            onClick = { onSelect(manual.trim()) },
-            enabled = manual.isNotBlank(),
+            onClick = { onSelect(draft.manual.trim()) },
+            enabled = draft.manual.isNotBlank(),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(stringResource(R.string.tts_picker_voice_use))
+        }
         }
     }
 }

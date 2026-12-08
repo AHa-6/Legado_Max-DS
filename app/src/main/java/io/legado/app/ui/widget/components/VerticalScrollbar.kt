@@ -1,80 +1,34 @@
 package io.legado.app.ui.widget.components
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.SpringSpec
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridItemInfo
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridItemInfo
 import androidx.compose.foundation.lazy.staggeredgrid.LazyStaggeredGridState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import io.legado.app.help.config.AppConfig
-import io.legado.app.ui.theme.AppDimens
-import io.legado.app.utils.ColorUtils
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.ceil
 import kotlin.math.roundToInt
-
-/**
- * 停止滚动后拖柄淡出的等待时长。
- *
- * 这是参考分支 NG_main 目录抽屉滚动块的显隐节奏（业务节奏，不属于动画时长档位），
- * 不是可以随手调小的过渡值：太大显得滚动条赖着不走，太小会在惯性滚动间隙闪断。
- */
-private const val ScrollbarHideDelayMillis = 1_000L
 
 // ==================== LazyListState ====================
 
 /**
  * 通用的可拖拽垂直滚动条。
  *
- * 外观与显隐节奏对齐参考分支 NG_main 阅读页目录抽屉的快速滚动块（FLOATING_HANDLE 变体）：
- * 无常驻轨道，只有一块圆角浮动拖柄、内含上下箭头；内容不可滚动时完全不显示，
- * 滚动中或拖拽中显示、停止 [ScrollbarHideDelayMillis] 后淡出，淡出后不再拦截触摸。
- * 尺寸见 [AppDimens] 的 scrollbar* 令牌，颜色取自 [MaterialTheme]。
+ * 默认显示贴边细进度条，长按当前指示条才展开带上下箭头的拖柄。
+ * 点击或划过不会直接跳页；松手后收回细条并在闲置时淡出。
+ * 共用外观与手势见 [ScrollbarHandle]，底部避让和各类内容进度适配保持独立。
  *
  * 用法：将滚动条和内容放在同一个 Box 中，滚动条对齐右侧。
  *
@@ -86,7 +40,7 @@ private const val ScrollbarHideDelayMillis = 1_000L
  * }
  * ```
  *
- * 另有 [LazyGridState] 与 [ScrollState] 两个重载，行为一致。
+ * 另有 [LazyGridState]、[LazyStaggeredGridState] 与 [ScrollState] 重载，行为一致。
  *
  * @param state 被控制内容的滚动状态，拖拽按比例反过来驱动它
  * @param modifier 施加在拖拽感应区上的修饰符，调用点通常只做 `align(Alignment.CenterEnd)`
@@ -309,164 +263,4 @@ fun VerticalScrollbar(
         modifier = modifier,
         bottomInset = bottomInset
     )
-}
-
-// ==================== 共享拖柄 ====================
-
-@Composable
-private fun ScrollbarHandle(
-    scrollFraction: Float,
-    canScroll: Boolean,
-    isScrollInProgress: Boolean,
-    onScrollFractionChange: (Float) -> Unit,
-    modifier: Modifier = Modifier,
-    bottomInset: Dp = 0.dp
-) {
-    var dragging by remember { mutableStateOf(false) }
-    var visible by remember { mutableStateOf(false) }
-    // 显隐节奏：不能滚动就永不出现；滚动中/拖拽中立即出现；静止满 ScrollbarHideDelayMillis 后淡出
-    LaunchedEffect(canScroll, isScrollInProgress, dragging) {
-        when {
-            !canScroll -> visible = false
-            isScrollInProgress || dragging -> visible = true
-            else -> {
-                delay(ScrollbarHideDelayMillis)
-                visible = false
-            }
-        }
-    }
-    val alpha by animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
-        animationSpec = SpringSpec(stiffness = Spring.StiffnessMediumLow),
-        label = "VerticalScrollbarAlpha"
-    )
-    val currentOnScrollFractionChange by rememberUpdatedState(onScrollFractionChange)
-    val density = LocalDensity.current
-    val isDark = AppConfig.isNightTheme
-    val isEInk = AppConfig.isEInkMode
-    val primary = MaterialTheme.colorScheme.primary
-    // 底色对齐参考实现的取色口径：浅色主题用白、深色主题用比背景更亮的容器色
-    // （本仓库深色主题的 surfaceContainer* 是往黑调、比书架卡片还暗，拖柄会糊在卡片里，
-    // 所以这里取 surfaceVariant 这档"往上调"的容器色），再掺一点主色避免死灰
-    val baseColor = if (isDark) MaterialTheme.colorScheme.surfaceVariant else Color.White
-    val containerColor = Color(
-        ColorUtils.blendColors(
-            baseColor.toArgb(),
-            primary.toArgb(),
-            if (isDark) AppDimens.SCROLLBAR_HANDLE_BLEND_DARK else AppDimens.SCROLLBAR_HANDLE_BLEND_LIGHT
-        )
-    ).copy(
-        alpha = when {
-            isEInk -> 1f
-            isDark -> AppDimens.SCROLLBAR_HANDLE_ALPHA_DARK
-            else -> AppDimens.SCROLLBAR_HANDLE_ALPHA_LIGHT
-        }
-    )
-    val borderColor = primary.copy(
-        alpha = if (isEInk) {
-            AppDimens.SCROLLBAR_HANDLE_BORDER_ALPHA_EINK
-        } else {
-            AppDimens.SCROLLBAR_HANDLE_BORDER_ALPHA
-        }
-    )
-    val shadowColor = Color.Black.copy(
-        alpha = if (isDark) {
-            AppDimens.SCROLLBAR_HANDLE_SHADOW_ALPHA_DARK
-        } else {
-            AppDimens.SCROLLBAR_HANDLE_SHADOW_ALPHA_LIGHT
-        }
-    )
-    val handleShape = RoundedCornerShape(AppDimens.scrollbarHandleCornerRadius)
-    var railHeightPx by remember { mutableStateOf(0f) }
-    val paddingPx = with(density) { AppDimens.scrollbarVerticalPadding.toPx() }
-    val handleHeightPx = with(density) { AppDimens.scrollbarHandleHeight.toPx() }
-    val travelPx = (railHeightPx - paddingPx * 2f - handleHeightPx).coerceAtLeast(1f)
-
-    Box(
-        modifier = modifier
-            .width(AppDimens.scrollbarRailWidth)
-            .fillMaxHeight()
-            // 底栏浮在内容之上时把轨道整体收在底栏之上，否则滚到底部拖柄会被底栏盖住
-            .padding(bottom = bottomInset)
-            .onSizeChanged { railHeightPx = it.height.toFloat() }
-            .then(
-                // 淡出后不吃触摸，避免挡住内容右缘的点击与滑动
-                if (visible && canScroll) {
-                    Modifier.pointerInput(canScroll, railHeightPx) {
-                        // 手指绝对位置映射到滚动比例：轨道顶部 = 开头，底部 = 结尾
-                        fun scrollTo(positionY: Float) {
-                            val fraction = ((positionY - paddingPx - handleHeightPx / 2f) / travelPx)
-                                .coerceIn(0f, 1f)
-                            currentOnScrollFractionChange(fraction)
-                        }
-
-                        detectDragGestures(
-                            onDragStart = {
-                                dragging = true
-                                scrollTo(it.y)
-                            },
-                            onDragEnd = { dragging = false },
-                            onDragCancel = { dragging = false },
-                            onDrag = { change, _ ->
-                                change.consume()
-                                scrollTo(change.position.y)
-                            }
-                        )
-                    }
-                } else {
-                    Modifier
-                }
-            )
-    ) {
-        // 只在拿到真实高度后绘制，避免首帧用 0 计算偏移
-        if (railHeightPx > 0f) {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset {
-                        IntOffset(
-                            x = 0,
-                            y = (paddingPx + travelPx * scrollFraction.coerceIn(0f, 1f)).roundToInt()
-                        )
-                    }
-                    .width(AppDimens.scrollbarHandleWidth)
-                    .height(AppDimens.scrollbarHandleHeight)
-                    .graphicsLayer { this.alpha = alpha }
-                    .shadow(
-                        elevation = if (isEInk) {
-                            AppDimens.scrollbarHandleShadowElevationEInk
-                        } else {
-                            AppDimens.scrollbarHandleShadowElevation
-                        },
-                        shape = handleShape,
-                        clip = false,
-                        ambientColor = shadowColor,
-                        spotColor = shadowColor
-                    )
-                    .clip(handleShape)
-                    .background(containerColor)
-                    .border(
-                        width = AppDimens.scrollbarHandleBorderWidth,
-                        color = borderColor,
-                        shape = handleShape
-                    ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowUp,
-                    contentDescription = null,
-                    modifier = Modifier.size(AppDimens.scrollbarChevronSize),
-                    tint = primary.copy(alpha = AppDimens.SCROLLBAR_HANDLE_ICON_ALPHA)
-                )
-                Box(Modifier.height(AppDimens.scrollbarChevronSpacing))
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = null,
-                    modifier = Modifier.size(AppDimens.scrollbarChevronSize),
-                    tint = primary.copy(alpha = AppDimens.SCROLLBAR_HANDLE_ICON_ALPHA)
-                )
-            }
-        }
-    }
 }

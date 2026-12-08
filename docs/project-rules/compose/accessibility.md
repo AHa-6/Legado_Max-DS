@@ -15,6 +15,12 @@
 - 状态切换图标**必须**在描述里带状态：`if (expanded) stringResource(R.string.collapse) else stringResource(R.string.expand)`（存量 `BlockRuleConfigDialog` 已合规，固化）。
 - 纯装饰图标（无语义、无操作）：用 `Image` 替代 `Icon`，`contentDescription` 保持 `null`。`Icon` 本身是控件语义，装饰场景用它是错的。
 
+#### 敏感输入框的眼睛开关
+
+- 密码、API 密钥和令牌的眼睛图标表达当前状态：明文可见用睁眼，遮罩隐藏用闭眼（`ic_visibility` / `ic_visibility_off`）。每次打开编辑器默认隐藏，不持久化可见状态。
+- Compose 使用 `IconButton` 保留至少 48dp 命中区域，无障碍说明随下一步操作切换为显示/隐藏敏感内容；View 使用 `PasswordVisibilityExtensions` 复用 Material 密码委托及其可勾选状态，不在共用普通文本布局全局启用。
+- 切换仅改变显示遮罩，不修改实际输入、保存/取消、偏好键或加密与鉴权逻辑。
+
 ### 15.2 语义合并 `semantics`（强制）
 
 - 卡片 / 列表项组件（`ThemeCard`、`BookCacheItemCard`、`CacheItemCard` 等）**必须** `Modifier.semantics(mergeDescendants = true)`，把封面 + 标题 + 副标题 + 操作合并为单一焦点节点——用户焦点落在卡片上一次性读完整信息，不用在四五个节点间逐个滑。

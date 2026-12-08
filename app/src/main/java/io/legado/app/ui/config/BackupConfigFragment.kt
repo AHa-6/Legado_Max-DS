@@ -21,13 +21,13 @@ import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
-import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.storage.Backup
 import io.legado.app.help.storage.BackupConfig
-import io.legado.app.help.storage.BackupSelectorConfig
+import io.legado.app.help.storage.BackupTarget
 import io.legado.app.help.storage.BookCacheSelectorConfig
 import io.legado.app.help.storage.ImportOldData
 import io.legado.app.help.storage.Restore
+import io.legado.app.help.storage.RestoreProgress
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.lib.permission.Permissions
@@ -37,15 +37,14 @@ import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.help.storage.RestorePolicy
 import io.legado.app.ui.config.backup.RestoreFileSelectorDialogFragment
+import io.legado.app.ui.config.backup.BackupTargetSheet
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.dialog.BackupInfoDialog
 import io.legado.app.ui.widget.dialog.BackupSelectorDialog
 import io.legado.app.ui.widget.dialog.WaitDialog
 import io.legado.app.utils.FileDoc
-import io.legado.app.utils.FileUtils
-import io.legado.app.utils.applyTint
+import io.legado.app.utils.addPasswordVisibilityToggle
 import io.legado.app.utils.applyTopBarTint
-import io.legado.app.utils.compress.ZipUtils
 import io.legado.app.utils.checkWrite
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.isContentScheme
@@ -55,9 +54,11 @@ import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.showHelp
 import io.legado.app.utils.toEditable
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -73,12 +74,44 @@ class BackupConfigFragment : PreferenceFragment(),
     private val waitDialog by lazy { WaitDialog(requireContext()) }
     private var backupJob: Job? = null
     private var restoreJob: Job? = null
-    private var backupLocalOnly = false
+    private var backupPathJob: Job? = null
+    private var pendingBackupTarget: BackupTarget? = null
+    private var pendingBackupLegacy: Boolean? = null
+    private var operationId = 0
 
-    private fun updateWaitDialog(prefix: String, itemName: String) {
-        listView.post {
-            waitDialog.setText("$prefix：$itemName")
+    private fun isBusy(): Boolean = backupJob?.isActive == true ||
+        restoreJob?.isActive == true || backupPathJob?.isActive == true
+
+    private fun updateWaitDialog(prefix: String, itemName: String, operation: Int) {
+        val hostView = view ?: return
+        hostView.post {
+            if (view === hostView && operationId == operation) {
+                waitDialog.setText("$prefix：$itemName")
+            }
         }
+    }
+
+    private fun updateRestoreProgress(progress: RestoreProgress, operation: Int) {
+        val hostView = view ?: return
+        hostView.post {
+            if (view === hostView && operationId == operation) {
+                waitDialog.setProgress(progress.stage, progress.completed, progress.total)
+            }
+        }
+    }
+
+    private fun showWaitDialog(stage: String, onCancel: () -> Unit): Int {
+        operationId++
+        waitDialog.clearProgress().setText(stage)
+        waitDialog.setOnCancelListener { onCancel() }
+        waitDialog.show()
+        return operationId
+    }
+
+    private fun finishWaitDialog(operation: Int) {
+        if (operation != operationId) return
+        operationId++
+        waitDialog.clearProgress().dismiss()
     }
 
     private val selectBackupPath = registerForActivityResult(HandleFileContract()) {
@@ -91,35 +124,26 @@ class BackupConfigFragment : PreferenceFragment(),
         }
     }
     private val backupDir = registerForActivityResult(HandleFileContract()) { result ->
-        result.uri?.let { uri ->
-            if (uri.isContentScheme()) {
-                AppConfig.backupPath = uri.toString()
-                backup(uri.toString())
-            } else {
-                uri.path?.let { path ->
+        val target = pendingBackupTarget
+        val legacyLocalOnly = pendingBackupLegacy
+        pendingBackupTarget = null
+        pendingBackupLegacy = null
+        if (target != null) {
+            result.uri?.let { uri ->
+                val path = if (uri.isContentScheme()) uri.toString() else uri.path
+                if (path != null) {
                     AppConfig.backupPath = path
-                    backup(path)
+                    startBackup(path, target, legacyLocalOnly)
                 }
             }
         }
     }
-    private val restoreDoc = registerForActivityResult(HandleFileContract()) {
-        it.uri?.let { uri ->
+    private val restoreDoc = registerForActivityResult(HandleFileContract()) { result ->
+        result.uri?.let { uri ->
             if (AppConfig.restoreShowSelector) {
                 showRestoreFileSelector(uri)
             } else {
-                waitDialog.setText(getString(R.string.fvd_restoring))
-                waitDialog.show()
-                val task = Coroutine.async {
-                    Restore.restore(appCtx, uri, currentRestorePolicy()) { itemName ->
-                        updateWaitDialog(getString(R.string.restore), itemName)
-                    }
-                }.onFinally {
-                    waitDialog.dismiss()
-                }
-                waitDialog.setOnCancelListener {
-                    task.cancel()
-                }
+                restoreFromUri(uri)
             }
         }
     }
@@ -130,12 +154,18 @@ class BackupConfigFragment : PreferenceFragment(),
     }
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
+        pendingBackupTarget = savedInstanceState?.getString(STATE_BACKUP_TARGET)?.let { name ->
+            BackupTarget.entries.firstOrNull { it.name == name }
+        }
+        pendingBackupLegacy = savedInstanceState?.takeIf { it.containsKey(STATE_BACKUP_LEGACY) }
+            ?.getBoolean(STATE_BACKUP_LEGACY)
         addPreferencesFromResource(R.xml.pref_config_backup)
         findPreference<EditTextPreference>(PreferKey.webDavPassword)?.let {
             it.setOnBindEditTextListener { editText ->
                 editText.inputType =
                     InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_CLASS_TEXT
                 editText.setSelection(editText.text.length)
+                editText.addPasswordVisibilityToggle()
             }
         }
         findPreference<EditTextPreference>(PreferKey.backupPassword)?.let { pref ->
@@ -145,6 +175,7 @@ class BackupConfigFragment : PreferenceFragment(),
                 editText.inputType =
                     InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_CLASS_TEXT
                 editText.setText(LocalConfig.password ?: "")
+                editText.addPasswordVisibilityToggle()
             }
             pref.setOnPreferenceChangeListener { preference, value ->
                 val password = value?.toString()?.takeIf { it.isNotBlank() }
@@ -187,6 +218,29 @@ class BackupConfigFragment : PreferenceFragment(),
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         activity?.setTitle(R.string.backup_restore)
+        childFragmentManager.setFragmentResultListener(
+            BackupTargetSheet.REQUEST_KEY, viewLifecycleOwner,
+        ) { _, result ->
+            val target = BackupTarget.entries.firstOrNull {
+                it.name == result.getString(BackupTargetSheet.KEY_TARGET)
+            } ?: return@setFragmentResultListener
+            requestBackup(target)
+        }
+        childFragmentManager.setFragmentResultListener(
+            RestoreFileSelectorDialogFragment.RELEASE_REQUEST, viewLifecycleOwner,
+        ) { _, result ->
+            result.getString(RestoreFileSelectorDialogFragment.RELEASE_PATH)?.let { path ->
+                viewLifecycleOwner.lifecycleScope.launch {
+                    try {
+                        Restore.releasePreparedSelection(path)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        AppLog.put("清理恢复副本失败", e)
+                    }
+                }
+            }
+        }
         preferenceManager.sharedPreferences?.registerOnSharedPreferenceChangeListener(this)
         listView.setEdgeEffectColor(primaryColor)
         activity?.addMenuProvider(this, viewLifecycleOwner)
@@ -349,93 +403,139 @@ class BackupConfigFragment : PreferenceFragment(),
             .show(childFragmentManager, "restoreInfo")
     }
 
-    fun backup(localOnly: Boolean = false) {
-        backupLocalOnly = localOnly
-        val backupPath = AppConfig.backupPath
-        if (backupPath.isNullOrEmpty()) {
-            backupDir.launch()
-        } else {
-            if (backupPath.isContentScheme()) {
-                lifecycleScope.launch {
-                    val canWrite = withContext(IO) {
-                        FileDoc.fromDir(backupPath).checkWrite()
-                    }
-                    if (canWrite) {
-                        backup(backupPath)
-                    } else {
-                        backupDir.launch()
-                    }
-                }
-            } else {
-                backupUsePermission(backupPath)
-            }
+    /** 点按先选择目标；显式 Boolean 入口仍保留旧调用语义。 */
+    fun backup() {
+        if (isBusy() || pendingBackupTarget != null) return
+        if (childFragmentManager.findFragmentByTag(BackupTargetSheet.REQUEST_KEY) == null) {
+            BackupTargetSheet().show(childFragmentManager, BackupTargetSheet.REQUEST_KEY)
         }
     }
 
-    private fun backup(backupPath: String) {
-        waitDialog.setText(getString(R.string.fvd_restoring))
-        waitDialog.setOnCancelListener {
+    fun backup(localOnly: Boolean) {
+        requestBackup(if (localOnly) BackupTarget.Local else BackupTarget.Both, localOnly)
+    }
+
+    private fun requestBackup(target: BackupTarget, legacyLocalOnly: Boolean? = null) {
+        if (isBusy() || pendingBackupTarget != null) return
+        if (legacyLocalOnly == null && target != BackupTarget.Local && !AppWebDav.isOk) {
+            appCtx.toastOnUi(R.string.backup_target_webdav_unconfigured)
+            return
+        }
+        // 独立网络备份不访问本地目录，也不请求外部存储权限。
+        if (target == BackupTarget.WebDav) {
+            startBackup("", target)
+            return
+        }
+        val path = AppConfig.backupPath
+        if (path.isNullOrEmpty()) {
+            selectDirectoryForBackup(target, legacyLocalOnly)
+        } else if (path.isContentScheme()) {
+            backupPathJob = viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    val canWrite = withContext(IO) { FileDoc.fromDir(path).checkWrite() }
+                    if (canWrite) startBackup(path, target, legacyLocalOnly) else selectDirectoryForBackup(target, legacyLocalOnly)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.put("检查备份目录失败", e)
+                    selectDirectoryForBackup(target, legacyLocalOnly)
+                }
+            }
+        } else {
+            backupUsePermission(path, target, legacyLocalOnly)
+        }
+    }
+
+    private fun selectDirectoryForBackup(target: BackupTarget, legacyLocalOnly: Boolean?) {
+        pendingBackupTarget = target
+        pendingBackupLegacy = legacyLocalOnly
+        backupDir.launch()
+    }
+
+    private fun startBackup(backupPath: String, target: BackupTarget, legacyLocalOnly: Boolean? = null) {
+        val operation = showWaitDialog(getString(R.string.backup_destination_preparing)) {
             backupJob?.cancel()
         }
-        waitDialog.show()
-        backupJob?.cancel()
-        val localOnly = backupLocalOnly
-        backupJob = lifecycleScope.launch {
+        val taskContext = requireContext()
+        backupJob = viewLifecycleOwner.lifecycleScope.launch {
             try {
-                Backup.backupLocked(requireContext(), backupPath, localOnly = localOnly) { itemName ->
-                    updateWaitDialog(getString(R.string.backup), itemName)
+                val onProgress: (String) -> Unit = { itemName ->
+                    updateWaitDialog(appCtx.getString(R.string.backup), itemName, operation)
                 }
+                if (legacyLocalOnly != null) {
+                    Backup.backupLocked(taskContext, backupPath, localOnly = legacyLocalOnly, onProgress = onProgress)
+                } else {
+                    Backup.backupLocked(taskContext, backupPath, target = target, onProgress = onProgress)
+                }
+                ensureActive()
                 appCtx.toastOnUi(R.string.backup_success)
-            } catch (e: Throwable) {
-                ensureActive()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 AppLog.put("备份出错\n${e.localizedMessage}", e)
-                appCtx.toastOnUi(
-                    appCtx.getString(
-                        R.string.backup_fail,
-                        e.localizedMessage
-                    )
-                )
+                appCtx.toastOnUi(appCtx.getString(R.string.backup_fail, e.localizedMessage))
             } finally {
-                ensureActive()
-                waitDialog.dismiss()
+                finishWaitDialog(operation)
             }
         }
     }
 
-    private fun backupUsePermission(path: String) {
+    private fun backupUsePermission(path: String, target: BackupTarget, legacyLocalOnly: Boolean?) {
         PermissionsCompat.Builder()
             .addPermissions(*Permissions.Group.STORAGE)
             .rationale(R.string.tip_perm_request_storage)
             .onGranted {
-                backup(path)
+                if (view != null && !isBusy()) startBackup(path, target, legacyLocalOnly)
             }
             .request()
     }
 
     fun restore() {
-        waitDialog.setText(R.string.loading)
-        waitDialog.setOnCancelListener {
+        if (isBusy()) return
+        val taskContext = requireContext()
+        val operation = showWaitDialog(getString(R.string.loading)) { restoreJob?.cancel() }
+        restoreJob = viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                showRestoreDialog(taskContext)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.put("恢复备份出错WebDavError\n${e.localizedMessage}", e)
+                if (view != null) {
+                    alert {
+                        setTitle(R.string.restore)
+                        setMessage(getString(R.string.fvd_webdav_error, e.localizedMessage))
+                        okButton { restoreFromLocal() }
+                        cancelButton()
+                    }
+                }
+            } finally {
+                finishWaitDialog(operation)
+            }
+        }
+    }
+
+    private fun restoreFromUri(uri: android.net.Uri) {
+        if (isBusy()) return
+        val taskContext = requireContext()
+        val policy = currentRestorePolicy()
+        val operation = showWaitDialog(getString(R.string.fvd_reading_backup)) {
             restoreJob?.cancel()
         }
-        waitDialog.show()
-        Coroutine.async {
-            restoreJob = coroutineContext[Job]
-            showRestoreDialog(requireContext())
-        }.onError {
-            AppLog.put("恢复备份出错WebDavError\n${it.localizedMessage}", it)
-            if (context == null) {
-                return@onError
+        restoreJob = viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                Restore.restore(
+                    taskContext, uri, policy,
+                    progressListener = { updateRestoreProgress(it, operation) },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.put("恢复备份出错\n${e.localizedMessage}", e)
+                appCtx.toastOnUi(getString(R.string.fvd_read_backup_error, e.localizedMessage))
+            } finally {
+                finishWaitDialog(operation)
             }
-            alert {
-                setTitle(R.string.restore)
-                setMessage(getString(R.string.fvd_webdav_error, it.localizedMessage))
-                okButton {
-                    restoreFromLocal()
-                }
-                cancelButton()
-            }
-        }.onFinally {
-            waitDialog.dismiss()
         }
     }
 
@@ -464,33 +564,34 @@ class BackupConfigFragment : PreferenceFragment(),
     }
 
     private fun restoreWebDav(name: String) {
-        waitDialog.setText(getString(R.string.fvd_downloading))
-        waitDialog.show()
-        val task = Coroutine.async {
-            AppWebDav.downloadAndUnzipBackup(name)
-        }.onSuccess {
-            if (AppConfig.restoreShowSelector) {
-                showRestoreSelectorFromPath(Backup.backupPath, currentRestorePolicy())
-            } else {
-                waitDialog.setText(getString(R.string.fvd_restoring))
-                val restoreTask = Coroutine.async {
-                    Restore.restoreLocked(Backup.backupPath, currentRestorePolicy()) { itemName ->
-                        updateWaitDialog(getString(R.string.restore), itemName)
-                    }
-                }.onFinally {
-                    waitDialog.dismiss()
+        if (isBusy()) return
+        val policy = currentRestorePolicy()
+        val showSelector = AppConfig.restoreShowSelector
+        val operation = showWaitDialog(getString(R.string.fvd_downloading)) { restoreJob?.cancel() }
+        restoreJob = viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                if (!AppWebDav.isOk) {
+                    throw NoStackTraceException(getString(R.string.backup_target_webdav_unconfigured))
                 }
-                waitDialog.setOnCancelListener {
-                    restoreTask.cancel()
+                if (showSelector) {
+                    val preparedPath = Restore.prepareWebDavSelection(
+                        name, progressListener = { updateRestoreProgress(it, operation) },
+                    )
+                    showPreparedRestoreSelector(preparedPath, policy)
+                } else {
+                    Restore.restoreFromWebDav(
+                        name, policy,
+                        progressListener = { updateRestoreProgress(it, operation) },
+                    )
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.put("WebDav恢复出错\n${e.localizedMessage}", e)
+                appCtx.toastOnUi(getString(R.string.fvd_webdav_restore_error, e.localizedMessage))
+            } finally {
+                finishWaitDialog(operation)
             }
-        }.onError {
-            AppLog.put("WebDav恢复出错\n${it.localizedMessage}", it)
-            appCtx.toastOnUi(getString(R.string.fvd_webdav_restore_error, it.localizedMessage))
-            waitDialog.dismiss()
-        }
-        waitDialog.setOnCancelListener {
-            task.cancel()
         }
     }
 
@@ -510,29 +611,41 @@ class BackupConfigFragment : PreferenceFragment(),
      * 解压ZIP并列出文件供用户选择
      */
     private fun showRestoreFileSelector(uri: android.net.Uri) {
-        waitDialog.setText(getString(R.string.fvd_reading_backup))
-        waitDialog.show()
-
-        lifecycleScope.launch {
+        if (isBusy()) return
+        val taskContext = requireContext()
+        val policy = currentRestorePolicy()
+        val operation = showWaitDialog(getString(R.string.fvd_reading_backup)) { restoreJob?.cancel() }
+        restoreJob = viewLifecycleOwner.lifecycleScope.launch {
             try {
-                // 解压到临时目录
-                val tempPath = Backup.backupPath
-                FileUtils.delete(tempPath)
-
-                withContext(IO) {
-                    val contentResolver = requireContext().contentResolver
-                    val inputStream = contentResolver.openInputStream(uri)
-                    inputStream?.use {
-                        ZipUtils.unZipToPath(it, tempPath)
-                    }
-                }
-
-                showRestoreSelectorFromPath(tempPath, currentRestorePolicy())
+                val tempPath = Restore.prepareUriSelection(
+                    taskContext, uri, progressListener = { updateRestoreProgress(it, operation) },
+                )
+                showPreparedRestoreSelector(tempPath, policy)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                waitDialog.dismiss()
                 AppLog.put("读取备份文件出错\n${e.localizedMessage}", e)
                 appCtx.toastOnUi(getString(R.string.fvd_read_backup_error, e.localizedMessage))
+            } finally {
+                finishWaitDialog(operation)
             }
+        }
+    }
+
+    /** 副本只有在选择器成功接收后才交接；展示失败和取消必须释放。 */
+    private suspend fun showPreparedRestoreSelector(tempPath: String, policy: RestorePolicy) {
+        try {
+            currentCoroutineContext().ensureActive()
+            showRestoreSelectorFromPath(tempPath, policy)
+        } catch (error: Throwable) {
+            withContext(NonCancellable) {
+                try {
+                    Restore.releasePreparedSelection(tempPath)
+                } catch (cleanupError: Exception) {
+                    AppLog.put("清理未展示的恢复副本失败", cleanupError)
+                }
+            }
+            throw error
         }
     }
 
@@ -551,9 +664,23 @@ class BackupConfigFragment : PreferenceFragment(),
         )
     }
 
-    override fun onDestroyView() {
-        super.onDestroyView()
-        waitDialog.dismiss()
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingBackupTarget?.let { outState.putString(STATE_BACKUP_TARGET, it.name) }
+        pendingBackupLegacy?.let { outState.putBoolean(STATE_BACKUP_LEGACY, it) }
     }
 
+    override fun onDestroyView() {
+        backupJob?.cancel()
+        restoreJob?.cancel()
+        backupPathJob?.cancel()
+        operationId++
+        waitDialog.dismiss()
+        super.onDestroyView()
+    }
+
+    private companion object {
+        const val STATE_BACKUP_TARGET = "pending_backup_target"
+        const val STATE_BACKUP_LEGACY = "pending_backup_legacy"
+    }
 }

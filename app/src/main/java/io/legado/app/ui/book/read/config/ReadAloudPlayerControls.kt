@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Subject
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Pause
@@ -46,15 +46,7 @@ import io.legado.app.ui.book.read.config.ReadAloudPlayerAction.Command
 import io.legado.app.ui.theme.AppDimens
 import java.util.Locale
 
-/**
- * 播放器控制区。
- *
- * 自上而下四段，与 NG 一致：快捷操作行 → 进度条 → 控制坞 → 音色胶囊。
- * 旧实现的问题不只是"难看"，而是把**设置**放进了播放器：
- * 「预缓存」「AI 分配」「单/多人模式卡」这些低频入口占掉第一屏，
- * 真正高频的播放/上下章反而被挤到最下面。现在高频动作在控制坞，
- * 低频入口收进「更多」与音色胶囊，模式切换放到音色胶囊点开后的抽屉里。
- */
+/** 播放、目录、模式各保留一处；音色胶囊始终打开同一个引擎管理器。 */
 @Composable
 internal fun ReadAloudPlayerControls(
     modifier: Modifier = Modifier,
@@ -106,7 +98,7 @@ private data class PlayerQuickAction(
 )
 
 /**
- * 快捷操作行：定时 / 语速 / 预缓存 / 分角色 / 更多。
+ * 快捷操作行：定时 / 语速 / 预缓存 / 原文 / AI 分配。
  *
  * 每格都是 `weight(1f)` 的整列可点区域：图标在 34dp 圆底里，标签在下面。
  * 旧实现用的是 Material3 `TextButton` 竖排图标+文字，按钮自带 12dp 内边距，
@@ -134,13 +126,13 @@ private fun ReadAloudPlayerQuickActions(
             playerState.hasBook,
         ) { onAction(Command.CACHE) },
         PlayerQuickAction(
-            Icons.Rounded.AutoAwesome, stringResource(R.string.read_aloud_player_ai_cast),
+            Icons.Rounded.Subject, stringResource(R.string.tts_player_text),
+            stringResource(R.string.tts_player_text), playerState.hasBook,
+        ) { onAction(ReadAloudPlayerAction.SelectPage(ReadAloudPlayerPage.TEXT)) },
+        PlayerQuickAction(
+            Icons.Rounded.Person, stringResource(R.string.read_aloud_player_ai_cast),
             stringResource(R.string.read_aloud_player_ai_cast), playerState.hasBook,
         ) { onAction(Command.CAST) },
-        PlayerQuickAction(
-            Icons.Rounded.MenuBook, stringResource(R.string.chapter_list),
-            stringResource(R.string.chapter_list), playerState.hasBook,
-        ) { onAction(Command.CATALOG) },
     )
     Row(
         modifier = Modifier.fillMaxWidth().height(AppDimens.playerQuickActionRowHeight),
@@ -212,7 +204,7 @@ private fun ReadAloudPlayerDock(
         Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
             PlayerDockSideAction(
                 icon = Icons.Rounded.Tune,
-                label = stringResource(R.string.tts_cast_mode),
+                label = stringResource(if (playerState.multiVoice) R.string.tts_cast_multi_mode else R.string.tts_cast_single_mode),
                 enabled = playerState.hasBook,
                 onClick = { onAction(Command.MODE) },
                 modifier = Modifier.weight(1.18f),
@@ -365,7 +357,7 @@ private fun ReadAloudPlayerVoicePill(
             .fillMaxWidth()
             .heightIn(min = AppDimens.playerTopBarTouchSize)
             .clickable(enabled = playerState.hasBook, role = Role.Button) {
-                onAction(Command.VOICE)
+                onAction(Command.ENGINE)
             },
         contentAlignment = Alignment.Center,
     ) {

@@ -62,13 +62,8 @@ class TtsPickerRepository(
 
     override fun observeEngines(bookUrl: String?): Flow<TtsPickerEngineSnapshot> = flow {
         val system = systemEngines()
-        val voices = TtsEngineStore.voices().map { it.toPickerVoice() }
-        // 用户导入的脚本引擎与内置引擎在 UI 上是同一类东西（都有音色目录），
-        // 但要单独列出来，否则「导入」完在引擎列表里根本看不到、也就无从设为本书引擎。
-        // 只列「启用」的脚本引擎：脚本头写 @enabled false 的引擎（多为需要自行填 API Key 的）
-        // 若出现在可选列表里，用户选中后合成必然失败，且失败点是网络 401 而不是界面。
+        // 未启用的脚本仍可编辑与试听，只有保存为播放引擎时检查启用状态。
         val scripts = TtsEngineStore.importedEngines()
-            .filter { TtsEngineStore.parseScriptEnabled(it.script) }
             .map {
                 TtsPickerEngine(
                     key = TtsCacheParams.scriptSelection(it.id),
@@ -76,6 +71,7 @@ class TtsPickerRepository(
                     detail = TtsEngineStore.parseVersion(it.script),
                     kind = TtsPickerEngineKind.SCRIPT,
                     value = it.id,
+                    enabled = TtsEngineStore.parseScriptEnabled(it.script),
                 )
             }
         httpTtsDao.flowAll().collect { engines ->
@@ -93,8 +89,8 @@ class TtsPickerRepository(
                 },
                 selectedKey = selectedKey(book),
                 bookOverride = book?.getTtsEngine() != null,
-                voices = voices,
-                voiceId = TtsEngineStore.selectedVoiceId(),
+                voices = emptyList(),
+                voiceId = TtsEngineStore.selectedVoiceForKey(selectedKey(book)),
             ))
         }
     }.flowOn(Dispatchers.IO)
@@ -104,9 +100,15 @@ class TtsPickerRepository(
         emit(TtsPickerCastSnapshot(
             cast = TtsCastStore.get(bookUrl).toPickerCast(),
             kind = TtsCacheParams.kind(bookFor(bookUrl)).toPickerKind(),
-            voices = TtsEngineStore.voices().map { it.toPickerVoice() },
+            voices = try { voicesForBook(bookUrl) }
+                catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+                catch (error: Exception) {
+                    io.legado.app.constant.AppLog.put("AppTag.TtsCast: voice catalogue failed", error)
+                    emptyList()
+                },
             modelConfigured = ref.isConfigured,
             modelName = ref.modelId,
+            engineKey = selectedKey(bookFor(bookUrl)),
         ))
     }.flowOn(Dispatchers.IO)
 
@@ -117,6 +119,7 @@ class TtsPickerRepository(
         voiceId: String,
     ): Unit = withContext(Dispatchers.IO) {
         require(engine != null || (bookUrl != null && !global))
+        require(engine?.enabled != false) { "请先启用并配置脚本引擎" }
         val builtin = engine?.kind == TtsPickerEngineKind.BUILTIN
         val selection = engine?.let { selected ->
             when (selected.kind) {
@@ -151,6 +154,8 @@ class TtsPickerRepository(
         withContext(Dispatchers.IO) {
             currentCoroutineContext().ensureActive()
             when (change) {
+                is TtsPickerCastChange.EditSpeaker -> TtsCastStore.editSpeaker(bookUrl,
+                    change.oldName, change.name, change.aliases)
                 is TtsPickerCastChange.Enabled -> TtsCastStore.setEnabled(bookUrl, change.value)
                 is TtsPickerCastChange.SpeakerVoice -> TtsCastStore.setSpeakerVoice(bookUrl, change.name, change.voiceId)
                 is TtsPickerCastChange.FallbackVoice -> TtsCastStore.setFallbackVoice(bookUrl, change.kind.toStoreKind(), change.voiceId)
@@ -187,6 +192,83 @@ class TtsPickerRepository(
                 result = result?.let { TtsPickerAnalysisResult(it.addedSpeakers, it.resolvedLines, it.failedChunks) },
             )
         }
+
+    suspend fun exportEngines(engine: TtsPickerEngine?): String = withContext(Dispatchers.IO) {
+        when (engine?.kind) {
+            TtsPickerEngineKind.BUILTIN -> TtsEngineStore.builtinEngine().script
+            TtsPickerEngineKind.SCRIPT -> requireNotNull(TtsEngineStore.engineForKey(engine.key)).script
+            TtsPickerEngineKind.HTTP -> GSON.toJson(httpTtsDao.get(requireNotNull(engine.value).toLong()))
+            else -> GSON.toJson(mapOf("scripts" to TtsEngineStore.importedEngines().map { it.script },
+                "http" to httpTtsDao.all))
+        }
+    }
+
+    /** 标准 HTTP JSON 继续交给支持逐项预览的导入器，混合备份由本仓库处理。 */
+    suspend fun isHttpImport(text: String): Boolean = withContext(Dispatchers.IO) {
+        val trimmed = text.trim().removePrefix("\uFEFF")
+        if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return@withContext false
+        val json = GSON.fromJson(trimmed, com.google.gson.JsonElement::class.java)
+        json.isJsonArray || (json.isJsonObject && !json.asJsonObject.has("scripts"))
+    }
+
+    suspend fun importEngines(text: String, overwrite: Boolean = false): Unit = withContext(Dispatchers.IO) {
+        val conflict = if (overwrite) TtsEngineStore.ImportConflict.OVERWRITE else TtsEngineStore.ImportConflict.KEEP_BOTH
+        require(text.length <= 2 * 1024 * 1024) { "导入内容超过 2 MB" }
+        val trimmed = text.trim().removePrefix("\uFEFF")
+        if (trimmed.startsWith("{" ) || trimmed.startsWith("[")) {
+            val json = GSON.fromJson(trimmed, com.google.gson.JsonElement::class.java)
+            if (json.isJsonObject && json.asJsonObject.has("scripts")) {
+                val obj = json.asJsonObject
+                val scripts = obj.getAsJsonArray("scripts").map { it.asString }
+                val http = obj.getAsJsonArray("http")?.map {
+                    GSON.fromJson(it, io.legado.app.data.entities.HttpTTS::class.java)
+                }.orEmpty()
+                require(http.all { it.name.isNotBlank() && it.url.isNotBlank() }) { "HTTP 引擎缺少名称或地址" }
+                scripts.forEach { script ->
+                    currentCoroutineContext().ensureActive()
+                    TtsEngineStore.importScript(script, conflict).getOrThrow()
+                }
+                if (http.isNotEmpty()) httpTtsDao.insert(*http.toTypedArray())
+            } else {
+                val rows = if (json.isJsonArray) json.asJsonArray.toList() else listOf(json)
+                val engines = rows.map { GSON.fromJson(it, io.legado.app.data.entities.HttpTTS::class.java) }
+                require(engines.all { it.name.isNotBlank() && it.url.isNotBlank() }) { "HTTP 引擎缺少名称或地址" }
+                httpTtsDao.insert(*engines.toTypedArray())
+            }
+        } else TtsEngineStore.importScript(trimmed, conflict).getOrThrow()
+    }
+
+    suspend fun updateScript(key: String, script: String): Unit = withContext(Dispatchers.IO) {
+        require(key.startsWith("script:")) { "内置脚本随应用更新，请导入副本后编辑" }
+        TtsEngineStore.replaceScript(key.removePrefix("script:"), script).getOrThrow()
+    }
+
+    suspend fun removeEngine(engine: TtsPickerEngine): Unit = withContext(Dispatchers.IO) {
+        when (engine.kind) {
+            TtsPickerEngineKind.SCRIPT -> TtsEngineStore.removeImportedEngine(requireNotNull(engine.value))
+            TtsPickerEngineKind.HTTP -> httpTtsDao.get(requireNotNull(engine.value).toLong())?.let {
+                io.legado.app.help.source.SourceRecycleBinHelp.recycleHttpTtsRules(listOf(it))
+                httpTtsDao.delete(it)
+            }
+            else -> Unit
+        }
+    }
+
+    suspend fun setScriptEnabled(engine: TtsPickerEngine): Unit = withContext(Dispatchers.IO) {
+        TtsEngineStore.setScriptEnabled(requireNotNull(engine.value), !engine.enabled)
+    }
+
+    suspend fun clearAudioCache(): Unit = withContext(Dispatchers.IO) {
+        // 仅应用缓存目录；沿用旧管理页清理 HTTP 音频的行为。
+        val folder = java.io.File(appCtx.cacheDir, "httpTTS")
+        io.legado.app.utils.FileUtils.listDirsAndFiles(folder.absolutePath)?.forEach {
+            io.legado.app.utils.FileUtils.delete(it.absolutePath)
+        }
+    }
+
+    suspend fun importDefaults(): Unit = withContext(Dispatchers.IO) {
+        io.legado.app.help.DefaultData.importDefaultHttpTTS()
+    }
 
     private fun bookFor(bookUrl: String): Book? = bookDao.getBook(bookUrl)
         ?: ReadBook.book?.takeIf { it.bookUrl == bookUrl }
@@ -238,7 +320,7 @@ class TtsPickerRepository(
     /** 只补未分配的音色；中文优先、性别匹配、尽量不重复，保留用户已选音色。 */
     private suspend fun assignMissingVoices(bookUrl: String) {
         val preferred = TtsPickerVoiceAllocator.preferred(
-            TtsEngineStore.voices().map { it.toPickerVoice() },
+            voicesForBook(bookUrl),
         )
         if (preferred.isEmpty()) return
         val used = mutableSetOf<String>()
@@ -263,14 +345,24 @@ class TtsPickerRepository(
         }
     }
 
-    private fun TtsVoice.toPickerVoice() = TtsPickerVoice(id, name, language, gender, immutableStrings(tags))
+    private fun TtsVoice.toPickerVoice() = TtsPickerVoice(id, name, language, gender,
+        immutableStrings(tags), style, sampleText, extra?.toString())
+
+    private fun voicesForBook(bookUrl: String): List<TtsPickerVoice> =
+        TtsEngineStore.voicesForKey(selectedKey(bookFor(bookUrl))).map { it.toPickerVoice() }
+
+    override fun observeVoices(engineKey: String): Flow<io.legado.app.domain.model.TtsPickerVoiceSnapshot> = flow {
+        emit(io.legado.app.domain.model.TtsPickerVoiceSnapshot(engineKey,
+            TtsEngineStore.voicesForKey(engineKey, forceReload = true).map { it.toPickerVoice() },
+            TtsEngineStore.selectedVoiceForKey(engineKey)))
+    }.flowOn(Dispatchers.IO)
 
     private fun TtsCacheParams.Kind.toPickerKind(): TtsPickerEngineKind = when (this) {
         TtsCacheParams.Kind.SYSTEM -> TtsPickerEngineKind.SYSTEM
         TtsCacheParams.Kind.HTTP -> TtsPickerEngineKind.HTTP
         TtsCacheParams.Kind.BUILTIN -> TtsPickerEngineKind.BUILTIN
         // 脚本引擎在 UI 上按「内置同类的脚本引擎」处理：它同样有音色目录、同样支持多角色
-        TtsCacheParams.Kind.SCRIPT -> TtsPickerEngineKind.BUILTIN
+        TtsCacheParams.Kind.SCRIPT -> TtsPickerEngineKind.SCRIPT
     }
 
     private fun TtsSpeakerKind.toPickerKind(): TtsPickerSpeakerKind = when (this) {

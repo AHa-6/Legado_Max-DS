@@ -2,7 +2,9 @@ package io.legado.app.ui.config.backup
 
 import io.legado.app.lib.theme.eInkGrayscale
 
+import android.content.DialogInterface
 import android.os.Bundle
+import androidx.core.os.bundleOf
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Help
@@ -14,17 +16,18 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.viewModels
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import io.legado.app.R
 import io.legado.app.help.storage.BackupInfoHelper
 import io.legado.app.help.storage.RestorePolicy
@@ -65,13 +68,16 @@ class RestoreFileSelectorDialogFragment : BaseComposeDialogFragment() {
     override fun DialogContent() {
         val backupPath = remember { arguments?.getString(ARG_BACKUP_PATH) ?: "" }
         val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+        val lifecycleOwner = LocalLifecycleOwner.current
+        SideEffect { isCancelable = !uiState.isRestoring }
 
-        // 收集一次性事件
-        LaunchedEffect(Unit) {
-            viewModel.events.collect { event ->
-                when (event) {
-                    is RestoreFileSelectorEvent.Toast -> appCtx.toastOnUi(event.message)
-                    RestoreFileSelectorEvent.Dismiss -> dismiss()
+        LaunchedEffect(lifecycleOwner) {
+            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.events.collect { event ->
+                    when (event) {
+                        is RestoreFileSelectorEvent.Toast -> appCtx.toastOnUi(event.message)
+                        RestoreFileSelectorEvent.Dismiss -> dismiss()
+                    }
                 }
             }
         }
@@ -85,7 +91,9 @@ class RestoreFileSelectorDialogFragment : BaseComposeDialogFragment() {
         if (uiState.isRestoring) {
             RestoreProgressDialog(
                 progress = uiState.restoreProgress,
-                onCancel = { dismiss() },
+                detail = uiState.restoreProgressDetail,
+                isCancelling = uiState.isCancelling,
+                onCancel = viewModel::cancelRestore,
             )
             return
         }
@@ -137,6 +145,20 @@ class RestoreFileSelectorDialogFragment : BaseComposeDialogFragment() {
             onConfirm = { viewModel.restoreSelected(backupPath) },
         )
 
+        uiState.restoreError?.let { error ->
+            AlertDialog(
+                modifier = Modifier.eInkGrayscale(),
+                onDismissRequest = viewModel::clearRestoreError,
+                title = { Text(stringResource(R.string.restore_progress_failed)) },
+                text = { Text(error) },
+                confirmButton = {
+                    TextButton(onClick = viewModel::clearRestoreError) {
+                        Text(stringResource(android.R.string.ok))
+                    }
+                },
+            )
+        }
+
         uiState.detailResult?.let { result ->
             ValidationErrorDetailDialog(
                 result = result,
@@ -145,7 +167,27 @@ class RestoreFileSelectorDialogFragment : BaseComposeDialogFragment() {
         }
     }
 
+    override fun dismiss() {
+        releaseSelection()
+        super.dismiss()
+    }
+
+    override fun onCancel(dialog: DialogInterface) {
+        releaseSelection()
+        super.onCancel(dialog)
+    }
+
+    private fun releaseSelection() {
+        // 只在明确关闭时释放；配置重建触发的 onDismiss 仍需保留副本。
+        if (viewModel.uiState.value.isRestoring) return
+        arguments?.getString(ARG_BACKUP_PATH)?.let { path ->
+            parentFragmentManager.setFragmentResult(RELEASE_REQUEST, bundleOf(RELEASE_PATH to path))
+        }
+    }
+
     companion object {
+        const val RELEASE_REQUEST = "restore_selection_release"
+        const val RELEASE_PATH = "prepared_path"
         private const val ARG_BACKUP_PATH = "backupPath"
         private const val ARG_POLICY = "policy"
 
@@ -230,47 +272,3 @@ private fun ValidationStatusTrailing(
     }
 }
 
-/**
- * 恢复进度提示，简单的等待对话框。
- */
-@Composable
-private fun RestoreProgressDialog(
-    progress: String,
-    onCancel: () -> Unit,
-) {
-    Dialog(
-        onDismissRequest = {},
-        properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
-    ) {
-        Card(
-            // 弹层是独立窗口，页面那层灰阶罩不到，这里再贴一次
-            modifier = Modifier.eInkGrayscale()
-                .fillMaxWidth()
-                .wrapContentHeight(),
-            shape = MaterialTheme.shapes.large,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                CircularProgressIndicator()
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = if (progress.isNotEmpty()) {
-                        progress
-                    } else {
-                        stringResource(R.string.fvd_restoring)
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                TextButton(onClick = onCancel) {
-                    Text(stringResource(R.string.cancel))
-                }
-            }
-        }
-    }
-}

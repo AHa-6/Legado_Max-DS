@@ -18,7 +18,7 @@ import com.google.gson.annotations.SerializedName
  * ## 蝶书这一版的范围
  *
  * 只做 `format = js` 的脚本引擎（可校验、体积小、无安装副作用）。
- * `zip` 离线语音包要解压到私有目录并注册到系统 TTS，属独立一档工作，先不碰。
+ * `zip` 离线语音包还需要模型解压和原生合成运行时；目录保留条目并显示能力限制。
  */
 data class TtsResourceCatalog(
     @SerializedName("schemaVersion") val schemaVersion: Int = 0,
@@ -33,6 +33,7 @@ data class TtsResourceCatalog(
      * 不受用户在下载过程中改设置影响。
      */
     @Transient val repository: String = TtsResourceProtocol.DEFAULT_REPOSITORY,
+    @Transient val fromCache: Boolean = false,
 )
 
 data class TtsResourceEntry(
@@ -46,8 +47,7 @@ data class TtsResourceEntry(
     val payload: TtsResourcePayload = TtsResourcePayload(),
 ) {
     /** 是否能在蝶书这一版里下载：只有 js 脚本。 */
-    val installable: Boolean
-        get() = payload.format == TtsResourceProtocol.FORMAT_JS && payload.path.isNotBlank()
+    val installable: Boolean get() = payload.format == TtsResourceProtocol.FORMAT_JS && payload.path.isNotBlank()
 }
 
 data class TtsResourcePayload(
@@ -134,13 +134,15 @@ object TtsResourceProtocol {
     fun catalogUrl(
         repository: String = resolveRepository(),
         branch: String = resolveCatalogBranch(),
-    ): String = "https://raw.githubusercontent.com/$repository/$branch/resources/tts/index.json"
+    ): String = "https://api.github.com/repos/$repository/contents/resources/tts/index.json?ref=${encode(branch)}"
 
     fun payloadUrl(sourceCommit: String, path: String, repository: String = resolveRepository()): String =
-        "https://raw.githubusercontent.com/$repository/$sourceCommit/$path"
+        "https://api.github.com/repos/$repository/contents/${path.split('/').joinToString("/") { encode(it) }}?ref=${encode(sourceCommit)}"
 
     fun releaseUrl(tag: String, asset: String, repository: String = resolveRepository()): String =
         "https://github.com/$repository/releases/download/$tag/$asset"
+
+    private fun encode(value: String): String = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
 
     /** 当前仓库的网页地址，用于界面上给出来源。 */
     fun repositoryUrl(repository: String = resolveRepository()): String =

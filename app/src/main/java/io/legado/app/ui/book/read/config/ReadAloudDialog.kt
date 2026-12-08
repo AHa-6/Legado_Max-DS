@@ -58,6 +58,10 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
                 io.legado.app.help.tts.TtsCacheParams.Kind.BUILTIN) return getString(R.string.tts_builtin_microsoft)
             val ttsEngine = io.legado.app.help.tts.TtsCacheParams.engineSelection(ReadBook.book)
                 ?: return getString(R.string.system_tts)
+            io.legado.app.help.tts.TtsCacheParams.scriptEngineId(ttsEngine)?.let { id ->
+                return io.legado.app.help.tts.TtsEngineStore.importedEngines()
+                    .firstOrNull { it.id == id }?.name ?: getString(R.string.tts_picker_script)
+            }
             if (StringUtils.isNumeric(ttsEngine)) {
                 return ttsEngine.toLongOrNull()?.let { appDb.httpTTSDao.getName(it) }
                     ?: getString(R.string.system_tts)
@@ -167,10 +171,10 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
             ReadAloudConfigDialog().show(childFragmentManager, "readAloudConfigDialog")
         }
         llSpeakEngine.setOnClickListener {
-            TtsEnginePickerDialog().show(childFragmentManager, "ttsEnginePickerDialog")
+            (ReadBook.book?.let { TtsEnginePickerDialog(it) } ?: TtsEnginePickerDialog()).show(childFragmentManager, "ttsEnginePickerDialog")
         }
         llSpeakEngine.setOnLongClickListener {
-            SpeakEngineDialog().show(childFragmentManager, "speakEngineDialog")
+            (ReadBook.book?.let { TtsEnginePickerDialog(it) } ?: TtsEnginePickerDialog()).show(childFragmentManager, "ttsEnginePickerDialog")
             true
         }
         tvPre.setOnClickListener { ReadBook.moveToPrevChapter(upContent = true, toLast = false) }

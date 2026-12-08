@@ -37,7 +37,7 @@ internal fun TtsEnginePickerCastAnalysisCard(castState: TtsEnginePickerCastState
                 style = MaterialTheme.typography.bodySmall)
             Button(onClick = { actions.onAnalyze(false) }, enabled = editable && castState.modelConfigured,
                 modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget)) {
-                Text(stringResource(R.string.tts_cast_analyze))
+                Text(stringResource(R.string.tts_cast_analyze_assign))
             }
             Row {
                 TextButton(onClick = actions.onAiSettings, enabled = editable, modifier = Modifier.weight(1f)) {
@@ -46,15 +46,8 @@ internal fun TtsEnginePickerCastAnalysisCard(castState: TtsEnginePickerCastState
                 TextButton(onClick = { actions.onAnalyze(true) }, enabled = editable && castState.modelConfigured,
                     modifier = Modifier.weight(1f)) { Text(stringResource(R.string.tts_cast_reanalyze_action)) }
             }
-            TextButton(onClick = actions.onAssign,
-                // 脚本引擎（内置与导入）都有可枚举的音色目录，自动补齐才有意义
-                enabled = editable && castState.voices.isNotEmpty() &&
-                    (castState.kind == TtsPickerEngineKind.BUILTIN ||
-                        castState.kind == TtsPickerEngineKind.SCRIPT),
-                modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget)) {
-                Text(stringResource(R.string.tts_picker_cast_assign))
-            }
-            Text(stringResource(R.string.tts_picker_cast_assign_hint), style = MaterialTheme.typography.bodySmall,
+            Text(stringResource(R.string.tts_cast_analyze_assign_hint),
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -65,33 +58,45 @@ internal fun TtsEnginePickerCastSpeakerCard(
     speaker: TtsPickerSpeaker,
     castState: TtsEnginePickerCastState,
     actions: TtsEnginePickerCastActions,
+    preview: ReadAloudVoicePreviewHost,
+    engine: io.legado.app.help.tts.TtsEngineSetting?,
 ) {
     val editable = !castState.busy && !castState.analyzing
-    Column(verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
-        val voice = ttsPickerVoiceName(castState.cast.voiceFor(speaker), castState)
-        TtsEnginePickerCard(title = speaker.name,
-            detail = stringResource(ttsPickerKindLabel(speaker.kind)) + " · " +
-                if (speaker.usesFallbackVoice) stringResource(R.string.tts_cast_voice_inherit, voice) else voice,
-            selected = castState.expandedSpeaker == speaker.name,
-            onClick = { actions.onExpand(speaker.name) })
-        if (castState.expandedSpeaker == speaker.name) {
-            TextButton(onClick = { actions.onVoiceTarget(TtsEnginePickerVoiceTarget(speaker = speaker.name)) },
-                enabled = editable, modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget)) {
-                Text(stringResource(R.string.tts_cast_speaker_voice))
+    val voiceId = castState.cast.voiceFor(speaker)
+    val voice = castState.voices.firstOrNull { it.id == voiceId }
+    Surface(shape = composePanelShape(), color = pageCardContainerColor()) {
+        Column(Modifier.fillMaxWidth().padding(AppDimens.panelSpacing),
+            verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
+            TtsEnginePickerCard(title = speaker.name,
+                detail = stringResource(ttsPickerKindLabel(speaker.kind)) + " · " +
+                    ttsPickerVoiceName(voiceId, castState),
+                selected = castState.expandedSpeaker == speaker.name,
+                onClick = { actions.onExpand(speaker.name) },
+                previewState = preview.status?.takeIf { status -> engine != null && voice != null &&
+                    status.key == previewKeyOf(engine, voice) }?.state ?: VoicePreviewState.IDLE,
+                onPreview = if (engine != null && voice != null) {
+                    { preview.preview(engine, voice.toTtsVoice(), null) }
+                } else null)
+            Row(Modifier.fillMaxWidth()) {
+                TextButton(onClick = { actions.onVoiceTarget(TtsEnginePickerVoiceTarget(speaker = speaker.name)) },
+                    enabled = editable && castState.kind != TtsPickerEngineKind.SYSTEM,
+                    modifier = Modifier.weight(1f)) { Text(stringResource(R.string.tts_cast_speaker_voice)) }
             }
-            Row {
-                listOf(TtsPickerSpeakerKind.MALE, TtsPickerSpeakerKind.FEMALE, TtsPickerSpeakerKind.UNKNOWN).forEach { kind ->
-                    TextButton(onClick = { actions.onKind(speaker.name, kind) }, enabled = editable,
-                        modifier = Modifier.weight(1f).heightIn(min = AppDimens.bookInfoTouchTarget)) {
-                        Text((if (speaker.kind == kind) "✓ " else "") + stringResource(ttsPickerKindLabel(kind)))
+            if (castState.expandedSpeaker == speaker.name) {
+                Row {
+                    listOf(TtsPickerSpeakerKind.MALE, TtsPickerSpeakerKind.FEMALE, TtsPickerSpeakerKind.UNKNOWN).forEach { kind ->
+                        TextButton(onClick = { actions.onKind(speaker.name, kind) }, enabled = editable,
+                            modifier = Modifier.weight(1f)) { Text(stringResource(ttsPickerKindLabel(kind))) }
                     }
                 }
-            }
-            if (speaker.aliases.isNotEmpty()) Text(stringResource(R.string.tts_cast_speaker_aliases,
-                speaker.aliases.joinToString("、")), style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = { actions.onRemove(speaker.name) }, enabled = editable,
-                modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget)) {
-                Text(stringResource(R.string.tts_cast_speaker_remove), color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = { actions.onEditSpeaker(speaker.name) }, enabled = editable) {
+                    Text(stringResource(R.string.tts_cast_edit_role))
+                }
+                if (speaker.aliases.isNotEmpty()) Text(stringResource(R.string.tts_cast_speaker_aliases,
+                    speaker.aliases.joinToString("、")), style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { actions.onRemove(speaker.name) }, enabled = editable) {
+                    Text(stringResource(R.string.tts_cast_speaker_remove), color = MaterialTheme.colorScheme.error)
+                }
             }
         }
     }

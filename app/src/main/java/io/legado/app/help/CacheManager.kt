@@ -32,6 +32,13 @@ object AppCacheManager {
         return queryTTFMap[key]
     }
 
+    /** 仅失效本次确实恢复的缓存类别，避免清空精简备份省略的本地登录与变量。 */
+    fun clearSourceVariables(prefixes: List<String>) {
+        memoryLruCache.snapshot().keys.forEach { key ->
+            if (prefixes.any { key.startsWith(it) }) memoryLruCache.remove(key)
+        }
+    }
+
     fun clearSourceVariables() {
         memoryLruCache.snapshot().keys.forEach {
             if (it.startsWith("v_")

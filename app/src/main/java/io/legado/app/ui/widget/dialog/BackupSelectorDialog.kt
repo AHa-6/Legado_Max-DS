@@ -1,7 +1,10 @@
 package io.legado.app.ui.widget.dialog
 
-import io.legado.app.lib.theme.eInkGrayscale
-
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.runtime.LaunchedEffect
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,8 +14,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -22,6 +28,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.viewModels
 import io.legado.app.R
 import io.legado.app.help.storage.BackupSelectorConfig
+import io.legado.app.lib.theme.eInkGrayscale
 import io.legado.app.ui.config.widget.SegmentedTabRow
 import io.legado.app.ui.theme.pageCardContainerColor
 import io.legado.app.ui.widget.components.dialog.BaseComposeDialogFragment
@@ -55,24 +62,52 @@ fun BackupSelectorDialogContent(
     onDismiss: () -> Unit,
 ) {
     // 保持 Composable 只负责渲染；加载、选择和持久化都放在 ViewModel 中处理。
-    val uiState by viewModel.uiState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentDismiss by rememberUpdatedState(onDismiss)
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            viewModel.events.collect { event ->
+                when (event) {
+                    BackupSelectorEvent.Dismiss -> currentDismiss()
+                }
+            }
+        }
+    }
 
     when (val uiStateValue = uiState) {
         BackupSelectorUiState.Loading -> {
             BackupSelectorLoadingDialog(onDismiss = onDismiss)
         }
 
+        BackupSelectorUiState.Failed -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                text = { Text(stringResource(R.string.backup_sensitive_load_failed)) },
+                confirmButton = {
+                    TextButton(onClick = viewModel::load) {
+                        Text(stringResource(R.string.backup_sensitive_load_retry))
+                    }
+                },
+            )
+        }
+
         is BackupSelectorUiState.Content -> {
+            val sensitiveGroup = backupSensitiveOptionsGroup()
             MultiSelectDialogContent(
                 title = stringResource(R.string.backup_selector),
-                groups = uiStateValue.groups,
-                selectedKeys = uiStateValue.selectedKeys,
+                description = stringResource(
+                    when {
+                        uiStateValue.saving -> R.string.backup_sensitive_saving
+                        uiStateValue.saveFailed -> R.string.backup_sensitive_save_failed
+                        else -> R.string.backup_sensitive_notice
+                    }
+                ),
+                groups = listOf(sensitiveGroup) + uiStateValue.groups,
+                selectedKeys = uiStateValue.selectedOptionKeys,
                 totalSizeCalculator = viewModel::formatTotalSize,
                 onSelectionChange = viewModel::onSelectionChange,
-                onDismiss = {
-                    viewModel.saveSelection()
-                    onDismiss()
-                },
+                onDismiss = viewModel::saveSelection,
                 onSelectAll = viewModel::selectAll,
                 onDeselectAll = viewModel::deselectAll,
                 headerContent = {

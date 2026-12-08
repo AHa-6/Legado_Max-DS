@@ -67,14 +67,8 @@ import androidx.core.graphics.drawable.toDrawable
 object BookCover {
     private const val coverRuleConfigKey = "legadoCoverRuleConfig"
 
-    /**
-     * 详情页背景的降采样宽度；位图模糊也用于不支持 RenderEffect 的 API 23–30。
-     *
-     * 384 的旧值在全面屏上被拉伸到 1080px 宽，边缘糊成一团、层次全丢，
-     * 观感明显不如 MD3 的 GPU 模糊。这里提高到 720，让降采样后仍保留可辨识的色块边界；
-     * 半径换算按同一比例走，模糊强度不变、清晰度提升。
-     */
-    private const val BLUR_DECODE_SIZE = 720
+    /** MD3 背景请求的解码边长；显示模糊由宿主按 24dp 执行。 */
+    private const val BLUR_DECODE_SIZE = 384
 
     /** Toolkit.blur 接受的半径上限。 */
     private const val BLUR_RADIUS_MAX = 25

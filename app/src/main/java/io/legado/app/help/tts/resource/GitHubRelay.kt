@@ -17,7 +17,8 @@ import java.net.URI
  *
  * ## 顺序与安全
  *
- * 镜像优先、直连兜底——这个顺序不能反：直连一旦超时，用户要白等几十秒才轮到镜像。
+ * API 内容接口先直连（目标网络已验证可达），再尝试对应 raw 镜像和 raw；
+ * 其他 GitHub 地址保持镜像优先。候选均有独立超时。
  * 镜像只是把同一份 URL 转发，完整性由 sha256 保证（见 [TtsResourceRepository]），
  * 因此「镜像被投毒」会被校验挡住，不会执行到被篡改的脚本。
  *
@@ -65,7 +66,7 @@ internal object GitHubRelay {
     }
 
     /**
-     * 返回候选地址列表：镜像优先、原地址兜底。
+     * 返回候选地址：API 优先；其他 GitHub 地址使用镜像优先。
      *
      * 入参不合法时抛 [IllegalArgumentException]，由调用方转成界面错误。
      */
@@ -75,6 +76,16 @@ internal object GitHubRelay {
             uri != null && uri.scheme == "https" && uri.host in allowedHosts &&
                 uri.port == -1 && uri.userInfo == null && uri.rawFragment == null
         ) { "不支持的 GitHub 地址" }
+        if (uri.host == "api.github.com") {
+            val parts = uri.path.split('/').filter { it.isNotBlank() }
+            val ref = uri.rawQuery?.substringAfter("ref=", "")
+            if (parts.size > 4 && parts[0] == "repos" && parts[3] == "contents" && !ref.isNullOrBlank()) {
+                val decodedRef = java.net.URLDecoder.decode(ref, "UTF-8")
+                val raw = "https://raw.githubusercontent.com/${parts[1]}/${parts[2]}/$decodedRef/" + parts.drop(4).joinToString("/")
+                return listOf(url, resolveMirrorPrefix() + raw, raw)
+            }
+            return listOf(url, resolveMirrorPrefix() + url)
+        }
         return listOf(resolveMirrorPrefix() + url, url)
     }
 }

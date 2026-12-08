@@ -286,8 +286,7 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
                 Command.CATALOG -> openChapterList()
                 Command.TIMER -> settings.showTimer(playerState.chapterIndex, playerState.chapterCount)
                 Command.SPEED -> settings.showSpeed()
-                Command.ENGINE -> currentBook?.let { showDialogFragment(TtsEnginePickerDialog(it)) }
-                Command.VOICE -> if (playerState.multiVoice) showCast() else currentBook?.let { showDialogFragment(TtsEnginePickerDialog(it)) }
+                Command.ENGINE, Command.VOICE -> currentBook?.let { showDialogFragment(TtsEnginePickerDialog(it)) }
                 Command.CAST -> showCast()
                 Command.CACHE -> showCache()
                 Command.STOP -> { ReadAloud.stop(this); finish() }
@@ -345,8 +344,7 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
      * 单音色 / 多角色切换。
      *
      * 行为与旧版首屏的模式卡一致：先校验「当前引擎是否支持多角色」（系统 TTS 不支持），
-     * 再写 Store + 通知服务切模式。这里只是把入口从首屏挪进菜单，逻辑本身不动，
-     * 免得摘掉入口时把 `changeMode` 的兼容处理也一起丢了。
+     * 再写 Store + 通知服务切模式。控制坞是模式选择的固定入口。
      */
     private fun showModeSelector() {
         val single = getString(R.string.tts_cast_single_mode)
@@ -376,14 +374,11 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
 
     private fun showMore() {
         selector(getString(R.string.setting), listOf(
-            getString(R.string.setting), getString(R.string.read_aloud_player_manage_engines),
-            getString(R.string.stop), getString(R.string.to_backstage),
+            getString(R.string.setting), getString(R.string.stop),
         )) { _, index ->
             when (index) {
                 0 -> showDialogFragment<ReadAloudConfigDialog>()
-                1 -> showDialogFragment(SpeakEngineDialog())
-                2 -> onPlayerAction(Command.STOP)
-                3 -> finish()
+                1 -> onPlayerAction(Command.STOP)
             }
         }
     }

@@ -126,6 +126,20 @@ object BackupSelectorConfig {
     fun isSelected(key: String, scope: Scope = Scope.Local): Boolean =
         selectionOf(scope)[key] ?: true
 
+    /** 敏感选项沿用同一份按目标的布尔配置；旧配置没有新 key 时默认包含。 */
+    fun getSensitiveSelection(scope: Scope = Scope.Local): BackupSensitiveSelection =
+        BackupSensitiveSelection(
+            includeCredentials = isSelected(BackupSensitiveData.CREDENTIALS_KEY, scope),
+            includeSourceVariables = isSelected(BackupSensitiveData.SOURCE_VARIABLES_KEY, scope),
+            includeBookVariables = isSelected(BackupSensitiveData.BOOK_VARIABLES_KEY, scope),
+        )
+
+    fun setSensitiveSelection(selection: BackupSensitiveSelection, scope: Scope = Scope.Local) {
+        setSelected(BackupSensitiveData.CREDENTIALS_KEY, selection.includeCredentials, scope)
+        setSelected(BackupSensitiveData.SOURCE_VARIABLES_KEY, selection.includeSourceVariables, scope)
+        setSelected(BackupSensitiveData.BOOK_VARIABLES_KEY, selection.includeBookVariables, scope)
+    }
+
     fun getSelectedKeys(scope: Scope = Scope.Local): Set<String> = allItems
         .filter { isSelected(it.key, scope) }
         .map { it.key }
@@ -142,26 +156,32 @@ object BackupSelectorConfig {
 
     fun selectAll(scope: Scope = Scope.Local) {
         allItems.forEach { selectionOf(scope)[it.key] = true }
+        setSensitiveSelection(BackupSensitiveSelection(), scope)
     }
 
     fun deselectAll(scope: Scope = Scope.Local) {
         allItems.forEach { selectionOf(scope)[it.key] = false }
+        setSensitiveSelection(BackupSensitiveSelection(false, false, false), scope)
     }
 
     fun getSelectedFileNames(scope: Scope = Scope.Local): List<String> =
         allItems.filter { isSelected(it.key, scope) }.map { it.fileName }
 
-    fun isAllSelected(scope: Scope = Scope.Local): Boolean = allItems.all { isSelected(it.key, scope) }
+    fun isAllSelected(scope: Scope = Scope.Local): Boolean =
+        allItems.all { isSelected(it.key, scope) } &&
+            getSensitiveSelection(scope).selectedKeys == BackupSensitiveData.optionKeys
 
-    fun isNoneSelected(scope: Scope = Scope.Local): Boolean = allItems.none { isSelected(it.key, scope) }
+    fun isNoneSelected(scope: Scope = Scope.Local): Boolean =
+        allItems.none { isSelected(it.key, scope) } && getSensitiveSelection(scope).selectedKeys.isEmpty()
 
     /**
      * 本地备份与云端备份的勾选结果是否完全一致。
      *
-     * 一致时备份只需打包一次，本地保存与云端上传共用同一个备份包。
+     * 旧兼容入口在完全一致时可共用同一个包；明确的 Both 入口仍独立打包。
      */
     fun isSameSelection(): Boolean =
-        getSelectedKeys(Scope.Local) == getSelectedKeys(Scope.WebDav)
+        getSelectedKeys(Scope.Local) == getSelectedKeys(Scope.WebDav) &&
+            getSensitiveSelection(Scope.Local) == getSensitiveSelection(Scope.WebDav)
 
     fun save() {
         val json = GSON.toJson(selectedMaps.mapKeys { it.key.key })

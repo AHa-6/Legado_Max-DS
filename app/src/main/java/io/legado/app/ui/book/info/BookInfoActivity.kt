@@ -295,6 +295,11 @@ class BookInfoActivity :
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N_MR1) {
             view.revealOnFocusHint = false
         }
+        // 简介有可能晚于封面色板完成后才创建，创建时也要应用当前颜色。
+        coverColorScheme?.let { scheme ->
+            view.setTextColor(scheme.onSurfaceVariant.toArgb())
+            view.setLinkTextColor(scheme.primary.toArgb())
+        }
         view
     }
 
@@ -327,6 +332,7 @@ class BookInfoActivity :
      */
     private var contentBgColor: Int = -1
     private var coverColorScheme by mutableStateOf<ColorScheme?>(null)
+    private var followCoverColor by mutableStateOf(AppConfig.bookInfoFollowCoverColor)
     private var backdropFade: GradientDrawable? = null
 
     /**
@@ -458,17 +464,24 @@ class BookInfoActivity :
 
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
         val prepared = super.onPrepareOptionsMenu(menu)
-        // BaseActivity 的菜单创建晚于折叠底色更新，需要再次与详情页前景策略对齐。
-        bookInfoTopBar?.refreshContentColor()
+        // 兼容菜单准备和系统栏更新共用当前详情页色板。
+        bookInfoTopBar?.refreshSystemBar()
         return prepared
     }
 
     override fun setupSystemBar() {
         super.setupSystemBar()
-        bookInfoTopBar?.refreshContentColor()
+        bookInfoTopBar?.refreshSystemBar()
     }
 
     override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
+        prepareBookInfoMenu(menu)
+        return super.onMenuOpened(featureId, menu)
+    }
+
+    /** Compose 菜单和兼容菜单共用动态可见性、开关及勾选状态。 */
+    private fun prepareBookInfoMenu(menu: Menu) {
+        menu.findItem(R.id.menu_custom_btn)?.isVisible = viewModel.hasCustomBtn
         menu.findItem(R.id.menu_can_update)?.isChecked =
             viewModel.bookData.value?.canUpdate ?: true
         menu.findItem(R.id.menu_split_long_chapter)?.isChecked =
@@ -493,7 +506,8 @@ class BookInfoActivity :
             AppConfig.bookInfoShowAuthorOtherWorks
         menu.findItem(R.id.menu_show_book_tag)?.isChecked =
             AppConfig.bookInfoShowBookTag
-        return super.onMenuOpened(featureId, menu)
+        menu.findItem(R.id.menu_follow_cover_color)?.isChecked = AppConfig.bookInfoFollowCoverColor
+        menu.findItem(R.id.menu_follow_cover_color)?.isEnabled = !AppConfig.isEInkMode
     }
 
     override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
@@ -635,6 +649,11 @@ class BookInfoActivity :
             R.id.menu_show_author_other_works -> {
                 AppConfig.bookInfoShowAuthorOtherWorks = !item.isChecked
                 viewModel.getBook()?.let { upAuthorOtherWorksVisibility(it) }
+            }
+            R.id.menu_follow_cover_color -> {
+                followCoverColor = !AppConfig.bookInfoFollowCoverColor
+                AppConfig.bookInfoFollowCoverColor = followCoverColor
+                item.isChecked = followCoverColor
             }
             R.id.menu_show_book_tag -> {
                 AppConfig.bookInfoShowBookTag = !item.isChecked
@@ -984,22 +1003,14 @@ class BookInfoActivity :
         if (bgBook.width <= 0 || bgBook.height <= 0) return
         val backdropSize = Size(bgBook.width, bgBook.height)
         if (applyDisplayBlur(bgBook)) {
-            // 显示层（GPU）模糊：不再做位图预模糊，因此这里不能沿用位图路径的 384px 降采样。
-            //
-            // 384 是给「CPU 侧 stackBlur」准备的尺寸（小图模糊后放大，等效半径才够大）。
-            // 但如果照搬到 RenderEffect 路径，就变成「384px 的图被放大到 1080px 宽，再在显示层糊一次」：
-            // 模糊本身是顺的，可底图早已被放大成一团色块——这正是用户说的
-            // 「比以前好多了，但依旧没有 MD3 清晰」。MD3 是直接对原始封面做显示层模糊，没有这一步降采样。
-            //
-            // 因此这里按 ImageView 的实际像素尺寸解码（与 View 版 CoverImageView 的默认行为一致），
-            // 用 GPU 模糊把它糊开。位图只是「更大的底」，代价是一次性解码，换来真正干净的过渡。
+            // MD3 在 480dp 画布居中裁切，源请求为 384×384，然后仅在显示层模糊。
             BookCover.load(
                 context = this,
                 path = cover.path,
                 loadOnlyWifi = false,
                 sourceOrigin = cover.sourceOrigin,
             )
-                .override(backdropSize.width, backdropSize.height)
+                .override(384, 384)
                 .dontTransform()
                 // 800ms 交叉淡入，与 md3 的 `Crossfade(animationSpec = tween(800))` 对齐。
                 // 没有这一层时，进页面背景图是硬切上来的（用户第 9 条「无动画」的另一处）。
@@ -1027,11 +1038,8 @@ class BookInfoActivity :
                 android.graphics.RenderEffect.createBlurEffect(
                     radius,
                     radius,
-                    // CLAMP 而不是 DECAL：DECAL 会让模糊取样越界处按透明处理，
-                    // 于是画面四周出现一圈「越靠边越淡」的暗边，和内容区的过渡渐变接不上，
-                    // 看起来就是「顶部有一层没模糊干净的色带」。CLAMP 边缘取样，
-                    // 整屏颜色连续，也和 md3 用 Compose blur(DECAL 不适用) 的观感一致。
-                    android.graphics.Shader.TileMode.CLAMP,
+                    // 对齐 Compose blur 的有界采样，透明边缘由页面同源渐变承接。
+                    android.graphics.Shader.TileMode.DECAL,
                 ),
             )
             true
@@ -1042,7 +1050,9 @@ class BookInfoActivity :
         binding.bgBook.colorFilter = EInkRender.androidFilterOrNull()
         val displayCover = BookCover.getDisplayCover(book)
         backdropCover = BackdropCover(displayCover, book.origin)
-        composeState.update { copy(coverPath = displayCover, origin = book.origin) }
+        composeState.update {
+            copy(bookUrl = book.bookUrl, coverPath = displayCover, origin = book.origin)
+        }
         loadBackdropCover()
     }
 
@@ -1330,7 +1340,7 @@ class BookInfoActivity :
         }
     }
 
-    /** 横竖屏共用页级色雾和头部 72dp 渐变，颜色随同一封面色板更新。 */
+    /** 横竖屏共用页级色雾和头部 8dp 渐变，颜色随同一封面色板更新。 */
     private fun installBackdropGradient() {
         val vwBg = binding.vwBg
         val drawable = BookInfoBackdropDrawable(backgroundColor)
@@ -1356,22 +1366,36 @@ class BookInfoActivity :
         val content = findViewById<android.view.View>(R.id.book_info_scroll_content) ?: return
         val scrollView = binding.scrollView
         supportActionBar?.setDisplayShowTitleEnabled(false)
+        val topBar = binding.composeTopBar
+        topBar.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        topBar.setContent {
+            LegadoTheme {
+                MaterialTheme(colorScheme = coverColorScheme ?: MaterialTheme.colorScheme) {
+                    BookInfoTopBar(
+                        inBookshelf = composeState.state.inBookshelf,
+                        onBackClick = { supportFinishAfterTransition() },
+                        onPrepareMenu = ::prepareBookInfoMenu,
+                        onMenuItemClick = { onCompatOptionsItemSelected(it) },
+                    )
+                }
+            }
+        }
         val controller = BookInfoTopBarController(
             scrollContent = content,
             scrollView = scrollView,
-            titleBar = binding.titleBar,
+            topBar = topBar,
             window = window,
             onLightStatusBarChanged = { setLightStatusBar(it) },
         )
         bookInfoTopBar = controller
         coverColorScheme?.let {
-            controller.setPalette(it.surface.toArgb(), it.onSurface.toArgb(), it.surfaceContainerHigh.toArgb())
+            controller.setPalette(it.surface.toArgb())
         }
         controller.install()
         binding.refreshLayout.setOnChildScrollUpCallback { _, _ -> !controller.isExpanded }
     }
 
-    /** 统一三处ComposeView与View边界，取色只在头部发起一次。 */
+    /** 统一头部、正文、顶部按钮、FAB 与 View 边界，取色只在头部发起一次。 */
     private fun applyDetailColorScheme(scheme: ColorScheme) {
         coverColorScheme = scheme
         val surface = scheme.surface.toArgb()
@@ -1383,7 +1407,7 @@ class BookInfoActivity :
             backdropDrawable?.setBaseColor(surface)
             backdropFade?.colors = intArrayOf(surface and 0x00ffffff, surface)
         }
-        bookInfoTopBar?.setPalette(surface, scheme.onSurface.toArgb(), scheme.surfaceContainerHigh.toArgb())
+        bookInfoTopBar?.setPalette(surface)
         if (initIntroView) {
             introTextView.setTextColor(scheme.onSurfaceVariant.toArgb())
             introTextView.setLinkTextColor(scheme.primary.toArgb())
@@ -1391,6 +1415,7 @@ class BookInfoActivity :
         authorWorksBinding.tvAuthorOtherWorksState.setTextColor(scheme.onSurfaceVariant.toArgb())
         authorWorksBinding.ivAuthorOtherWorksRefresh.imageTintList =
             android.content.res.ColorStateList.valueOf(scheme.primary.toArgb())
+        binding.refreshLayout.setColorSchemeColors(scheme.primary.toArgb())
     }
 
     /**
@@ -1424,6 +1449,7 @@ class BookInfoActivity :
                     state = state,
                     showOrigin = true,
                     showTags = true,
+                    followCoverColor = followCoverColor,
                     onCoverClick = ::onCoverClickAction,
                     onCoverLongClick = ::onCoverLongClickAction,
                     onNameClick = ::onBookNameClickAction,
@@ -1438,13 +1464,7 @@ class BookInfoActivity :
                     onOriginClick = ::onChangeSourceAction,
                     onKindClick = ::onKindClickAction,
                     onKindLongClick = ::onKindLongClickAction,
-                    // 页级 seedOverlay（封面色雾）：md3 的 `BookInfoBackdrop` 三层里有
-                    // 两层用它 —— 整页 34% 叠加 + 渐变前 40%。`0` 表示关掉（未取到色 /
-                    // 用户关闭跟随封面取色），此时页面退回纯底色深浅。
-                    //
-                    // 为什么由头部这一层算：`rememberCoverSeedColor` 在头部与正文各自跑，
-                    // 两处算出的 seed 相同，但页级 drawable 只有一个，挂在头部更好定位 ——
-                    // 头部是叠加层唯一有意义的区域（封面在头部）。
+                    // 同一帧色板分发到正文、FAB、顶栏及 View 背景；色雾另做 400ms 颜色过渡。
                     onColorSchemeChange = ::applyDetailColorScheme,
                     onSeedOverlayChange = { argb ->
                         if (argb != seedOverlayColor) {
@@ -1818,6 +1838,8 @@ class BookInfoActivity :
 
     override fun onStart() {
         super.onStart()
+        // 从另一本书详情返回时，同步在那里修改过的全局开关。
+        followCoverColor = AppConfig.bookInfoFollowCoverColor
         if (initGetter) {
             glideImageGetter.start()
         }

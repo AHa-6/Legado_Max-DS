@@ -43,6 +43,7 @@ import io.legado.app.ui.book.read.websearch.SearchEngine
 import io.legado.app.ui.book.read.websearch.SearchEngineHelper
 import io.legado.app.data.entities.Server
 import io.legado.app.data.entities.TxtTocRule
+import io.legado.app.help.AppWebDav
 import io.legado.app.help.AppCacheManager
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ApplicationThemeManager
@@ -92,7 +93,12 @@ import io.legado.app.utils.openInputStream
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.toastOnUi
 import androidx.room.withTransaction
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Dispatchers.Main
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -130,6 +136,15 @@ object Restore {
     private const val bookCacheBooksFileName = "bookCacheBooks.json"
 
     private const val TAG = "Restore"
+    /** Result 容错仅处理恢复条目错误，不能把协程取消转为日志后继续写入。 */
+    private inline fun <T> runRestoreCatching(block: () -> T): Result<T> =
+        runCatching(block).onFailure {
+            if (it is CancellationException) throw it
+        }
+
+    private inline fun <T, R> T.runRestoreCatching(block: T.() -> R): Result<R> =
+        runRestoreCatching { block() }
+
     private val themeRestorePrefKeys = arrayOf(
         PreferKey.dThemeName,
         PreferKey.dNThemeName,
@@ -150,11 +165,7 @@ object Restore {
     )
 
     /**
-     * 从URI恢复备份。
-     *
-     * 支持 SAF 与普通文件路径；默认合并策略，只补不删。
-     *
-     * @param policy 冲突策略，默认 [RestorePolicy.Merge]
+     * 兼容旧的文本回调和尾 lambda 调用；历史入口仍负责提示恢复错误。
      */
     suspend fun restore(
         context: Context,
@@ -162,68 +173,225 @@ object Restore {
         policy: RestorePolicy = RestorePolicy.fromKey(AppConfig.restorePolicyKey),
         onProgress: ((String) -> Unit)? = null,
     ) {
-        LogUtils.d(TAG, "开始恢复备份 uri:$uri policy:${policy.key}")
-        kotlin.runCatching {
-            onProgress?.invoke(BackupInfoHelper.getDisplayName("unzipBackup"))
-            FileUtils.delete(Backup.backupPath)
-            // 先落到临时 zip，便于识别整包加密
-            val sourceFile = File(Backup.zipFilePath)
-            FileUtils.delete(sourceFile.absolutePath)
-            if (uri.isContentScheme()) {
-                DocumentFile.fromSingleUri(context, uri)!!.openInputStream()!!.use { input ->
-                    sourceFile.outputStream().use { output -> input.copyTo(output) }
-                }
-            } else {
-                File(uri.path!!).copyTo(sourceFile, overwrite = true)
-            }
-            val zipFile = if (BackupCrypto.isEncrypted(sourceFile)) {
-                val password = LocalConfig.password
-                    ?: throw NoStackTraceException("备份已加密，请先设置备份密码")
-                File("${Backup.zipFilePath}.dec").also { decrypted ->
-                    BackupCrypto.decrypt(sourceFile, decrypted, password)
-                }
-            } else {
-                sourceFile
-            }
-            try {
-                ZipUtils.unZipToPath(zipFile, Backup.backupPath)
-            } finally {
-                if (zipFile != sourceFile) FileUtils.delete(zipFile.absolutePath)
-                FileUtils.delete(sourceFile.absolutePath)
-            }
-        }.onFailure {
-            AppLog.put("复制解压文件出错\n${it.localizedMessage}", it)
-            return
-        }
-        kotlin.runCatching {
-            restoreLocked(Backup.backupPath, policy, onProgress)
-        }.onFailure {
-            appCtx.toastOnUi("恢复备份出错\n${it.localizedMessage}")
-            AppLog.put("恢复备份出错\n${it.localizedMessage}", it)
+        try {
+            restore(context, uri, policy, progressListener = null, onProgress = onProgress)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            appCtx.toastOnUi("恢复备份出错\n${e.localizedMessage}")
+            AppLog.put("恢复备份出错\n${e.localizedMessage}", e)
         }
     }
 
     /**
-     * 带锁的恢复方法。
+     * 从 URI 恢复备份并报告真实阶段。复制、解密及解压没有总量时使用不定进度。
      *
-     * @param path 备份文件解压后的目录路径
-     * @param policy 冲突策略
+     * [progressListener] 必须显式传入（可为 null），让旧尾 lambda 仍绑定文本回调。
+     * 两种回调均在当前恢复协程执行，UI 调用方应切回主线程。此重载透传失败和取消。
      */
+    suspend fun restore(
+        context: Context,
+        uri: Uri,
+        policy: RestorePolicy = RestorePolicy.fromKey(AppConfig.restorePolicyKey),
+        progressListener: ((RestoreProgress) -> Unit)?,
+        onProgress: ((String) -> Unit)? = null,
+    ) {
+        withContext(IO) {
+            Backup.workMutex.withLock {
+                try {
+                    prepareUriLocked(context, uri, progressListener, onProgress)
+                    executeRestore(Backup.backupPath, null, policy, progressListener, onProgress)
+                } finally {
+                    FileUtils.delete(Backup.backupPath)
+                }
+            }
+        }
+    }
+
+    /** 仅供已持有工作区锁的入口使用；不可在主线程直接执行。 */
+    private suspend fun prepareUriLocked(
+        context: Context,
+        uri: Uri,
+        progressListener: ((RestoreProgress) -> Unit)?,
+        onProgress: ((String) -> Unit)? = null,
+    ) {
+        val restoreContext = currentCoroutineContext()
+        fun preparing(res: Int) {
+            restoreContext.ensureActive()
+            val stage = appCtx.getString(res)
+            onProgress?.invoke(stage)
+            progressListener?.invoke(RestoreProgress(stage, 0, 0))
+        }
+
+        // 清理覆盖打开流、复制、解密和解压；任何早期失败也不能留下明文副本。
+        val sourceFile = File(Backup.zipFilePath)
+        val decryptedFile = File("${Backup.zipFilePath}.dec")
+        try {
+            preparing(R.string.restore_progress_copy)
+            FileUtils.delete(Backup.backupPath)
+            FileUtils.delete(sourceFile)
+            FileUtils.delete(decryptedFile)
+            val input = if (uri.isContentScheme()) {
+                DocumentFile.fromSingleUri(context, uri)!!.openInputStream()!!
+            } else {
+                File(uri.path!!).inputStream()
+            }
+            input.use {
+                sourceFile.outputStream().use { output ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        restoreContext.ensureActive()
+                        val count = it.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+            restoreContext.ensureActive()
+            val zipFile = if (BackupCrypto.isEncrypted(sourceFile)) {
+                preparing(R.string.restore_progress_decrypt)
+                val password = LocalConfig.password
+                    ?: throw NoStackTraceException("备份已加密，请先设置备份密码")
+                BackupCrypto.decrypt(sourceFile, decryptedFile, password)
+                decryptedFile
+            } else {
+                sourceFile
+            }
+            preparing(R.string.restore_progress_unpack)
+            ZipUtils.unZipToPath(zipFile, Backup.backupPath)
+            restoreContext.ensureActive()
+        } catch (error: Throwable) {
+            FileUtils.delete(Backup.backupPath)
+            throw error
+        } finally {
+            FileUtils.delete(sourceFile)
+            FileUtils.delete(decryptedFile)
+        }
+    }
+
+    /** 为文件选择器生成独立副本；等待用户确认期间不占有共用工作区。 */
+    suspend fun prepareUriSelection(
+        context: Context,
+        uri: Uri,
+        progressListener: ((RestoreProgress) -> Unit)? = null,
+    ): String {
+        var prepared: String? = null
+        try {
+            return withContext(IO) {
+                Backup.workMutex.withLock {
+                    try {
+                        prepareUriLocked(context, uri, progressListener)
+                        RestoreStaging.copyForSelection(Backup.backupPath).also { prepared = it }
+                    } finally {
+                        FileUtils.delete(Backup.backupPath)
+                    }
+                }
+            }
+        } catch (error: Throwable) {
+            releaseSelectionAfterFailure(prepared)
+            throw error
+        }
+    }
+
+    /** 等待确认时持有独立副本；IO 返回主线程时取消也由本入口回收。 */
+    suspend fun prepareWebDavSelection(
+        name: String,
+        progressListener: ((RestoreProgress) -> Unit)? = null,
+    ): String {
+        var prepared: String? = null
+        try {
+            return withContext(IO) {
+                Backup.workMutex.withLock {
+                    try {
+                        prepareWebDavLocked(name, progressListener)
+                        RestoreStaging.copyForSelection(Backup.backupPath).also { prepared = it }
+                    } finally {
+                        FileUtils.delete(Backup.backupPath)
+                    }
+                }
+            }
+        } catch (error: Throwable) {
+            releaseSelectionAfterFailure(prepared)
+            throw error
+        }
+    }
+
+    private suspend fun releaseSelectionAfterFailure(path: String?) {
+        if (path == null) return
+        withContext(NonCancellable) {
+            runRestoreCatching { RestoreStaging.release(path) }.onFailure {
+                AppLog.put("清理未交接的恢复副本失败", it)
+            }
+        }
+    }
+
+    /** 网络常规恢复的单次持锁入口；准备阶段使用不定进度。 */
+    suspend fun restoreFromWebDav(
+        name: String,
+        policy: RestorePolicy,
+        progressListener: ((RestoreProgress) -> Unit)?,
+    ) = withContext(IO) {
+        Backup.workMutex.withLock {
+            try {
+                prepareWebDavLocked(name, progressListener)
+                executeRestore(Backup.backupPath, null, policy, progressListener)
+            } finally {
+                FileUtils.delete(Backup.backupPath)
+            }
+        }
+    }
+
+    private suspend fun prepareWebDavLocked(
+        name: String,
+        progressListener: ((RestoreProgress) -> Unit)?,
+    ) {
+        checkWebDavConfigured()
+        val restoreContext = currentCoroutineContext()
+        try {
+            AppWebDav.downloadAndUnzipBackup(name) { stage ->
+                restoreContext.ensureActive()
+                progressListener?.invoke(RestoreProgress(appCtx.getString(stage), 0, 0))
+            }
+            currentCoroutineContext().ensureActive()
+            checkWebDavConfigured()
+        } finally {
+            FileUtils.delete(Backup.zipFilePath)
+            FileUtils.delete("${Backup.zipFilePath}.dec")
+        }
+    }
+
+    /** 仅释放本模块创建的选择性恢复缓存副本，任意外部路径均被忽略。 */
+    suspend fun releasePreparedSelection(path: String) = RestoreStaging.release(path)
+
+    private fun checkWebDavConfigured() {
+        if (!AppWebDav.isOk) {
+            throw NoStackTraceException(appCtx.getString(R.string.backup_target_webdav_unconfigured))
+        }
+    }
+
+    /** 兼容旧的文本进度入口；默认恢复策略与尾 lambda 语义不变。 */
     suspend fun restoreLocked(
         path: String,
         policy: RestorePolicy = RestorePolicy.fromKey(AppConfig.restorePolicyKey),
         onProgress: ((String) -> Unit)? = null,
     ) {
-        Backup.workMutex.withLock {
-            executeRestore(path, null, policy, onProgress)
+        restoreLocked(path, policy, progressListener = null, onProgress = onProgress)
+    }
+
+    /** 带锁恢复；结构化进度只属于本次调用，失败与取消透传。 */
+    suspend fun restoreLocked(
+        path: String,
+        policy: RestorePolicy = RestorePolicy.fromKey(AppConfig.restorePolicyKey),
+        progressListener: ((RestoreProgress) -> Unit)?,
+        onProgress: ((String) -> Unit)? = null,
+    ) {
+        withContext(IO) {
+            Backup.workMutex.withLock {
+                executeRestore(path, null, policy, progressListener, onProgress)
+            }
         }
     }
 
-    /**
-     * 选择性恢复：只恢复用户勾选的条目。
-     *
-     * @param selectedFiles 包内勾选的文件名集合（与包实际内容取交集）
-     */
+    /** 兼容旧的选择性恢复文本回调与历史错误提示。 */
     suspend fun restoreSelected(
         context: Context,
         path: String,
@@ -231,33 +399,58 @@ object Restore {
         policy: RestorePolicy = RestorePolicy.fromKey(AppConfig.restorePolicyKey),
         onProgress: ((String) -> Unit)? = null,
     ) {
+        try {
+            restoreSelected(context, path, selectedFiles, policy, progressListener = null, onProgress = onProgress)
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            appCtx.toastOnUi("恢复备份出错\n${e.localizedMessage}")
+            AppLog.put("选择性恢复备份出错\n${e.localizedMessage}", e)
+        }
+    }
+
+    /**
+     * 只恢复用户勾选的条目（与包内实际内容取交集）。此重载透传失败和取消，
+     * 调用方只有在挂起函数正常返回后才能标记 UI 成功。
+     */
+    suspend fun restoreSelected(
+        context: Context,
+        path: String,
+        selectedFiles: List<String>,
+        policy: RestorePolicy = RestorePolicy.fromKey(AppConfig.restorePolicyKey),
+        progressListener: ((RestoreProgress) -> Unit)?,
+        onProgress: ((String) -> Unit)? = null,
+    ) {
         LogUtils.d(TAG, "开始选择性恢复 path:$path files:${selectedFiles.joinToString()} policy:${policy.key}")
-        Backup.workMutex.withLock {
-            try {
-                executeRestore(path, selectedFiles.toSet(), policy, onProgress)
-            } catch (e: Exception) {
-                appCtx.toastOnUi("恢复备份出错\n${e.localizedMessage}")
-                AppLog.put("选择性恢复备份出错\n${e.localizedMessage}", e)
+        withContext(IO) {
+            Backup.workMutex.withLock {
+                executeRestore(path, selectedFiles.toSet(), policy, progressListener, onProgress)
             }
         }
     }
 
     /**
-     * 统一恢复入口：校验 → 快照 → 数据库单事务 → 配置与文件 → 收尾。
+     * 校验、快照、预处理、数据库提交、配置文件、章节回填、应用设置、最终收尾共八阶段。
+     * 计数表示已走完的阶段，不把事务内写入当成已提交，也不按耗时模拟百分比。
      */
     private suspend fun executeRestore(
         path: String,
         selected: Set<String>?,
         policy: RestorePolicy,
+        progressListener: ((RestoreProgress) -> Unit)?,
         onProgress: ((String) -> Unit)? = null,
     ) {
-        val plan = RestorePlan.build(File(path), selected, policy)
-        LogUtils.d(TAG, "恢复计划 ${plan.describe()}")
-        fun progress(fileName: String) {
-            onProgress?.invoke(BackupInfoHelper.getDisplayName(fileName))
+        val restoreContext = currentCoroutineContext()
+        val progress = RestoreProgressReporter(progressListener) { restoreContext.ensureActive() }
+        fun itemProgress(item: String) {
+            restoreContext.ensureActive()
+            onProgress?.invoke(item)
+            progress.detail(item)
         }
 
-        // P1：按 manifest 校验完整性，损坏的包直接阻断，不做半套恢复
+        progress.beginStage(appCtx.getString(R.string.restore_progress_validate))
+        val plan = RestorePlan.build(File(path), selected, policy)
+        LogUtils.d(TAG, "恢复计划 ${plan.describe()}")
+        // P1：按 manifest 校验完整性，损坏的包直接阻断，不做半套恢复。
         plan.manifest?.let { manifest ->
             val errors = BackupManifest.validate(plan.dir, manifest)
             if (errors.isNotEmpty()) {
@@ -265,45 +458,56 @@ object Restore {
                 throw NoStackTraceException(errors.first())
             }
         }
+        progress.completeStage()
 
-        // P0：恢复前自动快照（默认开），失败不阻断恢复
+        progress.beginStage(appCtx.getString(R.string.restore_progress_snapshot))
+        // P0：保留原策略：可选快照失败只记日志，不阻断，但取消必须透传。
         if (AppConfig.preRestoreSnapshot) {
-            progress("preRestoreSnapshot")
-            runCatching {
-                Backup.createSnapshot(onProgress)
+            itemProgress(BackupInfoHelper.getDisplayName("preRestoreSnapshot"))
+            runRestoreCatching {
+                Backup.createSnapshot(::itemProgress)
             }.onFailure {
                 AppLog.put("生成恢复前快照失败\n${it.localizedMessage}", it)
             }
         }
+        progress.completeStage()
 
-        // 停止缓存任务并释放 media3 目录锁，避免恢复缓存文件时被占用
-        runCatching {
+        progress.beginStage(appCtx.getString(R.string.restore_progress_prepare))
+        // 停止缓存任务并释放 media3 目录锁，避免恢复缓存文件时被占用。
+        runRestoreCatching {
             CacheBook.close()
             ExoPlayerHelper.releaseAllBookCaches()
         }.onFailure {
             AppLog.put("恢复前停止缓存任务失败\n${it.localizedMessage}", it)
+            throw it
         }
-
-        // 先留一份现有章节：包内没有目录的书（或意外被级联删除的目录）恢复后回填
         val chapterSnapshot = snapshotChapters()
+        val sensitiveSnapshot = RestoreSensitiveSnapshot(plan.manifest, appDb.bookDao.all, chapterSnapshot)
+        progress.completeStage()
 
-        // 数据库整体单事务：任何一步抛异常都会回滚，不留半恢复状态
+        progress.beginStage(appCtx.getString(R.string.restore_progress_database))
         try {
             appDb.withTransaction {
-                restoreDatabase(plan, onProgress)
+                restoreDatabase(plan, sensitiveSnapshot, ::itemProgress)
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             AppLog.put("恢复数据库失败，事务已回滚\n${e.localizedMessage}", e)
             throw e
         }
+        // withTransaction 正常返回才算本阶段完成，事务内条目只更新说明。
+        progress.completeStage()
 
-        // 文件与偏好配置：数据库成功后执行，单项失败只记日志
-        restoreConfigAndFiles(plan, onProgress)
+        progress.beginStage(appCtx.getString(R.string.restore_progress_files))
+        restoreConfigAndFiles(plan, sensitiveSnapshot, ::itemProgress)
+        progress.completeStage()
 
-        // 章节回填：包内没有目录的书继续用恢复前的目录
+        progress.beginStage(appCtx.getString(R.string.restore_progress_chapters))
         refillChapters(plan, chapterSnapshot)
+        progress.completeStage()
 
-        progress("applyRestoreConfig")
+        progress.beginStage(appCtx.getString(R.string.restore_progress_settings))
+        itemProgress(BackupInfoHelper.getDisplayName("applyRestoreConfig"))
         ReadBookConfig.apply {
             comicStyleSelect = appCtx.getPrefInt(PreferKey.comicStyleSelect)
             readStyleSelect = appCtx.getPrefInt(PreferKey.readStyleSelect)
@@ -312,11 +516,9 @@ object Restore {
             hideNavigationBar = appCtx.getPrefBoolean(PreferKey.hideNavigationBar)
             autoReadSpeed = appCtx.getPrefInt(PreferKey.autoReadSpeed, 46)
         }
+        progress.completeStage()
 
-        LocalConfig.lastRestore = System.currentTimeMillis()
-        appCtx.toastOnUi(R.string.restore_success)
-        postEvent(EventBus.BOOKSHELF_REFRESH, "")
-
+        progress.beginStage(appCtx.getString(R.string.restore_progress_finalize))
         withContext(Main) {
             delay(100)
             if (!BuildConfig.DEBUG) {
@@ -324,6 +526,11 @@ object Restore {
             }
             ThemeConfig.applyDayNight(appCtx)
         }
+        restoreContext.ensureActive()
+        LocalConfig.lastRestore = System.currentTimeMillis()
+        appCtx.toastOnUi(R.string.restore_success)
+        postEvent(EventBus.BOOKSHELF_REFRESH, "")
+        progress.completeStage()
     }
 
     /**
@@ -334,6 +541,7 @@ object Restore {
      */
     private suspend fun restoreDatabase(
         plan: RestorePlan,
+        sensitiveSnapshot: RestoreSensitiveSnapshot,
         onProgress: ((String) -> Unit)? = null,
     ) {
         val aes = BackupAES()
@@ -345,15 +553,14 @@ object Restore {
         if (plan.has("bookshelf.json")) {
             progress("bookshelf.json")
             fileToListT<Book>(plan.dir.path, "bookshelf.json")?.let { books ->
-                if (plan.shouldReplace("bookshelf.json")) {
-                    appDb.bookDao.deleteAll()
-                }
                 books.forEach { book -> book.upType() }
                 books.filter { it.isLocal }.forEach { book ->
                     book.coverUrl = LocalBook.getCoverPath(book)
                 }
                 val ignoreLocalBook = BackupConfig.ignoreLocalBook
-                val importBooks = books.filterNot { ignoreLocalBook && it.isLocal }
+                val importBooks = books.map(sensitiveSnapshot::book)
+                    .filterNot { ignoreLocalBook && it.isLocal }
+                if (plan.shouldReplace("bookshelf.json")) appDb.bookDao.deleteAll()
                 upsertBooks(importBooks)
             }
         }
@@ -361,7 +568,7 @@ object Restore {
         // 章节目录（先于其他表，保证外键与缓存匹配）
         if (plan.has("bookChapter.json")) {
             progress("bookChapter.json")
-            restoreBookChapters(plan.dir.path, replace = plan.shouldReplace("bookChapter.json"))
+            restoreBookChapters(plan.dir.path, sensitiveSnapshot, replace = plan.shouldReplace("bookChapter.json"))
         }
 
         // 书签
@@ -385,15 +592,18 @@ object Restore {
         // 书源（兼容旧版本格式）
         if (plan.has("bookSource.json")) {
             progress("bookSource.json")
-            val list = fileToListT<BookSource>(plan.dir.path, "bookSource.json")
+            val sourceFile = File(plan.dir, "bookSource.json")
+            val list = try {
+                fileToListT<BookSource>(plan.dir.path, "bookSource.json")
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                // 旧转换器若也失败，让错误退出事务；成功时不再进入现代格式分支。
+                ImportOldData.importOldSource(sourceFile.readText())
+                null
+            }
             if (list != null) {
                 if (plan.shouldReplace("bookSource.json")) appDb.bookSourceDao.deleteAll()
                 appDb.bookSourceDao.insert(*list.toTypedArray())
-            } else {
-                val bookSourceFile = File(plan.dir, "bookSource.json")
-                if (bookSourceFile.exists()) {
-                    runCatching { ImportOldData.importOldSource(bookSourceFile.readText()) }
-                }
             }
         }
 
@@ -427,36 +637,38 @@ object Restore {
         // 搜索引擎规则（以文件形式存储，直接覆盖）
         if (plan.has("webSearchEngines.json")) {
             progress("webSearchEngines.json")
-            File(plan.dir, "webSearchEngines.json").takeIf { it.exists() }?.runCatching {
-                GSON.fromJsonArray<SearchEngine>(readText()).getOrNull()?.let { engines ->
+            File(plan.dir, "webSearchEngines.json").takeIf { it.exists() }?.runRestoreCatching {
+                GSON.fromJsonArray<SearchEngine>(readText()).getOrThrow()?.let { engines ->
                     SearchEngineHelper.saveSearchEngines(appCtx, engines)
                 }
             }?.onFailure {
                 AppLog.put("恢复搜索引擎规则出错\n${it.localizedMessage}", it)
+                throw it
             }
         }
 
         // 首页模块
         if (plan.has("homepage.json")) {
             progress("homepage.json")
-            File(plan.dir, "homepage.json").takeIf { it.exists() }?.runCatching {
-                val obj = GSON.fromJsonObject<Map<String, JsonElement>>(readText()).getOrNull()
+            File(plan.dir, "homepage.json").takeIf { it.exists() }?.runRestoreCatching {
+                val obj = GSON.fromJsonObject<Map<String, JsonElement>>(readText()).getOrThrow()
                 if (obj != null) {
                     if (plan.shouldReplace("homepage.json")) {
                         appDb.homepageModuleDao.deleteAll()
                         appDb.homepageCustomSetDao.deleteAll()
                     }
                     (obj["modules"] as? JsonArray)?.let { array ->
-                        GSON.fromJsonArray<HomepageModule>(array.toString()).getOrNull()
+                        GSON.fromJsonArray<HomepageModule>(array.toString()).getOrThrow()
                             ?.let { appDb.homepageModuleDao.upsertAll(it) }
                     }
                     (obj["customSets"] as? JsonArray)?.let { array ->
-                        GSON.fromJsonArray<HomepageCustomSet>(array.toString()).getOrNull()
+                        GSON.fromJsonArray<HomepageCustomSet>(array.toString()).getOrThrow()
                             ?.forEach { appDb.homepageCustomSetDao.upsert(it) }
                     }
                 }
             }?.onFailure {
                 AppLog.put("恢复首页数据出错\n${it.localizedMessage}", it)
+                throw it
             }
         }
 
@@ -472,12 +684,13 @@ object Restore {
         // 高亮规则
         if (plan.has(HighlightRuleStore.backupFileName)) {
             progress(HighlightRuleStore.backupFileName)
-            File(plan.dir, HighlightRuleStore.backupFileName).takeIf { it.exists() }?.runCatching {
-                GSON.fromJsonObject<HighlightRuleStore.BackupData>(readText()).getOrNull()?.let {
+            File(plan.dir, HighlightRuleStore.backupFileName).takeIf { it.exists() }?.runRestoreCatching {
+                GSON.fromJsonObject<HighlightRuleStore.BackupData>(readText()).getOrThrow()?.let {
                     HighlightRuleStore.restoreBackupData(appCtx, it, plan.dir.path)
                 }
             }?.onFailure {
                 AppLog.put("恢复高亮规则出错\n${it.localizedMessage}", it)
+                throw it
             }
         }
 
@@ -577,38 +790,46 @@ object Restore {
         // 服务器配置（需要解密）
         if (plan.has("servers.json")) {
             progress("servers.json")
-            File(plan.dir, "servers.json").takeIf { it.exists() }?.runCatching {
+            File(plan.dir, "servers.json").takeIf { it.exists() }?.runRestoreCatching {
                 var json = readText()
                 if (!json.isJsonArray()) {
                     json = aes.decryptStr(json)
                 }
-                GSON.fromJsonArray<Server>(json).getOrNull()?.let { list ->
+                GSON.fromJsonArray<Server>(json).getOrThrow()?.let { list ->
+                    val localServers = appDb.serverDao.all.associateBy { it.id to it.type }
+                    val restored = list.map { incoming ->
+                        BackupSensitiveData.mergeServerForRestore(
+                            incoming, localServers[incoming.id to incoming.type], plan.manifest,
+                        )
+                    }
                     if (plan.shouldReplace("servers.json")) appDb.serverDao.deleteAll()
-                    appDb.serverDao.insert(*list.toTypedArray())
+                    appDb.serverDao.insert(*restored.toTypedArray())
                 }
             }?.onFailure {
                 AppLog.put("恢复服务器配置出错\n${it.localizedMessage}", it)
+                throw it
             }
         }
 
         // 直链上传配置
         if (plan.has(DirectLinkUpload.ruleFileName)) {
             progress(DirectLinkUpload.ruleFileName)
-            File(plan.dir, DirectLinkUpload.ruleFileName).takeIf { it.exists() }?.runCatching {
+            File(plan.dir, DirectLinkUpload.ruleFileName).takeIf { it.exists() }?.runRestoreCatching {
                 if (plan.shouldReplace(DirectLinkUpload.ruleFileName)) {
                     DirectLinkUpload.delConfig()
                 }
                 ACache.get(cacheDir = false).put(DirectLinkUpload.ruleFileName, readText())
             }?.onFailure {
                 AppLog.put("恢复直链上传出错\n${it.localizedMessage}", it)
+                throw it
             }
         }
 
         // 主题配置
         if (plan.has(ThemeConfig.configFileName)) {
             progress(ThemeConfig.configFileName)
-            File(plan.dir, ThemeConfig.configFileName).takeIf { it.exists() }?.runCatching {
-                val configs = GSON.fromJsonArray<ThemeConfig.Config>(readText()).getOrNull()
+            File(plan.dir, ThemeConfig.configFileName).takeIf { it.exists() }?.runRestoreCatching {
+                val configs = GSON.fromJsonArray<ThemeConfig.Config>(readText()).getOrThrow()
                 if (configs != null) {
                     FileUtils.delete(ThemeConfig.configFilePath)
                     copyTo(File(ThemeConfig.configFilePath))
@@ -616,13 +837,14 @@ object Restore {
                 }
             }?.onFailure {
                 AppLog.put("恢复主题出错\n${it.localizedMessage}", it)
+                throw it
             }
         }
 
         // 封面规则
         if (plan.has(BookCover.configFileName)) {
             progress(BookCover.configFileName)
-            File(plan.dir, BookCover.configFileName).takeIf { it.exists() }?.runCatching {
+            File(plan.dir, BookCover.configFileName).takeIf { it.exists() }?.runRestoreCatching {
                 if (plan.shouldReplace(BookCover.configFileName)) {
                     BookCover.delCoverRule()
                 }
@@ -630,13 +852,14 @@ object Restore {
                 CoverImageView.clearAllCache()
             }?.onFailure {
                 AppLog.put("恢复封面规则出错\n${it.localizedMessage}", it)
+                throw it
             }
         }
 
         // 运行时书源缓存
         if (plan.has(runtimeSourceCacheFileName)) {
             progress(runtimeSourceCacheFileName)
-            restoreRuntimeSourceCaches(plan.dir.path, replace = plan.shouldReplace(runtimeSourceCacheFileName))
+            restoreRuntimeSourceCaches(plan, replace = plan.shouldReplace(runtimeSourceCacheFileName))
         }
     }
 
@@ -645,6 +868,7 @@ object Restore {
      */
     private suspend fun restoreConfigAndFiles(
         plan: RestorePlan,
+        sensitiveSnapshot: RestoreSensitiveSnapshot,
         onProgress: ((String) -> Unit)? = null,
     ) {
         val aes = BackupAES()
@@ -664,22 +888,24 @@ object Restore {
             )
             if (plan.has(ReadBookConfig.configFileName)) {
                 progress(ReadBookConfig.configFileName)
-                File(plan.dir, ReadBookConfig.configFileName).takeIf { it.exists() }?.runCatching {
+                File(plan.dir, ReadBookConfig.configFileName).takeIf { it.exists() }?.runRestoreCatching {
                     FileUtils.delete(ReadBookConfig.configFilePath)
                     copyTo(File(ReadBookConfig.configFilePath))
                     ReadBookConfig.initConfigs()
                 }?.onFailure {
                     AppLog.put("恢复阅读界面出错\n${it.localizedMessage}", it)
+                    throw it
                 }
             }
             if (plan.has(ReadBookConfig.shareConfigFileName)) {
                 progress(ReadBookConfig.shareConfigFileName)
-                File(plan.dir, ReadBookConfig.shareConfigFileName).takeIf { it.exists() }?.runCatching {
+                File(plan.dir, ReadBookConfig.shareConfigFileName).takeIf { it.exists() }?.runRestoreCatching {
                     FileUtils.delete(ReadBookConfig.shareConfigFilePath)
                     copyTo(File(ReadBookConfig.shareConfigFilePath))
                     ReadBookConfig.initShareConfig()
                 }?.onFailure {
                     AppLog.put("恢复阅读界面出错\n${it.localizedMessage}", it)
+                    throw it
                 }
             }
         }
@@ -697,10 +923,12 @@ object Restore {
                 }
                 val edit = appCtx.defaultSharedPreferences.edit()
                 map.forEach { (key, value) ->
-                    if (BackupConfig.keyIsNotIgnore(key, allowHighlightKeys) || key in themeRestorePrefKeys) {
+                    if (BackupSensitiveData.shouldRestorePreference(key, plan.manifest) &&
+                        (BackupConfig.keyIsNotIgnore(key, allowHighlightKeys) || key in themeRestorePrefKeys)
+                    ) {
                         when (key) {
                             PreferKey.webDavPassword -> {
-                                runCatching { aes.decryptStr(value.toString()) }.getOrNull()?.let {
+                                runRestoreCatching { aes.decryptStr(value.toString()) }.getOrNull()?.let {
                                     edit.putString(key, it)
                                 } ?: run {
                                     if (appCtx.getPrefString(PreferKey.webDavPassword).isNullOrBlank()) {
@@ -746,10 +974,11 @@ object Restore {
         // 它解压出来的，排前面时所有路径都读不到（详见 repairIconPaths 注释）。
         // rebuildFromDisk 顺带挽救已经被清空过 icons 的老备份。
         if (plan.has("config.xml")) {
-            runCatching {
+            runRestoreCatching {
                 NavigationBarConfig.repairIconPaths(appCtx, rebuildFromDisk = true)
             }.onFailure {
                 AppLog.put("修正底栏图标路径出错\n${it.localizedMessage}", it)
+                throw it
             }
         }
 
@@ -777,7 +1006,7 @@ object Restore {
         // 书籍缓存与章节目录
         if (plan.hasAny(bookCacheFolderName, bookCacheIndexFileName, bookCacheBooksFileName, "bookChapterCache.json")) {
             progress(bookCacheFolderName)
-            restoreBookCache(plan.dir.path)
+            restoreBookCache(plan.dir.path, sensitiveSnapshot)
         }
     }
 
@@ -787,10 +1016,12 @@ object Restore {
      * 不能用 `BookDao.insert`（ON CONFLICT REPLACE）：SQLite 的 REPLACE 会先删除旧行，
      * 触发 `BookChapter` 的 ON DELETE CASCADE，把章节目录一起删掉。
      */
-    private fun upsertBooks(books: List<Book>) {
+    private suspend fun upsertBooks(books: List<Book>) {
+        val restoreContext = currentCoroutineContext()
         if (books.isEmpty()) return
         val existing = appDb.bookDao.all.associateBy { it.bookUrl }
         books.forEach { book ->
+            restoreContext.ensureActive()
             if (existing.containsKey(book.bookUrl)) {
                 appDb.bookDao.update(book)
             } else {
@@ -802,10 +1033,13 @@ object Restore {
     /**
      * 恢复 bookChapter.json（只包含有缓存目录的书籍）。
      */
-    private fun restoreBookChapters(path: String, replace: Boolean) {
+    private suspend fun restoreBookChapters(path: String, sensitiveSnapshot: RestoreSensitiveSnapshot, replace: Boolean) {
+        val restoreContext = currentCoroutineContext()
         val chapters = fileToListT<BookChapter>(path, "bookChapter.json").orEmpty()
+            .map { sensitiveSnapshot.chapter(it) }
         if (chapters.isEmpty()) return
         chapters.groupBy { it.bookUrl }.forEach { (bookUrl, list) ->
+            restoreContext.ensureActive()
             if (appDb.bookDao.getBook(bookUrl) == null) {
                 LogUtils.d(TAG, "章节目录跳过不存在的书籍: $bookUrl")
                 return@forEach
@@ -817,14 +1051,19 @@ object Restore {
         }
     }
 
-    private fun snapshotChapters(): Map<String, List<BookChapter>> = appDb.bookDao.all.associate { book ->
-        book.bookUrl to appDb.bookChapterDao.getChapterList(book.bookUrl)
-    }.filterValues { it.isNotEmpty() }
+    private suspend fun snapshotChapters(): Map<String, List<BookChapter>> {
+        val restoreContext = currentCoroutineContext()
+        return appDb.bookDao.all.associate { book ->
+            restoreContext.ensureActive()
+            book.bookUrl to appDb.bookChapterDao.getChapterList(book.bookUrl)
+        }.filterValues { it.isNotEmpty() }
+    }
 
     /**
      * 覆盖恢复后，为包内没有目录的书籍回填恢复前的章节。
      */
-    private fun refillChapters(plan: RestorePlan, snapshot: Map<String, List<BookChapter>>) {
+    private suspend fun refillChapters(plan: RestorePlan, snapshot: Map<String, List<BookChapter>>) {
+        val restoreContext = currentCoroutineContext()
         val covered = if (plan.has("bookChapter.json")) {
             fileToListT<BookChapter>(plan.dir.path, "bookChapter.json")
                 .orEmpty()
@@ -833,6 +1072,7 @@ object Restore {
             emptySet()
         }
         snapshot.forEach { (bookUrl, chapters) ->
+            restoreContext.ensureActive()
             if (bookUrl in covered) return@forEach
             if (appDb.bookDao.getBook(bookUrl) == null) return@forEach
             if (appDb.bookChapterDao.getChapterCount(bookUrl) > 0) return@forEach
@@ -847,7 +1087,7 @@ object Restore {
      * @param T 数据类型
      * @param path 备份目录路径
      * @param fileName JSON文件名
-     * @return 解析后的列表，文件不存在或解析失败返回null
+     * @return 解析后的列表；缺少文件返回 null，已存在但损坏时抛错并终止恢复
      */
     private inline fun <reified T> fileToListT(path: String, fileName: String): List<T>? {
         try {
@@ -863,26 +1103,29 @@ object Restore {
                 LogUtils.d(TAG, "阅读恢复备份 $fileName 文件不存在")
             }
         } catch (e: Exception) {
-            AppLog.put("$fileName\n读取解析出错\n${e.localizedMessage}", e)
-            appCtx.toastOnUi("$fileName\n读取文件出错\n${e.localizedMessage}")
+            if (e is CancellationException) throw e
+            // 不把含登录或变量片段的解析异常文本带入日志与界面。
+            AppLog.put("读取备份文件失败：$fileName")
+            throw NoStackTraceException("备份文件 $fileName 读取或格式解析失败")
         }
         return null
     }
 
-    private fun restoreRuntimeSourceCaches(path: String, replace: Boolean) {
-        val runtimeCacheFile = File(path, runtimeSourceCacheFileName)
-        if (!runtimeCacheFile.exists()) return
-        val caches = fileToListT<Cache>(path, runtimeSourceCacheFileName).orEmpty()
+    private fun restoreRuntimeSourceCaches(plan: RestorePlan, replace: Boolean) {
+        val caches = fileToListT<Cache>(plan.dir.path, runtimeSourceCacheFileName)
+            ?.filter { BackupSensitiveData.shouldRestoreRuntimeCache(it.key, plan.manifest) }
+            ?: return
         if (replace) {
-            appDb.cacheDao.deleteAllRuntimeSourceCaches()
-            AppCacheManager.clearSourceVariables()
+            val prefixes = BackupSensitiveData.runtimeCachePrefixesForRestore(plan.manifest)
+            prefixes.forEach { appDb.cacheDao.deleteRuntimeSourceCachesByPrefix(it) }
+            AppCacheManager.clearSourceVariables(prefixes)
         }
-        if (caches.isNotEmpty()) {
-            appDb.cacheDao.insert(*caches.toTypedArray())
-        }
+        caches.forEach { CacheManager.deleteMemory(it.key) }
+        if (caches.isNotEmpty()) appDb.cacheDao.insert(*caches.toTypedArray())
     }
 
     private suspend fun restoreCoverGallery(path: String, replace: Boolean) {
+        val restoreContext = currentCoroutineContext()
         val galleryDir = File(path, CoverGalleryRepository.backupDirName)
         if (!galleryDir.exists() || !galleryDir.isDirectory) return
         val oldGroupIds = appDb.coverGalleryDao.allGroups.map { it.id }
@@ -909,6 +1152,7 @@ object Restore {
             ?.filter { it.isDirectory }
             ?.sortedBy { it.name }
             ?.forEachIndexed { groupIndex, groupDir ->
+                restoreContext.ensureActive()
                 val groupId = existingGroups.firstOrNull { it.name == groupDir.name }?.id
                     ?: appDb.coverGalleryDao.insertGroup(
                         CoverGalleryGroup(
@@ -920,6 +1164,7 @@ object Restore {
                     ?.filter { it.isFile && it.isCoverGalleryImageFile() }
                     ?.sortedBy { it.name }
                     ?.mapIndexed { imageIndex, imageFile ->
+                        restoreContext.ensureActive()
                         val targetName = if (replace) {
                             uniqueCoverGalleryImageName(imageFile.name, usedImageNames)
                         } else {
@@ -981,7 +1226,7 @@ object Restore {
 
         if (plan.has(Backup.TOP_BAR_DIR)) {
             progress(Backup.TOP_BAR_DIR)
-            runCatching {
+            runRestoreCatching {
                 val replace = plan.shouldReplace(Backup.TOP_BAR_DIR)
                 val srcRoot = File(plan.dir, Backup.TOP_BAR_DIR)
                 val dstRoot = appCtx.externalFiles.getFile(Backup.TOP_BAR_DIR)
@@ -1004,12 +1249,12 @@ object Restore {
                         ?.let { TopBarConfig.apply(it) }
                     postEvent(EventBus.TOP_BAR_CHANGED, isNight)
                 }
-            }.onFailure { AppLog.put("恢复顶栏配置包出错\n${it.localizedMessage}", it) }
+            }.onFailure { AppLog.put("恢复顶栏配置包出错\n${it.localizedMessage}", it); throw it }
         }
 
         if (plan.has(Backup.NAV_ICON_DIR)) {
             progress(Backup.NAV_ICON_DIR)
-            runCatching {
+            runRestoreCatching {
                 val replace = plan.shouldReplace(Backup.NAV_ICON_DIR)
                 val src = File(plan.dir, Backup.NAV_ICON_DIR)
                 val dst = appCtx.externalFiles.getFile(Backup.NAV_ICON_DIR)
@@ -1033,12 +1278,12 @@ object Restore {
                 NavigationBarConfig.clearIconCache()
                 postEvent(EventBus.NAVIGATION_BAR_CHANGED, false)
                 postEvent(EventBus.NAVIGATION_BAR_CHANGED, true)
-            }.onFailure { AppLog.put("恢复底栏图标出错\n${it.localizedMessage}", it) }
+            }.onFailure { AppLog.put("恢复底栏图标出错\n${it.localizedMessage}", it); throw it }
         }
 
         if (plan.has(Backup.BUBBLE_DIR)) {
             progress(Backup.BUBBLE_DIR)
-            runCatching {
+            runRestoreCatching {
                 val replace = plan.shouldReplace(Backup.BUBBLE_DIR)
                 val src = File(plan.dir, Backup.BUBBLE_DIR)
                 val excludes = setOf("temp", "remote_cache", BubblePackageManager.BUILTIN_DIR_NAME)
@@ -1048,12 +1293,12 @@ object Restore {
                 BubblePackageManager.invalidateCurrentEntry()
                 ImageProvider.clear()
                 postEvent(EventBus.UP_CONFIG, arrayListOf(5))
-            }.onFailure { AppLog.put("恢复气泡包出错\n${it.localizedMessage}", it) }
+            }.onFailure { AppLog.put("恢复气泡包出错\n${it.localizedMessage}", it); throw it }
         }
 
         if (plan.has(Backup.SHARE_TEMPLATE_DIR)) {
             progress(Backup.SHARE_TEMPLATE_DIR)
-            runCatching {
+            runRestoreCatching {
                 val replace = plan.shouldReplace(Backup.SHARE_TEMPLATE_DIR)
                 val src = File(plan.dir, Backup.SHARE_TEMPLATE_DIR)
                 val dst = appCtx.externalFiles.getFile(Backup.SHARE_TEMPLATE_DIR)
@@ -1063,7 +1308,7 @@ object Restore {
                 rewritePrefDir("shareNoteTemplateActive", mapping)
                 rewritePrefDir("shareNoteTemplateLast", mapping)
                 mapping.values.forEach { ShareNoteTemplateManager.clearPreview(it) }
-            }.onFailure { AppLog.put("恢复摘录分享模板出错\n${it.localizedMessage}", it) }
+            }.onFailure { AppLog.put("恢复摘录分享模板出错\n${it.localizedMessage}", it); throw it }
         }
 
         // 开屏管理：内置「默认」不落盘，备份里只有用户自建的开屏
@@ -1071,7 +1316,7 @@ object Restore {
         var welcomeNightMap: Map<String, String> = emptyMap()
         if (plan.has(Backup.WELCOME_DIR)) {
             progress(Backup.WELCOME_DIR)
-            runCatching {
+            runRestoreCatching {
                 val replace = plan.shouldReplace(Backup.WELCOME_DIR)
                 val srcRoot = File(plan.dir, Backup.WELCOME_DIR)
                 listOf(false, true).forEach { isNight ->
@@ -1089,14 +1334,14 @@ object Restore {
                 }
                 // 图片绝对路径随本机目录更新
                 WelcomePackageConfig.reapplyActive()
-            }.onFailure { AppLog.put("恢复开屏管理出错\n${it.localizedMessage}", it) }
+            }.onFailure { AppLog.put("恢复开屏管理出错\n${it.localizedMessage}", it); throw it }
         }
 
         if (plan.has(Backup.APP_THEME_DIR)) {
             progress(Backup.APP_THEME_DIR)
-            runCatching {
+            runRestoreCatching {
                 restoreApplicationThemes(plan, topBarDayMap, topBarNightMap, welcomeDayMap, welcomeNightMap)
-            }.onFailure { AppLog.put("恢复应用主题出错\n${it.localizedMessage}", it) }
+            }.onFailure { AppLog.put("恢复应用主题出错\n${it.localizedMessage}", it); throw it }
         }
     }
 
@@ -1109,11 +1354,11 @@ object Restore {
     ) {
         val srcRoot = File(plan.dir, Backup.APP_THEME_DIR)
         val json = File(srcRoot, Backup.APP_THEME_FILE_NAME).takeIf { it.isFile }?.readText() ?: return
-        val list = GSON.fromJsonArray<ApplicationThemeManager.Config>(json).getOrNull() ?: return
+        val list = GSON.fromJsonArray<ApplicationThemeManager.Config>(json).getOrThrow() ?: return
         // 封面组：旧 ID → 目录名 → 本机新 ID（组名即目录名）
         val oldIdToName: Map<String, String> =
             File(srcRoot, Backup.APP_THEME_COVER_GROUPS_FILE_NAME).takeIf { it.isFile }
-                ?.let { GSON.fromJsonObject<Map<String, String>>(it.readText()).getOrNull() }
+                ?.let { GSON.fromJsonObject<Map<String, String>>(it.readText()).getOrThrow() }
                 ?: emptyMap()
         val nameToNewId = appDb.coverGalleryDao.allGroups.associate { it.name to it.id }
         fun mapGroup(old: Long?): Long? {
@@ -1224,7 +1469,7 @@ object Restore {
     /** 改名并存的包在显示名后加「(备份)」 */
     private fun appendJsonName(file: File) {
         if (!file.isFile) return
-        runCatching {
+        runRestoreCatching {
             val root = JsonParser.parseString(file.readText())
             if (!root.isJsonObject) return
             val obj = root.asJsonObject
@@ -1232,27 +1477,27 @@ object Restore {
             if (name.endsWith("(备份)")) return
             obj.add("name", JsonPrimitive("$name(备份)"))
             file.writeText(GSON.toJson(obj))
-        }.onFailure { AppLog.put("改写 ${file.path} 名称出错", it) }
+        }.onFailure { AppLog.put("改写 ${file.path} 名称出错", it); throw it }
     }
 
     /** 顶栏包内的绝对路径（壁纸等）指向原设备目录，改写到本机包目录 */
     private fun rewriteTopBarJson(pkgDir: File, renamed: Boolean) {
         val file = File(pkgDir, "top_bar.json")
         if (!file.isFile) return
-        runCatching {
+        runRestoreCatching {
             val regex = Regex("""[^"]*?/${Backup.TOP_BAR_DIR}/(day|night)/[^/"]+/""")
             val localPrefix = pkgDir.absolutePath.replace("\\", "/").trimEnd('/') + "/"
             // Kotlin 的 transform 结果按字面量拼接，无需转义
             val text = file.readText().replace(regex) { localPrefix }
             file.writeText(text)
             if (renamed) appendJsonName(file)
-        }.onFailure { AppLog.put("改写顶栏配置路径出错 ${pkgDir.name}", it) }
+        }.onFailure { AppLog.put("改写顶栏配置路径出错 ${pkgDir.name}", it); throw it }
     }
 
     private fun readBackupPrefs(path: String, fileName: String): Map<String, Any>? {
         val file = File(path, "$fileName.xml")
         if (!file.exists()) return null
-        return runCatching {
+        return runRestoreCatching {
             val map = linkedMapOf<String, Any>()
             file.inputStream().use { input ->
                 val parser = Xml.newPullParser()
@@ -1281,19 +1526,20 @@ object Restore {
             map
         }.onFailure {
             AppLog.put("$fileName.xml\n读取配置出错\n${it.localizedMessage}", it)
+            throw it
         }.getOrNull()
     }
 
     private fun restoreReadConfigBackgrounds(path: String, clearExisting: Boolean) {
         val bgNames = linkedSetOf<String>()
-        File(path, ReadBookConfig.configFileName).takeIf { it.exists() }?.runCatching {
+        File(path, ReadBookConfig.configFileName).takeIf { it.exists() }?.runRestoreCatching {
             GSON.fromJsonArray<ReadBookConfig.Config>(readText()).getOrThrow()
-        }?.getOrNull()?.forEach { config ->
+        }?.getOrThrow()?.forEach { config ->
             collectBgNames(config, bgNames)
         }
-        File(path, ReadBookConfig.shareConfigFileName).takeIf { it.exists() }?.runCatching {
+        File(path, ReadBookConfig.shareConfigFileName).takeIf { it.exists() }?.runRestoreCatching {
             GSON.fromJsonObject<ReadBookConfig.Config>(readText()).getOrThrow()
-        }?.getOrNull()?.let { config ->
+        }?.getOrThrow()?.let { config ->
             collectBgNames(config, bgNames)
         }
         if (clearExisting) {
@@ -1353,7 +1599,7 @@ object Restore {
                 updated = true
             }
         }
-        runCatching { ReadBookConfig.shareConfig }.getOrNull()?.let { shareConfig ->
+        runRestoreCatching { ReadBookConfig.shareConfig }.getOrNull()?.let { shareConfig ->
             if (fixReadConfigBackgroundPath(shareConfig)) {
                 updated = true
             }
@@ -1409,9 +1655,9 @@ object Restore {
         (configPrefs?.get(PreferKey.bgImageN) as? String)?.let { bgPath ->
             restoreThemeBgFile(backupPath, bgPath, PreferKey.bgImageN)
         }
-        File(backupPath, ThemeConfig.configFileName).takeIf { it.exists() }?.runCatching {
+        File(backupPath, ThemeConfig.configFileName).takeIf { it.exists() }?.runRestoreCatching {
             GSON.fromJsonArray<ThemeConfig.Config>(readText()).getOrThrow()
-        }?.getOrNull()?.forEach { config ->
+        }?.getOrThrow()?.forEach { config ->
             val bgPath = config.backgroundImgPath ?: return@forEach
             val prefKey = if (config.isNightTheme) PreferKey.bgImageN else PreferKey.bgImage
             restoreThemeBgFile(backupPath, bgPath, prefKey)
@@ -1528,7 +1774,8 @@ object Restore {
      * 1. 优先按章节序号精确匹配
      * 2. 其次按章节标题匹配
      */
-    private fun restoreBookCache(path: String) {
+    private suspend fun restoreBookCache(path: String, sensitiveSnapshot: RestoreSensitiveSnapshot) {
+        val restoreContext = currentCoroutineContext()
         LogUtils.d(TAG, "开始恢复书籍缓存，路径: $path")
 
         if (BackupConfig.ignoreBookCache) {
@@ -1552,6 +1799,7 @@ object Restore {
                     val books = fileToListT<Book>(path, bookCacheBooksFileName)
                         .orEmpty()
                         .mapNotNull { it.sanitizeForCacheRestore() }
+                        .map(sensitiveSnapshot::book)
 
                     if (books.isNotEmpty()) {
                         LogUtils.d(TAG, "从 bookCacheBooks.json 读取到 ${books.size} 本书")
@@ -1582,8 +1830,10 @@ object Restore {
                         }
                     }
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     LogUtils.d(TAG, "从 bookCacheBooks.json 恢复失败: ${e.message}")
                     AppLog.put("从 bookCacheBooks.json 恢复失败\n${e.localizedMessage}", e)
+                    throw e
                 }
             }
             return
@@ -1591,15 +1841,11 @@ object Restore {
 
         LogUtils.d(TAG, "找到书籍缓存索引文件: ${indexFile.absolutePath}, 大小: ${indexFile.length()}")
 
-        val cacheIndexList = runCatching {
+        val cacheIndexList = runRestoreCatching {
             val json = indexFile.readText()
             LogUtils.d(TAG, "索引文件内容长度: ${json.length}")
             parseBookCacheIndexList(json)
-        }.getOrNull() ?: run {
-            LogUtils.d(TAG, "解析书籍缓存索引失败")
-            AppLog.put("书籍缓存索引文件解析失败")
-            return
-        }
+        }.getOrThrow() ?: throw NoStackTraceException("书籍缓存索引文件解析失败")
 
         if (cacheIndexList.isEmpty()) {
             LogUtils.d(TAG, "书籍缓存索引为空")
@@ -1612,10 +1858,10 @@ object Restore {
             LogUtils.d(TAG, "  - 《${index.bookName}》作者: ${index.author}, 目录: ${index.folderName}, 章节数: ${index.chapters.size}")
         }
 
-        restoreBookCacheBooks(path, cacheIndexList)
+        restoreBookCacheBooks(path, cacheIndexList, sensitiveSnapshot)
         // 新包已带 bookChapter.json（DB 阶段统一恢复），避免重复 delByBook + insert
         if (!File(path, "bookChapter.json").exists()) {
-            restoreBookChapterCache(path)
+            restoreBookChapterCache(path, sensitiveSnapshot)
         }
 
         val backupCacheDir = resolveBackupCacheDir(path, cacheIndexList)
@@ -1634,6 +1880,7 @@ object Restore {
         var chapterRestoredCount = 0
 
         cacheIndexList.forEach { cacheIndex ->
+            restoreContext.ensureActive()
             val matchedBook = findMatchingBook(cacheIndex, allBooks)
             if (matchedBook == null) {
                 LogUtils.d(TAG, "未找到匹配书籍: ${cacheIndex.bookName}")
@@ -1660,6 +1907,7 @@ object Restore {
             // 恢复章节文件，根据需要重命名
             val copiedSourceNames = hashSetOf<String>()
             cacheIndex.chapters.forEach { chapterInfo ->
+                restoreContext.ensureActive()
                 val sourceFile = File(sourceCacheDir, chapterInfo.fileName)
                 if (!sourceFile.exists()) {
                     return@forEach
@@ -1686,6 +1934,7 @@ object Restore {
             sourceCacheDir.listFiles()
                 ?.filter { it.isFile && it.name.endsWith(".nb") && it.name !in copiedSourceNames }
                 ?.forEach { sourceFile ->
+                    restoreContext.ensureActive()
                     sourceFile.copyTo(File(targetBookDir, sourceFile.name), overwrite = true)
                     chapterRestoredCount++
                 }
@@ -1694,7 +1943,7 @@ object Restore {
             val sourceImageDir = File(sourceCacheDir, "images")
             if (sourceImageDir.exists()) {
                 val targetImageDir = File(targetBookDir, "images")
-                sourceImageDir.copyRecursively(targetImageDir, overwrite = true)
+                copyRestoreImages(sourceImageDir, targetImageDir)
             }
 
             restoredCount++
@@ -1704,13 +1953,26 @@ object Restore {
         LogUtils.d(TAG, "书籍缓存恢复完成，共恢复 $restoredCount 本书，$chapterRestoredCount 个章节")
     }
 
-    /**
-     * 恢复章节目录
-     * 从 bookChapterCache.json 恢复章节目录数据
-     *
-     * @param path 备份文件解压后的目录路径
-     */
-    private fun restoreBookCacheBooks(path: String, cacheIndexList: List<BookCacheIndex>) {
+    /** 图片目录可能含大量文件；逐文件检查取消，保留原有覆盖复制策略。 */
+    private suspend fun copyRestoreImages(source: File, target: File) {
+        val restoreContext = currentCoroutineContext()
+        source.walkTopDown().onFail { _, error -> throw error }.forEach { file ->
+            restoreContext.ensureActive()
+            val destination = file.relativeTo(source).path.let { relative ->
+                if (relative.isEmpty()) target else File(target, relative)
+            }
+            if (file.isDirectory) {
+                if (!destination.isDirectory) file.copyTo(destination, overwrite = true)
+            } else {
+                // 沿用标准库覆盖语义，包括目标恰好是目录的历史边界。
+                file.copyRecursively(destination, overwrite = true)
+            }
+        }
+    }
+
+    /** 从缓存备份补充缺失书籍，继续保留本地已存在书籍。 */
+    private suspend fun restoreBookCacheBooks(path: String, cacheIndexList: List<BookCacheIndex>, sensitiveSnapshot: RestoreSensitiveSnapshot) {
+        val restoreContext = currentCoroutineContext()
         LogUtils.d(TAG, "开始恢复书籍缓存书架信息")
 
         ensureDefaultBookGroups()
@@ -1719,6 +1981,7 @@ object Restore {
         val backupBooks = fileToListT<Book>(path, bookCacheBooksFileName)
             .orEmpty()
             .mapNotNull { it.sanitizeForCacheRestore() }
+            .map(sensitiveSnapshot::book)
 
         LogUtils.d(TAG, "从 $bookCacheBooksFileName 读取到 ${backupBooks.size} 本书")
 
@@ -1744,6 +2007,7 @@ object Restore {
 
         val missingBooks = books
             .filter { book ->
+                restoreContext.ensureActive()
                 val matched = findMatchingBook(
                     BookCacheIndex(
                         bookUrl = book.bookUrl,
@@ -1828,7 +2092,8 @@ object Restore {
         }
     }
 
-    private fun restoreBookChapterCache(path: String) {
+    private suspend fun restoreBookChapterCache(path: String, sensitiveSnapshot: RestoreSensitiveSnapshot) {
+        val restoreContext = currentCoroutineContext()
         val chapterFile = File(path, "bookChapterCache.json")
         if (!chapterFile.exists()) {
             LogUtils.d(TAG, "章节目录文件不存在")
@@ -1847,15 +2112,16 @@ object Restore {
         var restoredChapterCount = 0
 
         chaptersByBook.forEach { (bookUrl, chapterList) ->
+            restoreContext.ensureActive()
             // 检查书籍是否存在
             val book = appDb.bookDao.getBook(bookUrl)
             if (book == null) {
                 // 尝试通过缓存索引中的书名匹配
                 val cacheIndexFile = File(path, bookCacheIndexFileName)
                 if (cacheIndexFile.exists()) {
-                    val cacheIndexList = runCatching {
+                    val cacheIndexList = runRestoreCatching {
                         parseBookCacheIndexList(cacheIndexFile.readText())
-                    }.getOrNull()
+                    }.getOrThrow()
 
                     val cacheIndex = cacheIndexList?.find { it.bookUrl == bookUrl }
                     if (cacheIndex != null) {
@@ -1863,9 +2129,9 @@ object Restore {
                         if (matchedBook != null) {
                             // 更新章节的 bookUrl
                             val updatedChapters = chapterList.map { chapter ->
-                                chapter.copy(bookUrl = matchedBook.bookUrl)
+                                sensitiveSnapshot.chapter(chapter.copy(bookUrl = matchedBook.bookUrl))
                             }
-                            // 按主键 (bookUrl, index) REPLACE，不删除本地已有章节
+                            // 按主键 (bookUrl, url) REPLACE，不删除本地已有章节
                             appDb.bookChapterDao.insert(*updatedChapters.toTypedArray())
                             restoredBookCount++
                             restoredChapterCount += updatedChapters.size
@@ -1875,7 +2141,7 @@ object Restore {
                 }
             } else {
                 // 书籍存在：按主键 REPLACE，保留本地已有的其他章节
-                appDb.bookChapterDao.insert(*chapterList.toTypedArray())
+                appDb.bookChapterDao.insert(*chapterList.map { sensitiveSnapshot.chapter(it) }.toTypedArray())
                 restoredBookCount++
                 restoredChapterCount += chapterList.size
                 LogUtils.d(TAG, "恢复章节目录: ${book.name}, ${chapterList.size} 章")
@@ -1913,10 +2179,10 @@ object Restore {
     }
 
     private fun parseBookCacheIndexList(json: String): List<BookCacheIndex>? {
-        return runCatching {
+        return runRestoreCatching {
             val root = JsonParser.parseString(json)
             if (!root.isJsonArray) {
-                return@runCatching null
+                throw NoStackTraceException("书籍缓存索引不是列表")
             }
             root.asJsonArray.mapNotNull { element ->
                 val obj = element.asJsonObjectOrNull() ?: return@mapNotNull null
@@ -1948,6 +2214,7 @@ object Restore {
             }.sanitizeBookCacheIndexes()
         }.onFailure {
             AppLog.put("$bookCacheIndexFileName\n读取解析出错\n${it.localizedMessage}", it)
+            throw it
         }.getOrNull()
     }
 
@@ -1955,14 +2222,14 @@ object Restore {
 
     private fun JsonObject.stringOrBlank(name: String): String {
         val element = get(name) ?: return ""
-        return runCatching {
+        return runRestoreCatching {
             if (element.isJsonNull) "" else element.asString ?: ""
         }.getOrDefault("")
     }
 
     private fun JsonObject.intOrZero(name: String): Int {
         val element = get(name) ?: return 0
-        return runCatching {
+        return runRestoreCatching {
             if (element.isJsonNull) 0 else element.asInt
         }.getOrDefault(0)
     }

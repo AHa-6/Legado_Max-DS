@@ -182,10 +182,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <!-- 图标11（书架） -->
-                <!-- 图标12（墨滴） -->
-                <!-- 图标13（印鉴） -->
-                <!-- 主界面 -->
+        <!-- 主界面 -->
         <activity
             android:name=".ui.main.MainActivity"
             android:alwaysRetainTaskState="true"
@@ -583,6 +580,20 @@
                 <category android:name="android.intent.category.DEFAULT" />
 
                 <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+        <!-- 系统分享导入：SEND 使用 EXTRA_STREAM / ClipData，不能附带 VIEW 的 URI 路径限制。 -->
+        <activity
+            android:name=".ui.association.SharedImportActivity"
+            android:configChanges="locale|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout"
+            android:exported="true"
+            android:label="@string/receiving_import_label"
+            android:theme="@style/AppTheme.Transparent">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <!-- 文件管理器可能把 JSON / JS 标为 octet-stream 或 */*；由正文识别类型。 -->
+                <data android:mimeType="*/*" />
             </intent-filter>
         </activity>
         <!-- 一键导入 -->

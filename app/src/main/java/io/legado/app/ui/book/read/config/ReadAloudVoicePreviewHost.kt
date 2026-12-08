@@ -28,33 +28,42 @@ import kotlinx.coroutines.CoroutineScope
 internal class ReadAloudVoicePreviewHost(
     val status: VoicePreviewStatus?,
     val preview: (TtsEngineSetting, TtsVoice?, String?) -> Unit,
+    val stop: () -> Unit,
 )
 
-/**
- * 创建试听宿主。
- *
- * 引擎固定取内置脚本引擎：蝶书当前只有脚本引擎实现 `synthesize`，
- * HTTP 规则的试听要走 AnalyzeUrl 那条完全不同的链路，不在本次范围内。
- * 内置引擎对象本身有进程内缓存（[TtsEngineStore.builtinEngine]），
- * 但读 assets 是同步 IO，所以只在组合首次建立时取一次，不放进默认参数。
- */
+/** 每个窗口持有一个试听播放器；引擎在点击时按同一选择键解析。 */
 @Composable
 internal fun rememberVoicePreviewHost(): ReadAloudVoicePreviewHost {
     val context = LocalContext.current
     val scope: CoroutineScope = rememberCoroutineScope()
-    val engine = remember { TtsEngineStore.builtinEngine() }
-    var status by remember(engine.id) { mutableStateOf<VoicePreviewStatus?>(null) }
-    val controller = remember(engine.id) {
+    var status by remember { mutableStateOf<VoicePreviewStatus?>(null) }
+    val controller = remember {
         TtsVoicePreviewController(context, scope) { next -> status = next }
     }
-    DisposableEffect(controller) {
-        onDispose { controller.release() }
-    }
-    return remember(controller, status, engine) {
-        ReadAloudVoicePreviewHost(status = status) { target, voice, text ->
+    DisposableEffect(controller) { onDispose { controller.release() } }
+    return remember(controller, status) {
+        ReadAloudVoicePreviewHost(status = status, preview = { target, voice, text ->
             controller.preview(engine = target, voice = voice, text = text)
+        }, stop = controller::stop)
+    }
+}
+
+/** 音色面板只持有选择键；脚本及 assets 读取在 IO 调度器完成。 */
+@Composable
+internal fun rememberPreviewEngine(key: String): TtsEngineSetting? {
+    var engine by remember(key) { mutableStateOf<TtsEngineSetting?>(null) }
+    androidx.compose.runtime.LaunchedEffect(key) {
+        try {
+            engine = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                TtsEngineStore.engineForKey(key)
+            }
+        } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+        catch (error: Exception) {
+            io.legado.app.constant.AppLog.put("AppTag.TtsVoicePreview: engine=$key", error)
+            engine = null
         }
     }
+    return engine
 }
 
 /**
@@ -69,6 +78,11 @@ internal fun TtsPickerVoice.toTtsVoice(): TtsVoice = TtsVoice(
     language = language,
     gender = gender,
     tags = tags,
+    style = style,
+    sampleText = sampleText,
+    extra = extraJson?.let { json ->
+        runCatching { io.legado.app.utils.GSON.fromJson(json, com.google.gson.JsonObject::class.java) }.getOrNull()
+    },
 )
 
 /** 试听身份键：与 [TtsVoicePreviewController.keyOf] 同源，面板用它判断哪一行在响。 */

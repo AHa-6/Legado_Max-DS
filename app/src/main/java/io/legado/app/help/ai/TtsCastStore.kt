@@ -77,6 +77,25 @@ object TtsCastStore {
         return next
     }
 
+    /** 手工修正姓名或别名时保留音色；旧姓名成为别名以兼容已有对白归因。 */
+    @Synchronized
+    fun editSpeaker(bookUrl: String, oldName: String?, name: String, aliases: List<String>): TtsCastConfig {
+        val cleanName = name.trim()
+        require(cleanName.isNotBlank()) { "角色名称不能为空" }
+        val current = get(bookUrl)
+        require(current.speakers.none { it.name == cleanName && it.name != oldName }) { "角色名称已存在" }
+        val previous = current.speakers.firstOrNull { it.name == oldName }
+        val nextSpeaker = (previous ?: TtsCastSpeaker(name = cleanName)).copy(
+            name = cleanName,
+            aliases = (aliases + listOfNotNull(oldName?.takeIf { it != cleanName }))
+                .map { it.trim() }.filter { it.isNotBlank() && it != cleanName }.distinct(),
+        )
+        val next = current.copy(speakers = if (previous == null) current.speakers + nextSpeaker
+            else current.speakers.map { if (it.name == oldName) nextSpeaker else it })
+        save(bookUrl, next)
+        return next
+    }
+
     @Synchronized
     fun setSpeakerVoice(bookUrl: String, speakerName: String, voiceId: String): TtsCastConfig {
         val current = get(bookUrl)

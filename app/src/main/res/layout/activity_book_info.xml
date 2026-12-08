@@ -51,11 +51,11 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content" />
 
-                        <!-- 72dp 与 BookInfoHeaderBottomPadding(80dp)联动，颜色只能运行时设置。 -->
+                        <!-- 8dp 与 BookInfoHeaderBottomPadding(16dp)联动，颜色只能运行时设置。 -->
                         <View
                             android:id="@+id/vw_backdrop_fade"
                             android:layout_width="match_parent"
-                            android:layout_height="72dp"
+                            android:layout_height="8dp"
                             android:layout_alignBottom="@id/compose_header"
                             android:importantForAccessibility="no" />
                     </RelativeLayout>
@@ -82,7 +82,7 @@
             </io.legado.app.ui.widget.NoChildScrollNestedScrollView>
         </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
-        <!-- 透明菜单宿主覆盖在滚动内容上：只有独立按钮有表面，不再绘制折叠白条。 -->
+        <!-- 隐藏的 ActionBar 兼容宿主；可见按钮全部由 Compose 顶部行提供。 -->
         <io.legado.app.ui.widget.TitleBar
             android:id="@+id/title_bar"
             android:layout_width="match_parent"
@@ -93,8 +93,16 @@
             app:elevation="0dp"
             app:fitStatusBar="false"
             app:liftOnScroll="false"
-            app:pillActionItems="true"
+            android:visibility="gone"
+            android:importantForAccessibility="noHideDescendants"
             app:skipTopBarConfig="true" />
+
+        <androidx.compose.ui.platform.ComposeView
+            android:id="@+id/compose_top_bar"
+            android:layout_width="match_parent"
+            android:layout_height="64dp"
+            android:layout_gravity="top"
+            android:background="@android:color/transparent" />
     </androidx.coordinatorlayout.widget.CoordinatorLayout>
 
     <LinearLayout

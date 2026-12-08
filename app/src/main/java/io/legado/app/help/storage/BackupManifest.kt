@@ -44,6 +44,8 @@ data class BackupManifest(
     val encrypted: Boolean = false,
     val entries: List<BackupManifestEntry> = emptyList(),
     val volumes: List<BackupManifestEntry> = emptyList(),
+    /** null 表示旧包/完整导出；恢复端据此保留被省略的本地敏感字段。 */
+    val sensitiveData: BackupSensitiveMetadata? = null,
 ) {
 
     fun findEntry(name: String): BackupManifestEntry? = entries.firstOrNull { it.name == name }
@@ -56,8 +58,10 @@ data class BackupManifest(
      * 用于云端增量判断——签名相同说明备份内容没有变化，可以跳过上传。
      */
     fun contentSignature(): String {
+        val omitted = sensitiveData?.omittedFields.orEmpty().sorted()
         val text = entries.sortedBy { it.name }
-            .joinToString("|") { "${it.name}:${it.size}:${it.crc32}" }
+            .joinToString("|") { "${it.name}:${it.size}:${it.crc32}" } +
+            if (omitted.isEmpty()) "" else "|sensitive:${omitted.joinToString(",")}"
         val digest = java.security.MessageDigest.getInstance("MD5")
             .digest(text.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }

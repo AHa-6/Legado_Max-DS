@@ -79,6 +79,7 @@ import io.legado.app.ui.widget.StableLiquidGlassView
 import io.legado.app.ui.widget.dialog.TextDialog
 import io.legado.app.ui.widget.text.BadgeView
 import io.legado.app.utils.isCreated
+import io.legado.app.utils.addPasswordVisibilityToggle
 import io.legado.app.utils.navigationBarHeight
 import io.legado.app.utils.observeEvent
 import io.legado.app.utils.setEdgeEffectColor
@@ -605,6 +606,7 @@ class MainActivity :
         alert(R.string.set_local_password, R.string.set_local_password_summary) {
             val editTextBinding = DialogEditTextBinding.inflate(layoutInflater).apply {
                 editView.hint = "password"
+                editView.addPasswordVisibilityToggle()
             }
             customView {
                 editTextBinding.root

@@ -941,6 +941,12 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
             appCtx.putPrefBoolean(PreferKey.bookInfoShowAuthorOtherWorks, value)
         }
 
+    var bookInfoFollowCoverColor: Boolean
+        get() = appCtx.getPrefBoolean(PreferKey.bookInfoFollowCoverColor, true)
+        set(value) {
+            appCtx.putPrefBoolean(PreferKey.bookInfoFollowCoverColor, value)
+        }
+
     var bookInfoShowBookTag: Boolean
         get() = appCtx.getPrefBoolean(PreferKey.bookInfoShowBookTag, true)
         set(value) {

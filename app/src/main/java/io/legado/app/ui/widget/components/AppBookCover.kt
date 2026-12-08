@@ -6,6 +6,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.text.TextPaint
+import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,6 +20,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +47,7 @@ import io.legado.app.ui.theme.AppDimens
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.utils.textHeight
 import io.legado.app.utils.toStringArray
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -116,6 +119,8 @@ fun AppBookCover(
      * 不设成必填：现有 10 余个调用点都不关心比例，加默认 null 可零改动接入。
      */
     onImageAspectRatio: ((Float) -> Unit)? = null,
+    /** 最终展示封面的自有小像素快照；仅需要取色的详情页启用，null 表示重置或无法采样。 */
+    onCoverPixelsChange: ((IntArray?) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     // 图集取图是"库查询 + 文件读取"（顺序模式还要回写缓存）：必须按取图身份记忆。
@@ -134,17 +139,21 @@ fun AppBookCover(
     val defaultCoverShown = !htmlCover && (realPath == null || useDefaultCover)
 
     var bounds by remember { mutableStateOf(IntSize.Zero) }
-    val requestKey = listOf(realPath, sourceOrigin, htmlCover, useDefaultCover, name, author)
-        .joinToString("|")
+    val placeholder = defaultCoverDrawable()
+    val requestKey = listOf(realPath, sourceOrigin, htmlCover, useDefaultCover,
+        name, author, galleryIdentity, loadOnlyWifi, placeholder)
     // 图集命中时 realPath 是图集里的图，失败后要退回的"真实封面"就是用户书源的封面地址
     val fallbackPath = coverPath?.takeIf { it.isNotBlank() && it != realPath }
     // 初值就是默认封面：与 View 版 placeholder(defaultDrawable) 一致，避免加载期间露出壁纸
     var drawable by remember(requestKey) { mutableStateOf(defaultCoverDrawable()) }
     var loadFailed by remember(requestKey) { mutableStateOf(false) }
 
-    LaunchedEffect(requestKey, bounds) {
+    val sampleCover = onCoverPixelsChange != null
+    val reportCoverPixels by rememberUpdatedState(onCoverPixelsChange)
+    LaunchedEffect(requestKey, bounds, sampleCover) {
         // 等控件测量出尺寸后再发请求，保证 override 的是真实显示尺寸
         if (bounds.width <= 0 || bounds.height <= 0) return@LaunchedEffect
+        reportCoverPixels?.invoke(null)
         val loaded = when {
             htmlCover -> htmlCoverDrawable(context, name.orEmpty(), author)
             useDefaultCover -> defaultCoverDrawable()
@@ -154,6 +163,7 @@ fun AppBookCover(
                 sourceOrigin = sourceOrigin,
                 loadOnlyWifi = loadOnlyWifi,
                 requestSize = bounds,
+                requireSoftware = sampleCover,
             ) ?: fallbackPath?.let {
                 // 取图优先级是"图集 → 真实图片 → HTML → 默认封面"，图集那张取不到时必须继续往下走，
                 // 否则图集文件缺失/损坏会表现为"整屏封面都退化成默认封面"
@@ -163,6 +173,7 @@ fun AppBookCover(
                     sourceOrigin = sourceOrigin,
                     loadOnlyWifi = loadOnlyWifi,
                     requestSize = bounds,
+                    requireSoftware = sampleCover,
                 )
             }
 
@@ -173,6 +184,9 @@ fun AppBookCover(
         drawable = shown
         startIfAnimatable(shown)
         loadFailed = loaded == null
+        // 所有最终展示分支都汇聚在这里：图集、HTML、真实图片、强制默认和失败回退。
+        // 只 blit 小图，不把 Glide 的 Drawable / Bitmap 交给后台量化。
+        if (sampleCover) reportCoverPixels?.invoke(shown?.snapshotCoverPixels())
         // 回报真实封面的宽高比（问题 #6 的「照抄 md3」项）：
         // 只有「真实图片加载成功」才回报 —— 默认封面 / HTML 模板 / 回退默认封面
         // 的比例由模板决定，报上去会让详情页按模板比例撑高封面框。
@@ -319,10 +333,12 @@ internal suspend fun loadCoverDrawable(
     loadOnlyWifi: Boolean,
     requestSize: IntSize,
     centerCrop: Boolean = true,
+    requireSoftware: Boolean = false,
 ): Drawable? {
     repeat(COVER_LOAD_ATTEMPTS) { attempt ->
         val loaded = withTimeoutOrNull(COVER_LOAD_TIMEOUT_MS) {
-            loadCoverDrawableOnce(context, path, sourceOrigin, loadOnlyWifi, requestSize, centerCrop)
+            loadCoverDrawableOnce(context, path, sourceOrigin, loadOnlyWifi, requestSize,
+                centerCrop, requireSoftware)
         }
         if (loaded != null) return loaded
         if (attempt < COVER_LOAD_ATTEMPTS - 1) delay(COVER_LOAD_RETRY_DELAY_MS)
@@ -338,6 +354,7 @@ private suspend fun loadCoverDrawableOnce(
     loadOnlyWifi: Boolean,
     requestSize: IntSize,
     centerCrop: Boolean,
+    requireSoftware: Boolean,
 ): Drawable? = suspendCancellableCoroutine { cont ->
     // 先在协程存活时取到 RequestManager：取消回调里 Activity 可能已 destroy，
     // 那时再 Glide.with(context) 会抛 "You cannot start a load for a destroyed activity"
@@ -362,6 +379,7 @@ private suspend fun loadCoverDrawableOnce(
         runCatching { requestManager.clear(target) }
     }
     var options = RequestOptions().set(OkHttpModelLoader.loadOnlyWifiOption, loadOnlyWifi)
+    if (requireSoftware) options = options.disallowHardwareConfig()
     if (sourceOrigin != null) {
         options = options.set(OkHttpModelLoader.sourceOriginOption, sourceOrigin)
     }
@@ -387,9 +405,14 @@ private fun defaultCoverDrawable(): Drawable? = runCatching { BookCover.defaultD
 
 /** HTML 模板封面渲染成位图后包成 Drawable，与真实封面走同一条绘制链路 */
 private suspend fun htmlCoverDrawable(context: Context, name: String, author: String?): Drawable? =
-    runCatching { HtmlCoverRenderer.load(name, author) }
-        .getOrNull()
-        ?.let { BitmapDrawable(context.resources, it) }
+    try {
+        HtmlCoverRenderer.load(name, author)?.let { BitmapDrawable(context.resources, it) }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Log.w("AppTag.BookCover", "HTML cover failed: ${error.javaClass.simpleName}")
+        null
+    }
 
 // ── 预览（navigation-preview.md §10.1 强制）────────────────────────────────
 

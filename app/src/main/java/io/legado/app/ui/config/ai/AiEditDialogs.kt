@@ -8,6 +8,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -29,6 +32,7 @@ import io.legado.app.data.entities.ai.AiProviderConfig
 import io.legado.app.ui.config.widget.ConfigEditDialogFrame
 import io.legado.app.ui.theme.AppDimens
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.painterResource
 
 /**
  * 供应商编辑弹窗。
@@ -95,16 +99,19 @@ fun AiProviderEditDialog(
             },
             keyboardType = KeyboardType.Password,
             trailing = {
-                Text(
-                    text = stringResource(
-                        if (keyVisible) R.string.ai_key_hide else R.string.ai_key_show
-                    ),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .padding(horizontal = 8.dp, vertical = 12.dp)
-                        .clickableText { keyVisible = !keyVisible },
-                )
+                IconButton(
+                    onClick = { keyVisible = !keyVisible },
+                    modifier = Modifier.minimumInteractiveComponentSize(),
+                ) {
+                    Icon(
+                        painter = painterResource(
+                            if (keyVisible) R.drawable.ic_visibility else R.drawable.ic_visibility_off
+                        ),
+                        contentDescription = stringResource(
+                            if (keyVisible) R.string.sensitive_text_hide else R.string.sensitive_text_show
+                        ),
+                    )
+                }
             },
         )
         AiTextField(
@@ -306,8 +313,7 @@ internal fun AiSwitchRow(
 /**
  * 只做点击、不画涟漪的最小封装。
  *
- * 这里不用 `Modifier.clickable` 是因为表单里的文字按钮（如「显示」）
- * 不需要涟漪，涟漪反而会把输入框的边框衬得脏。
+ * 用于表单开关行，避免整行的涟漪与右侧 Switch 的反馈叠加。
  */
 @Composable
 internal fun Modifier.clickableText(onClick: () -> Unit): Modifier {

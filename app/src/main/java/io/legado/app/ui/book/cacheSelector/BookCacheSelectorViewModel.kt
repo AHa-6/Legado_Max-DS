@@ -3,7 +3,9 @@ package io.legado.app.ui.book.cacheSelector
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.documentfile.provider.DocumentFile
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import io.legado.app.base.BaseViewModel
 import io.legado.app.data.appDb
@@ -12,7 +14,11 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookGroup
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.BookTagHelper
+import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.storage.BookCacheIndex
+import io.legado.app.help.storage.BackupManifest
+import io.legado.app.help.storage.BackupSensitiveData
+import io.legado.app.help.storage.BackupSelectorConfig
 import io.legado.app.help.storage.BookCacheSelectorConfig
 import io.legado.app.help.storage.ChapterCacheInfo
 import io.legado.app.utils.ConvertUtils
@@ -20,15 +26,26 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.compress.ZipUtils
 import io.legado.app.utils.createFolderIfNotExist
 import io.legado.app.utils.isContentScheme
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import splitties.init.appCtx
 import java.io.File
@@ -45,13 +62,6 @@ data class BookCacheItem(
 
 // 缓存索引数据类（BookCacheIndex / ChapterCacheInfo）统一在 io.legado.app.help.storage 中定义，
 // 此处不再重复声明，避免两份定义字段不一致导致备份/恢复解析失败
-
-sealed class BookCacheSelectorUiState {
-    object Loading : BookCacheSelectorUiState()
-    data class Exporting(val message: String) : BookCacheSelectorUiState()
-    object Idle : BookCacheSelectorUiState()
-    data class Error(val message: String) : BookCacheSelectorUiState()
-}
 
 /** 分组筛选里的「未分组」哨兵。真实分组 id 都是非负位掩码，MIN_VALUE 不会撞上。 */
 internal const val GROUP_FILTER_NONE = Long.MIN_VALUE
@@ -91,10 +101,27 @@ internal fun filterBookCacheItems(
     }
 }
 
-class BookCacheSelectorViewModel(application: Application) : BaseViewModel(application) {
+/** 沿用 BaseViewModel 的协程与原选择配置，只提升可恢复的页面状态。 */
+class BookCacheSelectorViewModel(
+    application: Application,
+    private val savedStateHandle: SavedStateHandle
+) : BaseViewModel(application) {
+
+    private companion object {
+        const val TAG = "AppTag.BookCacheSelector"
+    }
+
+    // 保存成功会导致退出页面，使用不丢失的关键事件，Activity 在 STARTED 时消费。
+    private val selectionSavedChannel = Channel<Unit>(Channel.UNLIMITED)
+    val selectionSaved = selectionSavedChannel.receiveAsFlow()
+    private var exportTask: Coroutine<Unit>? = null
 
     private val _uiState = MutableStateFlow<BookCacheSelectorUiState>(BookCacheSelectorUiState.Loading)
-    val uiState: StateFlow<BookCacheSelectorUiState> = _uiState.asStateFlow()
+    private val _groupLoadFailed = MutableStateFlow(false)
+    private val _groupRefresh = MutableStateFlow(0L)
+    val uiState: StateFlow<BookCacheSelectorUiState> = combine(_uiState, _groupLoadFailed) { state, failed ->
+        if (failed && state.canEditSelection) BookCacheSelectorUiState.Error(BookCacheOperation.Load) else state
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BookCacheSelectorUiState.Loading)
 
     private val _bookItems = MutableStateFlow<List<BookCacheItem>>(emptyList())
     val bookItems: StateFlow<List<BookCacheItem>> = _bookItems.asStateFlow()
@@ -110,12 +137,10 @@ class BookCacheSelectorViewModel(application: Application) : BaseViewModel(appli
     // 里每本书的体积都要对缓存目录做一次统计，为切个筛选重跑那套 IO 完全不划算。
 
     /** 选中分组：null = 全部，[GROUP_FILTER_NONE] = 未分组，其余为具体分组的位掩码。 */
-    private val _selectedGroupId = MutableStateFlow<Long?>(null)
-    val selectedGroupId: StateFlow<Long?> = _selectedGroupId.asStateFlow()
+    val selectedGroupId: StateFlow<Long?> = savedStateHandle.getStateFlow("bcs.group", null)
 
     /** 选中标签：null = 全部标签。 */
-    private val _selectedTag = MutableStateFlow<String?>(null)
-    val selectedTag: StateFlow<String?> = _selectedTag.asStateFlow()
+    val selectedTag: StateFlow<String?> = savedStateHandle.getStateFlow("bcs.tag", null)
 
     /**
      * 可供筛选的用户分组。
@@ -124,8 +149,21 @@ class BookCacheSelectorViewModel(application: Application) : BaseViewModel(appli
      * 这里只留 `groupId > 0`——0 号行不是位掩码分组，`book.group and 0` 恒为 0，
      * 选中它只会得到空列表，摆出来是死芯片。
      */
-    val groupFilters: StateFlow<List<BookGroup>> = appDb.bookGroupDao.flowSelect()
-        .map { groups -> groups.filter { it.groupId > 0 && it.groupName.isNotBlank() } }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val groupFilters: StateFlow<List<BookGroup>> = _groupRefresh
+        .flatMapLatest {
+            appDb.bookGroupDao.flowSelect()
+                .map { groups ->
+                    _groupLoadFailed.value = false
+                    groups.filter { it.groupId > 0 && it.groupName.isNotBlank() }
+                }
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    Log.e(TAG, "Unable to observe cache groups", error)
+                    _groupLoadFailed.value = true
+                    emit(emptyList())
+                }
+        }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     /** 全部用户分组的位掩码，判定「未分组」用。 */
@@ -157,11 +195,11 @@ class BookCacheSelectorViewModel(application: Application) : BaseViewModel(appli
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     fun selectGroup(groupId: Long?) {
-        _selectedGroupId.value = groupId
+        savedStateHandle["bcs.group"] = groupId
     }
 
     fun selectTag(tag: String?) {
-        _selectedTag.value = tag
+        savedStateHandle["bcs.tag"] = tag
     }
 
     init {
@@ -169,8 +207,11 @@ class BookCacheSelectorViewModel(application: Application) : BaseViewModel(appli
     }
 
     fun loadBooks() {
+        if (_uiState.value is BookCacheSelectorUiState.Exporting ||
+            _uiState.value is BookCacheSelectorUiState.Saving) return
+        _uiState.value = BookCacheSelectorUiState.Loading
+        _groupRefresh.update { it + 1 }
         execute {
-            _uiState.value = BookCacheSelectorUiState.Loading
             try {
                 val books = withContext(Dispatchers.IO) {
                     BookCacheSelectorConfig.getBooksWithCache()
@@ -191,13 +232,17 @@ class BookCacheSelectorViewModel(application: Application) : BaseViewModel(appli
                 _bookItems.value = items
                 updateSelectionSummary()
                 _uiState.value = BookCacheSelectorUiState.Idle
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                _uiState.value = BookCacheSelectorUiState.Idle
+                Log.e(TAG, "Unable to load cache selection", e)
+                _uiState.value = BookCacheSelectorUiState.Error(BookCacheOperation.Load)
             }
         }
     }
 
     fun toggleSelect(book: Book) {
+        if (!_uiState.value.canEditSelection || _groupLoadFailed.value) return
         val current = _bookItems.value.toMutableList()
         val index = current.indexOfFirst { it.book.bookUrl == book.bookUrl }
         if (index == -1) return
@@ -211,6 +256,7 @@ class BookCacheSelectorViewModel(application: Application) : BaseViewModel(appli
     }
 
     fun selectAll() {
+        if (!_uiState.value.canEditSelection || _groupLoadFailed.value) return
         val current = _bookItems.value.map { item ->
             BookCacheSelectorConfig.setSelected(item.book, true)
             item.copy(isSelected = true)
@@ -220,6 +266,7 @@ class BookCacheSelectorViewModel(application: Application) : BaseViewModel(appli
     }
 
     fun selectBooks(books: List<Book>) {
+        if (!_uiState.value.canEditSelection || _groupLoadFailed.value) return
         val bookUrls = books.map { it.bookUrl }.toHashSet()
         if (bookUrls.isEmpty()) return
         val current = _bookItems.value.map { item ->
@@ -235,6 +282,7 @@ class BookCacheSelectorViewModel(application: Application) : BaseViewModel(appli
     }
 
     fun deselectAll() {
+        if (!_uiState.value.canEditSelection || _groupLoadFailed.value) return
         val current = _bookItems.value.map { item ->
             BookCacheSelectorConfig.setSelected(item.book, false)
             item.copy(isSelected = false)
@@ -244,6 +292,7 @@ class BookCacheSelectorViewModel(application: Application) : BaseViewModel(appli
     }
 
     fun deselectBooks(books: List<Book>) {
+        if (!_uiState.value.canEditSelection || _groupLoadFailed.value) return
         val bookUrls = books.map { it.bookUrl }.toHashSet()
         if (bookUrls.isEmpty()) return
         val current = _bookItems.value.map { item ->
@@ -267,129 +316,207 @@ class BookCacheSelectorViewModel(application: Application) : BaseViewModel(appli
     }
 
     fun saveSelection() {
-        BookCacheSelectorConfig.save()
+        if (!_uiState.value.canEditSelection || _groupLoadFailed.value) return
+        _uiState.value = BookCacheSelectorUiState.Saving
+        execute {
+            try {
+                // 空集合必须照常写回，保留原配置格式与选择 key。
+                BookCacheSelectorConfig.save()
+                _uiState.value = BookCacheSelectorUiState.Idle
+                selectionSavedChannel.send(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to save cache selection", e)
+                _uiState.value = BookCacheSelectorUiState.Error(BookCacheOperation.Save)
+            }
+        }
+    }
+
+    fun dismissMessage() {
+        if (_uiState.value is BookCacheSelectorUiState.ExportComplete) {
+            _uiState.value = BookCacheSelectorUiState.Idle
+        }
+    }
+
+    fun cancelExport() {
+        val task = exportTask ?: return
+        _uiState.update { current ->
+            if (current is BookCacheSelectorUiState.Exporting) current.copy(isCancelling = true) else current
+        }
+        task.cancel()
+    }
+
+    private fun updateExportProgress(state: BookCacheSelectorUiState.Exporting) {
+        // 阻塞文件操作结束前可能还收到阶段更新，保留取消中状态到实际收尾结束。
+        _uiState.update { current ->
+            if (current is BookCacheSelectorUiState.Exporting && current.isCancelling) current else state
+        }
     }
 
     fun exportSelectedBooks(context: Context, targetUri: Uri) {
-        execute {
-            _uiState.value = BookCacheSelectorUiState.Exporting("准备导出...")
-
-            val selectedBooks = BookCacheSelectorConfig.getSelectedBooks()
-            if (selectedBooks.isEmpty()) {
-                _uiState.value = BookCacheSelectorUiState.Idle
-                return@execute
-            }
-
-            val cacheDir = File(BookHelp.cachePath)
-            if (!cacheDir.exists()) {
-                _uiState.value = BookCacheSelectorUiState.Idle
-                return@execute
-            }
-
-            val timestamp = LocalDateTime.now().format(
-                DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
-            )
-            val zipName = "书籍缓存${timestamp}.zip"
-
-            // 临时目录：先拷贝缓存文件 + 索引，再打包
-            val tempDir = File(appCtx.cacheDir, "book_cache_export")
-                .createFolderIfNotExist()
-
+        if (!_uiState.value.canEditSelection || _groupLoadFailed.value || _selectedCount.value == 0) return
+        _uiState.value = BookCacheSelectorUiState.Exporting()
+        val exportContext = context.applicationContext
+        // Lazy 确保句柄和完成监听先赋值；任务未进入 block 就取消时也能恢复页面。
+        var completionState: BookCacheSelectorUiState = BookCacheSelectorUiState.Idle
+        val task = execute(start = CoroutineStart.LAZY) {
             try {
-                val bookCacheIndexList = mutableListOf<BookCacheIndex>()
-                val bookCacheBooks = mutableListOf<Book>()
-                val allChapters = mutableListOf<BookChapter>()
-                val zipSources = mutableListOf<File>()
-                // book_cache 子目录
-                val tempCacheDir = File(tempDir, "book_cache").createFolderIfNotExist()
+                currentCoroutineContext().ensureActive()
+                val selectedBooks = BookCacheSelectorConfig.getSelectedBooks()
+                check(selectedBooks.isNotEmpty()) { "No cached books selected" }
 
-                selectedBooks.forEachIndexed { index, book ->
-                    _uiState.value = BookCacheSelectorUiState.Exporting(
-                        "导出中 (${index + 1}/${selectedBooks.size}): ${book.name}"
-                    )
+                val cacheDir = File(BookHelp.cachePath)
+                check(cacheDir.isDirectory) { "Cache folder unavailable" }
 
-                    try {
-                        val folderName = book.getFolderName()
-                        val bookFolder = File(cacheDir, folderName)
-                        if (!bookFolder.exists() || !bookFolder.isDirectory) return@forEachIndexed
+                val timestamp = LocalDateTime.now().format(
+                    DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
+                )
+                val zipName = "书籍缓存${timestamp}.zip"
 
-                        val chapterList = appDb.bookChapterDao.getChapterList(book.bookUrl)
-                        val chapterMap = chapterList.associateBy { it.index }
-                        allChapters.addAll(chapterList)
+                // 临时目录：先拷贝缓存文件 + 索引，再打包
+                val tempDir = File(appCtx.cacheDir, "book_cache_export")
+                    .createFolderIfNotExist()
 
-                        val chapterCacheInfos = mutableListOf<ChapterCacheInfo>()
-                        bookFolder.listFiles()?.forEach { file ->
-                            if (file.isFile && file.name.endsWith(".nb")) {
-                                parseChapterFileName(file.name, chapterMap)?.let {
-                                    chapterCacheInfos.add(it)
+                try {
+                    val bookCacheIndexList = mutableListOf<BookCacheIndex>()
+                    val bookCacheBooks = mutableListOf<Book>()
+                    val allChapters = mutableListOf<BookChapter>()
+                    val zipSources = mutableListOf<File>()
+                    // book_cache 子目录
+                    val tempCacheDir = File(tempDir, "book_cache").createFolderIfNotExist()
+
+                    selectedBooks.forEachIndexed { index, book ->
+                        currentCoroutineContext().ensureActive()
+                        updateExportProgress(BookCacheSelectorUiState.Exporting(
+                            stage = BookCacheExportStage.Copying,
+                            current = index + 1,
+                            total = selectedBooks.size,
+                            bookName = book.name
+                        ))
+
+                        try {
+                            val folderName = book.getFolderName()
+                            val bookFolder = File(cacheDir, folderName)
+                            if (!bookFolder.exists() || !bookFolder.isDirectory) return@forEachIndexed
+
+                            val chapterList = appDb.bookChapterDao.getChapterList(book.bookUrl)
+                            val chapterMap = chapterList.associateBy { it.index }
+                            allChapters.addAll(chapterList)
+
+                            val chapterCacheInfos = mutableListOf<ChapterCacheInfo>()
+                            bookFolder.listFiles()?.forEach { file ->
+                                if (file.isFile && file.name.endsWith(".nb")) {
+                                    parseChapterFileName(file.name, chapterMap)?.let {
+                                        chapterCacheInfos.add(it)
+                                    }
                                 }
                             }
-                        }
 
-                        bookCacheIndexList.add(
-                            BookCacheIndex(
-                                bookUrl = book.bookUrl,
-                                bookName = book.name,
-                                author = book.author ?: "",
-                                folderName = folderName,
-                                chapters = chapterCacheInfos.sortedBy { it.index }
+                            bookCacheIndexList.add(
+                                BookCacheIndex(
+                                    bookUrl = book.bookUrl,
+                                    bookName = book.name,
+                                    author = book.author ?: "",
+                                    folderName = folderName,
+                                    chapters = chapterCacheInfos.sortedBy { it.index }
+                                )
                             )
-                        )
 
-                        // 拷贝到临时目录
-                        val targetBookDir = File(tempCacheDir, folderName)
-                            .createFolderIfNotExist()
-                        bookFolder.copyRecursively(targetBookDir, overwrite = true)
-                        bookCacheBooks.add(book)
-                    } catch (e: Exception) {
-                        e.printStackTrace()
+                            // 拷贝到临时目录
+                            val targetBookDir = File(tempCacheDir, folderName)
+                                .createFolderIfNotExist()
+                            bookFolder.copyRecursively(targetBookDir, overwrite = true)
+                            bookCacheBooks.add(book)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            // 单本失败也反馈失败，不能打包不完整副本后报成功。
+                            throw e
+                        }
                     }
+
+                    // 写索引文件到临时目录
+                    if (tempCacheDir.exists()) {
+                        zipSources.add(tempCacheDir)
+                    }
+
+                    if (bookCacheIndexList.isNotEmpty()) {
+                        val indexFile = File(tempDir, "bookCacheIndex.json")
+                        indexFile.writeText(GSON.toJson(bookCacheIndexList))
+                        zipSources.add(indexFile)
+                        val booksFile = File(tempDir, "bookCacheBooks.json")
+                        booksFile.writeText(GSON.toJson(bookCacheBooks))
+                        zipSources.add(booksFile)
+                    }
+                    if (allChapters.isNotEmpty()) {
+                        val chapterFile = File(tempDir, "bookChapterCache.json")
+                        chapterFile.writeText(GSON.toJson(allChapters))
+                        zipSources.add(chapterFile)
+                    }
+
+                    // 打包为 zip
+                    currentCoroutineContext().ensureActive()
+                    check(bookCacheBooks.size == selectedBooks.size) { "Selected cache is no longer available" }
+                    updateExportProgress(BookCacheSelectorUiState.Exporting(stage = BookCacheExportStage.Packing))
+                    // 独立本地导出沿用本地目标的变量选择；只过滤已写入的副本。
+                    val sensitive = BackupSelectorConfig.getSensitiveSelection(
+                        BackupSelectorConfig.Scope.Local,
+                    ).copy(includeCredentials = true, includeSourceVariables = true)
+                    BackupSensitiveData.filterExportDirectory(tempDir, sensitive)
+                    BackupSensitiveData.metadata(sensitive)?.let { metadata ->
+                        val manifest = BackupManifest(
+                            createdAt = System.currentTimeMillis(),
+                            scope = "local",
+                            entries = zipSources.map { file ->
+                                if (file.isDirectory) BackupManifest.dirEntry(file.name, file)
+                                else BackupManifest.fileEntry(file.name, BackupManifest.KIND_DB, file)
+                            },
+                            sensitiveData = metadata,
+                        )
+                        val manifestFile = File(tempDir, BackupManifest.FILE_NAME)
+                        BackupManifest.write(manifestFile, manifest)
+                        zipSources.add(manifestFile)
+                    }
+                    val tempZip = File(tempDir, zipName)
+                    ZipUtils.zipFiles(zipSources, tempZip)
+
+                    // 写入目标位置
+                    currentCoroutineContext().ensureActive()
+                    updateExportProgress(BookCacheSelectorUiState.Exporting(stage = BookCacheExportStage.Writing))
+                    writeZipToTarget(exportContext, targetUri, tempZip, zipName)
+                    currentCoroutineContext().ensureActive()
+                } finally {
+                    tempDir.deleteRecursively()
                 }
 
-                // 写索引文件到临时目录
-                if (tempCacheDir.exists()) {
-                    zipSources.add(tempCacheDir)
-                }
-
-                if (bookCacheIndexList.isNotEmpty()) {
-                    val indexFile = File(tempDir, "bookCacheIndex.json")
-                    indexFile.writeText(GSON.toJson(bookCacheIndexList))
-                    zipSources.add(indexFile)
-                    val booksFile = File(tempDir, "bookCacheBooks.json")
-                    booksFile.writeText(GSON.toJson(bookCacheBooks))
-                    zipSources.add(booksFile)
-                }
-                if (allChapters.isNotEmpty()) {
-                    val chapterFile = File(tempDir, "bookChapterCache.json")
-                    chapterFile.writeText(GSON.toJson(allChapters))
-                    zipSources.add(chapterFile)
-                }
-
-                // 打包为 zip
-                _uiState.value = BookCacheSelectorUiState.Exporting("正在打包...")
-                val tempZip = File(tempDir, zipName)
-                ZipUtils.zipFiles(zipSources, tempZip)
-
-                // 写入目标位置
-                _uiState.value = BookCacheSelectorUiState.Exporting("正在写入文件...")
-                writeZipToTarget(context, targetUri, tempZip, zipName)
-            } finally {
-                tempDir.deleteRecursively()
+                completionState = BookCacheSelectorUiState.ExportComplete
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Unable to export selected caches", e)
+                completionState = BookCacheSelectorUiState.Error(BookCacheOperation.Export)
             }
-
-            _uiState.value = BookCacheSelectorUiState.Idle
         }
+        exportTask = task
+        task.invokeOnCompletion { cause ->
+            if (exportTask === task) {
+                exportTask = null
+                _uiState.value = if (cause is CancellationException) BookCacheSelectorUiState.Idle else completionState
+            }
+        }
+        task.start()
     }
 
     private fun writeZipToTarget(
         context: Context, targetUri: Uri, zipFile: File, zipName: String
     ) {
         if (targetUri.isContentScheme()) {
-            val targetDir = DocumentFile.fromTreeUri(context, targetUri)!!
+            val targetDir = requireNotNull(DocumentFile.fromTreeUri(context, targetUri))
             val docFile = targetDir.findFile(zipName)
                 ?: targetDir.createFile("application/zip", zipName)
-                ?: return
-            context.contentResolver.openOutputStream(docFile.uri)!!.use { output ->
+                ?: error("Unable to create exported ZIP")
+            requireNotNull(context.contentResolver.openOutputStream(docFile.uri)).use { output ->
                 zipFile.inputStream().use { input ->
                     input.copyTo(output)
                 }
@@ -428,29 +555,27 @@ class BookCacheSelectorViewModel(application: Application) : BaseViewModel(appli
         _totalSelectedSize.value = selected.sumOf { it.cacheSize }
     }
 
-    private fun calculateBookCacheSize(book: Book): Long {
+    private suspend fun calculateBookCacheSize(book: Book): Long {
         val cacheDir = File(BookHelp.cachePath, book.getFolderName())
         return calculateDirSize(cacheDir)
     }
 
-    private fun calculateDirSize(dir: File): Long {
+    private suspend fun calculateDirSize(dir: File): Long {
         if (!dir.exists()) return 0L
         var size = 0L
-        try {
-            val stack = ArrayDeque<File>()
-            stack.addLast(dir)
-            while (stack.isNotEmpty()) {
-                val current = stack.removeLast()
-                current.listFiles()?.forEach { file: File ->
-                    if (file.isFile) {
-                        size += file.length()
-                    } else if (file.isDirectory) {
-                        stack.addLast(file)
-                    }
+        val stack = ArrayDeque<File>()
+        stack.addLast(dir)
+        while (stack.isNotEmpty()) {
+            currentCoroutineContext().ensureActive()
+            val current = stack.removeLast()
+            val files = current.listFiles() ?: error("Cache directory is not readable")
+            files.forEach { file ->
+                if (file.isFile) {
+                    size += file.length()
+                } else if (file.isDirectory) {
+                    stack.addLast(file)
                 }
             }
-        } catch (e: Exception) {
-            // ignore
         }
         return size
     }

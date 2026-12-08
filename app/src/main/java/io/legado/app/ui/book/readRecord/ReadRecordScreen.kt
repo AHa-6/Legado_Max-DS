@@ -31,6 +31,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.legado.app.R
 import io.legado.app.data.entities.readRecord.ReadRecord
@@ -69,9 +70,10 @@ fun ReadRecordScreen(
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val state by viewModel.uiState.collectAsState()
-    val displayMode by viewModel.displayMode.collectAsState()
-    val enableReadRecord by viewModel.enableReadRecord.collectAsState()
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val achievementState by viewModel.achievementState.collectAsStateWithLifecycle()
+    val displayMode by viewModel.displayMode.collectAsStateWithLifecycle()
+    val enableReadRecord by viewModel.enableReadRecord.collectAsStateWithLifecycle()
     var showSearch by remember { mutableStateOf(false) }
     var showCalendar by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -376,49 +378,30 @@ fun ReadRecordScreen(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-            } else if (
-                (displayMode == DisplayMode.AGGREGATE && state.groupedRecords.isEmpty()) ||
-                (displayMode == DisplayMode.TIMELINE && state.timelineRecords.isEmpty()) ||
-                (displayMode == DisplayMode.LATEST && state.latestRecords.isEmpty()) ||
-                (displayMode == DisplayMode.READ_TIME && state.readTimeRecords.isEmpty())
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Default.MenuBook,
-                            contentDescription = null,
-                            modifier = Modifier.size(64.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Text(
-                            text = stringResource(R.string.rr_no_records),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
             } else {
+                val recordsEmpty = when (displayMode) {
+                    DisplayMode.AGGREGATE -> state.groupedRecords.isEmpty()
+                    DisplayMode.TIMELINE -> state.timelineRecords.isEmpty()
+                    DisplayMode.LATEST -> state.latestRecords.isEmpty()
+                    DisplayMode.READ_TIME -> state.readTimeRecords.isEmpty()
+                }
                 LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(top = 8.dp, bottom = 8.dp + navigationBarBottomInset),
                 ) {
-                    item {
+                    item(key = "achievement-summary") {
                         SummaryCard(
-                            totalReadTime = state.totalReadTime,
-                            todayReadTime = state.todayReadTime,
-                            monthReadTime = state.monthReadTime,
-                            activeDays = state.activeDays,
-                            currentStreak = state.currentStreak,
-                            longestStreak = state.longestStreak,
-                            bookCount = state.latestRecords.size,
+                            totalReadTime = achievementState.totalReadTime,
+                            records = achievementState.latestRecords,
+                            coverProvider = { record ->
+                                viewModel.getBookCover(record.bookName, record.bookAuthor)
+                            },
                             onClick = { context.startActivity<ReadAchievementActivity>() }
                         )
                     }
-
+                    if (recordsEmpty) {
+                        item(key = "records-empty") { RecordListEmptyState() }
+                    } else {
                     RecordListContent(
                         displayMode = displayMode,
                         state = state,
@@ -437,6 +420,7 @@ fun ReadRecordScreen(
                             showMergeDialog = true
                         },
                     )
+                    }
                 }
             }
 
@@ -468,6 +452,26 @@ fun ReadRecordScreen(
             onDateSelected = { viewModel.setSelectedDate(it) },
             onModeChanged = { heatmapMode = it },
             onDismiss = { showCalendar = false },
+        )
+    }
+}
+
+@Composable
+private fun RecordListEmptyState() {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            Icons.Default.MenuBook, contentDescription = null,
+            modifier = Modifier.size(64.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            stringResource(R.string.rr_no_records),
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 }

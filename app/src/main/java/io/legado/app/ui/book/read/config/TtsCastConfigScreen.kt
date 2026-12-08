@@ -1,36 +1,19 @@
 package io.legado.app.ui.book.read.config
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Button
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import io.legado.app.R
-import io.legado.app.domain.model.TtsPickerSpeakerKind
-import io.legado.app.domain.model.TtsPickerEngineKind
-import io.legado.app.help.tts.TtsEngineStore
+import io.legado.app.domain.model.*
 import io.legado.app.ui.theme.AppDimens
 
 internal class TtsEnginePickerCastActions(
@@ -49,125 +32,142 @@ internal class TtsEnginePickerCastActions(
     val onClear: () -> Unit,
     val onApply: () -> Unit,
     val onRetry: () -> Unit,
+    val onEditSpeaker: (String?) -> Unit,
+    val onSpeakerEditor: (TtsSpeakerEditorState?) -> Unit,
+    val onSaveSpeaker: () -> Unit,
 )
 
-/** NG 式角色名册与默认音色分区；所有 Store/DB/分析调用都由状态持有者负责。 */
+/** 参考 NG 的角色名册：角色、默认音色、AI 分配分区展示，关掉多人仍能配音。 */
 @Composable
-internal fun TtsCastConfigScreen(
-    castState: TtsEnginePickerCastState,
-    actions: TtsEnginePickerCastActions,
-) {
+internal fun TtsCastConfigScreen(castState: TtsEnginePickerCastState, actions: TtsEnginePickerCastActions) {
+    var tab by rememberSaveable { mutableStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     val cast = castState.cast
     val editable = !castState.loading && !castState.busy && !castState.analyzing
-    // 试听宿主挂在屏幕根上：面板会被切来切去，播放状态必须活在更外层
-    val previewHost = rememberVoicePreviewHost()
-    val previewEngine = remember { TtsEngineStore.builtinEngine() }
-    val speakers = remember(cast.speakers, query) {
-        cast.speakers.filter { query.isBlank() || it.name.contains(query.trim(), true) ||
-            it.aliases.any { name -> name.contains(query.trim(), true) } }
+    val supportsCast = castState.kind != TtsPickerEngineKind.SYSTEM
+    val preview = rememberVoicePreviewHost()
+    val engine = rememberPreviewEngine(castState.engineKey)
+    DisposableEffect(castState.engineKey, castState.voiceTarget) { onDispose { preview.stop() } }
+    BackHandler(castState.voiceTarget != null || castState.clearConfirmation || castState.speakerEditor != null) {
+        actions.onVoiceTarget(null); actions.onClearConfirm(false); actions.onSpeakerEditor(null)
     }
-    BackHandler(castState.voiceTarget != null || castState.clearConfirmation) {
-        actions.onVoiceTarget(null)
-        actions.onClearConfirm(false)
+    if (castState.clearConfirmation) {
+        AlertDialog(onDismissRequest = { actions.onClearConfirm(false) },
+            title = { Text(stringResource(R.string.tts_cast_clear)) },
+            text = { Text(stringResource(R.string.tts_cast_clear_confirm_message)) },
+            confirmButton = { TextButton(onClick = actions.onClear, enabled = editable) {
+                Text(stringResource(R.string.tts_cast_clear))
+            } }, dismissButton = { TextButton(onClick = { actions.onClearConfirm(false) }) {
+                Text(stringResource(R.string.cancel))
+            } })
     }
-    when {
-        castState.voiceTarget != null -> {
-            val target = castState.voiceTarget
-            val voiceId = target.speaker?.let { cast.speaker(it)?.voiceId }
-                ?: target.kind?.let { cast.fallbackVoice(it) }.orEmpty()
-            TtsEnginePickerVoicePanel(
-                voices = if (castState.kind == TtsPickerEngineKind.BUILTIN ||
-                    castState.kind == TtsPickerEngineKind.SCRIPT
-                ) castState.voices else emptyList(),
-                selectedVoiceId = voiceId,
-                onSelect = actions.onSaveVoice,
-                onBack = { actions.onVoiceTarget(null) },
-                previewStatus = previewHost.status,
-                previewKeyOf = { voice -> previewKeyOf(previewEngine, voice) },
-                onPreview = { voice -> previewHost.preview(previewEngine, voice.toTtsVoice(), null) },
-            )
-        }
-        castState.clearConfirmation -> {
-            Column(verticalArrangement = Arrangement.spacedBy(AppDimens.cardSpacing)) {
-                Text(stringResource(R.string.tts_cast_clear_confirm_message), style = MaterialTheme.typography.bodyMedium)
-                TextButton(onClick = { actions.onClearConfirm(false) }) { Text(stringResource(R.string.cancel)) }
-                Button(onClick = actions.onClear, enabled = editable) { Text(stringResource(R.string.tts_cast_clear)) }
+    castState.speakerEditor?.let { editor ->
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
+            Text(stringResource(R.string.tts_cast_edit_role), style = MaterialTheme.typography.titleMedium)
+            OutlinedTextField(editor.name, { actions.onSpeakerEditor(editor.copy(name = it)) },
+                singleLine = true, enabled = editable, modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.tts_cast_role_name)) })
+            OutlinedTextField(editor.aliases, { actions.onSpeakerEditor(editor.copy(aliases = it)) },
+                enabled = editable, modifier = Modifier.fillMaxWidth(),
+                label = { Text(stringResource(R.string.tts_cast_role_aliases)) })
+            castState.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            Row(Modifier.fillMaxWidth()) {
+                TextButton(onClick = { actions.onSpeakerEditor(null) }, enabled = editable,
+                    modifier = Modifier.weight(1f)) { Text(stringResource(R.string.cancel)) }
+                Button(onClick = actions.onSaveSpeaker, enabled = editable && editor.name.isNotBlank(),
+                    modifier = Modifier.weight(1f)) { Text(stringResource(R.string.tts_manager_save)) }
             }
         }
-        else -> LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(AppDimens.cardSpacing),
-        ) {
-            item(key = "mode") {
-                Row(modifier = Modifier.fillMaxWidth()
-                    .toggleable(cast.enabled, enabled = editable && (castState.kind != TtsPickerEngineKind.SYSTEM || cast.enabled),
-                        role = Role.Switch, onValueChange = actions.onEnabled)
-                    .heightIn(min = AppDimens.panelRowMinHeight), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(stringResource(R.string.tts_cast_enable), style = MaterialTheme.typography.titleSmall)
-                        Text(stringResource(R.string.tts_cast_enable_summary), style = MaterialTheme.typography.bodySmall)
-                    }
-                    Switch(checked = cast.enabled, onCheckedChange = null,
-                        enabled = editable && (castState.kind != TtsPickerEngineKind.SYSTEM || cast.enabled))
+        return
+    }
+    val target = castState.voiceTarget
+    if (target != null) {
+        val id = target.speaker?.let { cast.speaker(it)?.voiceId }
+            ?: target.kind?.let { cast.fallbackVoice(it) }.orEmpty()
+        TtsEnginePickerVoicePanel(castState.voices, id, actions.onSaveVoice,
+            onBack = { actions.onVoiceTarget(null) }, previewStatus = preview.status,
+            previewKeyOf = engine?.let { e -> { voice -> previewKeyOf(e, voice) } },
+            onPreviewText = engine?.let { e -> { voice, text -> preview.preview(e, voice.toTtsVoice(), text) } })
+        return
+    }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.tts_cast_enable), Modifier.weight(1f),
+                style = MaterialTheme.typography.titleSmall)
+            Switch(cast.enabled, onCheckedChange = actions.onEnabled,
+                enabled = editable && (supportsCast || cast.enabled))
+        }
+        if (!supportsCast) Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.tts_picker_cast_system_hint), Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = actions.onPicker, enabled = editable) { Text(stringResource(R.string.speak_engine)) }
+        }
+        if (castState.loading || castState.busy || castState.analyzing) LinearProgressIndicator(Modifier.fillMaxWidth())
+        TtsEnginePickerCastFeedback(castState, actions.onRetry)
+        preview.status?.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall) }
+        TabRow(selectedTabIndex = tab) {
+            listOf(R.string.tts_cast_roles_tab, R.string.tts_cast_defaults_tab, R.string.tts_cast_ai_tab)
+                .forEachIndexed { index, title ->
+                    Tab(selected = tab == index, onClick = { tab = index }, text = { Text(stringResource(title)) })
                 }
-                if (castState.loading || castState.busy || castState.analyzing) LinearProgressIndicator(Modifier.fillMaxWidth())
-                TtsEnginePickerCastFeedback(castState, actions.onRetry)
-            }
-            item(key = "engine") {
-                Text(stringResource(when (castState.kind) {
-                    TtsPickerEngineKind.SYSTEM -> R.string.tts_picker_cast_system_hint
-                    TtsPickerEngineKind.HTTP -> R.string.tts_picker_cast_http_hint
-                    TtsPickerEngineKind.BUILTIN -> R.string.tts_picker_cast_builtin_hint
-                    // 脚本引擎同样有音色目录，多角色可用；提示与内置一致即可
-                    TtsPickerEngineKind.SCRIPT -> R.string.tts_picker_cast_builtin_hint
-                }), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Row {
-                    TextButton(onClick = actions.onPicker, enabled = editable, modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.speak_engine))
-                    }
-                    if (castState.kind != TtsPickerEngineKind.BUILTIN) TextButton(onClick = actions.onBuiltin,
-                        enabled = editable, modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.tts_picker_use_builtin))
-                    }
-                }
-            }
-            // 分析入口在未启用多人时也可发现：用户能先识别人名再决定如何朗读。
-            item(key = "analysis") { TtsEnginePickerCastAnalysisCard(castState = castState, actions = actions) }
-            if (cast.enabled && castState.kind != TtsPickerEngineKind.SYSTEM) {
-                item(key = "defaults") {
-                    Text(stringResource(R.string.tts_cast_fallback_section), style = MaterialTheme.typography.titleSmall)
-                    Column(verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
-                        TtsPickerSpeakerKind.entries.forEach { kind ->
-                            TtsEnginePickerCard(title = stringResource(ttsPickerKindLabel(kind)),
-                                detail = ttsPickerVoiceName(cast.fallbackVoice(kind), castState), selected = false,
-                                onClick = { if (editable) actions.onVoiceTarget(TtsEnginePickerVoiceTarget(kind = kind)) })
+        }
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
+            when (tab) {
+                0 -> {
+                    item(key = "search") {
+                        OutlinedTextField(query, { query = it }, singleLine = true,
+                            label = { Text(stringResource(R.string.tts_picker_cast_search)) },
+                            modifier = Modifier.fillMaxWidth())
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.tts_picker_cast_count, cast.speakers.size), Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelSmall)
+                            TextButton(onClick = { actions.onEditSpeaker(null) }, enabled = editable) {
+                                Text(stringResource(R.string.tts_cast_add_role))
+                            }
                         }
                     }
-                }
-                item(key = "search") {
-                    Text(stringResource(R.string.tts_picker_cast_count, cast.speakers.size), style = MaterialTheme.typography.titleSmall)
-                    OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
-                        label = { Text(stringResource(R.string.tts_picker_cast_search)) }, modifier = Modifier.fillMaxWidth())
-                    if (speakers.isEmpty()) Text(stringResource(R.string.tts_cast_speaker_empty),
-                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = AppDimens.panelSpacing))
-                }
-                items(speakers, key = { "speaker:${it.name}" }) { speaker ->
-                    TtsEnginePickerCastSpeakerCard(speaker = speaker, castState = castState, actions = actions)
-                }
-            }
-            if (castState.kind != TtsPickerEngineKind.SYSTEM) {
-                item(key = "apply") {
-                    Text(stringResource(R.string.tts_picker_cast_saved_hint), style = MaterialTheme.typography.bodySmall)
-                    Button(onClick = actions.onApply, enabled = editable,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget)) {
-                        Text(stringResource(R.string.tts_cast_apply_now))
+                    val shown = cast.speakers.filter { query.isBlank() || it.name.contains(query.trim(), true) ||
+                        it.aliases.any { alias -> alias.contains(query.trim(), true) } }
+                    if (shown.isEmpty()) item(key = "empty") {
+                        Text(stringResource(R.string.tts_cast_speaker_empty), style = MaterialTheme.typography.bodyMedium)
+                        Button(onClick = { tab = 2 }, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(R.string.tts_cast_ai_tab))
+                        }
                     }
-                    TextButton(onClick = { actions.onClearConfirm(true) }, enabled = editable,
-                        modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget)) {
+                    items(shown, key = { it.name }) { speaker ->
+                        TtsEnginePickerCastSpeakerCard(speaker, castState, actions, preview, engine)
+                    }
+                }
+                1 -> {
+                    item(key = "engine") {
+                        TextButton(onClick = actions.onPicker, enabled = editable, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(R.string.speak_engine))
+                        }
+                    }
+                    items(TtsPickerSpeakerKind.entries, key = { it.name }) { kind ->
+                        TtsEnginePickerCard(title = stringResource(ttsPickerKindLabel(kind)),
+                            detail = ttsPickerVoiceName(cast.fallbackVoice(kind), castState), selected = false,
+                            onClick = { if (editable && supportsCast) actions.onVoiceTarget(TtsEnginePickerVoiceTarget(kind = kind)) })
+                    }
+                    item(key = "assign") {
+                        Button(onClick = actions.onAssign, enabled = editable && castState.voices.isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.tts_picker_cast_assign)) }
+                        Text(stringResource(R.string.tts_picker_cast_assign_hint), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                2 -> {
+                    item(key = "ai") { TtsEnginePickerCastAnalysisCard(castState, actions) }
+                    item(key = "clear") { TextButton(onClick = { actions.onClearConfirm(true) }, enabled = editable) {
                         Text(stringResource(R.string.tts_cast_clear), color = MaterialTheme.colorScheme.error)
-                    }
+                    } }
                 }
             }
+        }
+        Button(onClick = actions.onApply, enabled = editable && supportsCast,
+            modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget)) {
+            Text(stringResource(R.string.tts_cast_apply_now))
         }
     }
 }

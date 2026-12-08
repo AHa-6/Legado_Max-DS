@@ -23,10 +23,15 @@ import java.security.MessageDigest
  * - 不做「latestCommit 用 git 协议探测」——NG 那样是为了拿到一个精确 commit 供缓存与校验，
  *   这里目录清单本身就带 `sourceCommit`，直接读分支上的 index.json 再按其中的
  *   `sourceCommit` 拼资源地址即可，少一次 git smart-http 交互。
- * - 不做目录磁盘缓存。清单只有几 KB，且「点开资源中心」本身就是要看最新状态；
- *   缓存反而会让刚发布的引擎看不到。失败时给明确错误比给一份过期清单好。
+ * - 目录优先取网络，校验后原子缓存；网络不可用时返回标记为 fromCache 的旧目录。
  */
 object TtsResourceRepository {
+
+    /** 导入链接使用与资源库相同的候选和限长读取。 */
+    suspend fun downloadImport(url: String): String = withContext(Dispatchers.IO) {
+        fetchText(url, TtsResourceProtocol.MAX_SCRIPT_BYTES,
+            GitHubRelay.PAYLOAD_ATTEMPT_TIMEOUT_MS, null, "下载导入内容失败")
+    }
 
     /**
      * 拉取资源目录。
@@ -40,14 +45,20 @@ object TtsResourceRepository {
         val repository = TtsResourceProtocol.resolveRepository()
         val branch = TtsResourceProtocol.resolveCatalogBranch()
         val url = TtsResourceProtocol.catalogUrl(repository, branch)
-        // 镜像优先、直连兜底：直连在该网络下会读超时，必须靠镜像（实测见 GitHubRelay 注释）
-        val text = fetchText(
-            url = url,
-            limit = TtsResourceProtocol.MAX_CATALOG_BYTES,
-            attemptTimeoutMs = GitHubRelay.METADATA_ATTEMPT_TIMEOUT_MS,
-            accept = "application/json",
-            failurePrefix = "无法获取引擎目录",
-        )
+        // API 内容响应优先；不可达时尝试 raw 镜像和 raw，避免只依赖单一域名。
+        val cache = java.io.File(splitties.init.appCtx.cacheDir,
+            "tts_catalog_${(repository + ":" + branch).hashCode()}.json")
+        var fromCache = false
+        val text = try {
+            fetchText(url, TtsResourceProtocol.MAX_CATALOG_BYTES,
+                GitHubRelay.METADATA_ATTEMPT_TIMEOUT_MS, "application/json", "无法获取引擎目录")
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (error: Exception) {
+            AppLog.put("AppTag.TtsCatalog: network failed", error)
+            if (!cache.isFile) throw error
+            fromCache = true
+            cache.readText()
+        }
         val catalog = GSON.fromJsonObject<TtsResourceCatalog>(text).getOrElse { error ->
             throw IllegalStateException("引擎目录格式异常：" + error.localizedMessage, error)
         }
@@ -57,11 +68,27 @@ object TtsResourceRepository {
         if (!TtsResourceProtocol.COMMIT.matches(catalog.sourceCommit)) {
             throw IllegalStateException("引擎目录缺少合法的 sourceCommit")
         }
-        // 只保留可安装的脚本条目，界面上不显示「能看不能装」的项
+        require(catalog.resources.all { it.id.isNotBlank() && it.name.isNotBlank() }) { "引擎目录存在空身份或名称" }
+        require(catalog.resources.map { it.id }.distinct().size == catalog.resources.size) { "引擎目录存在重复身份" }
+        if (!fromCache) {
+            // 只缓存已验证的目录，写失败不能阻断已成功的网络结果。
+            runCatching {
+                val atomic = android.util.AtomicFile(cache)
+                val output = atomic.startWrite()
+                try {
+                    output.write(text.toByteArray(Charsets.UTF_8))
+                    atomic.finishWrite(output)
+                } catch (error: Exception) {
+                    atomic.failWrite(output)
+                    throw error
+                }
+            }.onFailure { AppLog.put("AppTag.TtsCatalog: cache write failed", it) }
+        }
         catalog.copy(
-            resources = catalog.resources.filter { it.installable },
+            resources = catalog.resources,
             // 记录实际使用的仓库，下载脚本时按它拼地址（不重复读 pref）
             repository = repository,
+            fromCache = fromCache,
         )
     }
 
@@ -141,7 +168,13 @@ object TtsResourceRepository {
         onProgress: (Float) -> Unit = {},
     ): ByteArray {
         val candidates = try {
-            GitHubRelay.proxyFirst(url)
+            val host = java.net.URI(url).host
+            if (host in setOf("github.com", "raw.githubusercontent.com", "api.github.com")) {
+                GitHubRelay.proxyFirst(url)
+            } else {
+                require(java.net.URI(url).scheme in setOf("https", "http")) { "链接必须使用 HTTP 或 HTTPS" }
+                listOf(url)
+            }
         } catch (error: IllegalArgumentException) {
             throw IllegalStateException("$failurePrefix：${error.message}", error)
         }
@@ -157,7 +190,9 @@ object TtsResourceRepository {
                     okHttpClient.newCallResponseBody {
                         url(candidate)
                         header("User-Agent", "okhttp/4.5.0")
-                        if (accept != null) header("Accept", accept)
+                        if (java.net.URI(candidate).host == "api.github.com") {
+                            header("Accept", "application/vnd.github.raw+json")
+                        } else if (accept != null) header("Accept", accept)
                     }.use { response ->
                         readLimited(response.byteStream(), limit, expectedBytes, onProgress)
                     }
@@ -166,7 +201,7 @@ object TtsResourceRepository {
                 // 真正的取消（页面关闭 / 切换条目）要继续向上传播
                 currentCoroutineContext().ensureActive()
                 throw cancel
-            } catch (error: Throwable) {
+            } catch (error: Exception) {
                 lastError = error
                 null
             }

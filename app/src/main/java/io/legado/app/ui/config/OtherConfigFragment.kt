@@ -49,6 +49,7 @@ import io.legado.app.ui.blockrule.BlockRuleConfigDialog
 import io.legado.app.ui.debuglog.DebugFloatingBallManager
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.applyTint
+import io.legado.app.utils.addPasswordVisibilityToggle
 import io.legado.app.utils.applyTopBarTint
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.isJsonObject
@@ -481,6 +482,7 @@ open class OtherConfigFragment : PreferenceFragment(),
         context?.alert(R.string.set_local_password, R.string.set_local_password_summary) {
             val editTextBinding = DialogEditTextBinding.inflate(layoutInflater).apply {
                 editView.hint = "password"
+                editView.addPasswordVisibilityToggle()
             }
             customView {
                 editTextBinding.root
@@ -540,6 +542,7 @@ open class OtherConfigFragment : PreferenceFragment(),
             val alertBinding = DialogEditTextBinding.inflate(layoutInflater).apply {
                 editView.hint = getString(R.string.web_service_token_title)
                 editView.setText(AppConfig.webServiceToken)
+                editView.addPasswordVisibilityToggle()
             }
             customView { alertBinding.root }
             okButton {

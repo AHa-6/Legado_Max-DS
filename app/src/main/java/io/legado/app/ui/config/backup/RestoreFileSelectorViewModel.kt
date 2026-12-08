@@ -1,89 +1,86 @@
 package io.legado.app.ui.config.backup
 
 import android.app.Application
-import androidx.lifecycle.viewModelScope
 import io.legado.app.R
 import io.legado.app.base.BaseViewModel
+import io.legado.app.constant.AppLog
+import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.storage.BackupFileValidator
 import io.legado.app.help.storage.BackupInfoHelper
 import io.legado.app.help.storage.BackupManifest
 import io.legado.app.help.storage.Restore
 import io.legado.app.help.storage.RestorePolicy
+import io.legado.app.help.storage.RestoreProgress
 import io.legado.app.help.storage.ValidationResult
 import io.legado.app.help.storage.ValidationState
 import io.legado.app.ui.widget.components.dialog.MultiSelectItem
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * 恢复文件选择器的 UI 状态。
- */
+/** 恢复文件选择器的 UI 状态；进度只在当前恢复存活期间保留。 */
 data class RestoreFileSelectorUiState(
     val files: List<BackupInfoHelper.BackupFileInfo> = emptyList(),
     val selectedKeys: Set<String> = emptySet(),
     val validationResults: Map<String, ValidationResult> = emptyMap(),
     val detailResult: ValidationResult? = null,
     val isRestoring: Boolean = false,
+    val isCancelling: Boolean = false,
     val restoreProgress: String = "",
+    val restoreProgressDetail: RestoreProgress? = null,
     val restoreError: String? = null,
     val restoreComplete: Boolean = false,
     val policy: RestorePolicy = RestorePolicy.Merge,
     val manifestSummary: String? = null,
 )
 
-/**
- * 一次性事件，如 toast / dismiss。
- */
+/** 一次性事件；恢复成功的关闭请求在页面重新 STARTED 后仍须送达。 */
 sealed class RestoreFileSelectorEvent {
     data class Toast(val message: String) : RestoreFileSelectorEvent()
     data object Dismiss : RestoreFileSelectorEvent()
 }
 
 /**
- * 恢复文件选择器 ViewModel。
+ * 扫描、验证和选择性恢复均在 BaseViewModel 的 IO 任务中运行。
  *
- * 负责：
- * - 从已解压的备份目录扫描文件列表
- * - 维护用户选择状态（默认全选）
- * - 触发文件格式验证与详情弹窗状态
- * - 执行选择性恢复
- *
- * 不持有 Context 引用（除 Application），验证和恢复操作通过 IO 线程执行。
+ * 恢复任务使用延迟启动，先安装回调和完成监听，再执行；取消后等待实际 Job 结束，
+ * 不让弹窗提前关闭而后台继续写入。恢复策略、文件选择和备份格式由存储层决定。
  */
 class RestoreFileSelectorViewModel(application: Application) : BaseViewModel(application) {
 
     private val _uiState = MutableStateFlow(RestoreFileSelectorUiState())
     val uiState: StateFlow<RestoreFileSelectorUiState> = _uiState.asStateFlow()
 
-    private val _events = MutableSharedFlow<RestoreFileSelectorEvent>()
-    val events: SharedFlow<RestoreFileSelectorEvent> = _events.asSharedFlow()
+    private val _events = Channel<RestoreFileSelectorEvent>(Channel.UNLIMITED)
+    val events: Flow<RestoreFileSelectorEvent> = _events.receiveAsFlow()
 
-    private var validationJob: Job? = null
-    private var restoreJob: Job? = null
+    private var loadJob: Coroutine<Unit>? = null
+    private var validationJob: Coroutine<Unit>? = null
+    private var restoreJob: Coroutine<Unit>? = null
+    private var loadedPath: String? = null
+    @Volatile
+    private var restoreRunId = 0L
 
-    /**
-     * 扫描备份目录，加载文件列表。
-     */
+    /** 扫描解压目录；同一 ViewModel 的视图重建不覆盖现有选择和恢复状态。 */
     fun loadFiles(backupPath: String, policyKey: String? = null) {
-        viewModelScope.launch(Dispatchers.IO) {
+        if (loadedPath == backupPath || loadJob?.isActive == true) return
+        loadJob = executeLazy {
             val files = BackupInfoHelper.scanRestoreDirectory(backupPath)
-
             if (files.isEmpty()) {
-                _events.emit(RestoreFileSelectorEvent.Toast("备份文件为空"))
-                _events.emit(RestoreFileSelectorEvent.Dismiss)
-                return@launch
+                _events.trySend(RestoreFileSelectorEvent.Toast(context.getString(R.string.restore_progress_empty)))
+                _events.trySend(RestoreFileSelectorEvent.Dismiss)
+                return@executeLazy
             }
 
             val policy = RestorePolicy.fromKey(policyKey)
@@ -94,9 +91,8 @@ class RestoreFileSelectorViewModel(application: Application) : BaseViewModel(app
                 val device = it.deviceName.ifBlank { "-" }
                 context.getString(R.string.fvd_manifest_summary, time, device, it.entries.size)
             }
-
+            currentCoroutineContext().ensureActive()
             _uiState.update {
-                // 默认全选，保持原有行为；弹窗内的勾选状态统一收进 UiState
                 it.copy(
                     files = files,
                     selectedKeys = files.map { file -> file.fileName }.toSet(),
@@ -104,150 +100,201 @@ class RestoreFileSelectorViewModel(application: Application) : BaseViewModel(app
                     manifestSummary = summary,
                 )
             }
+        }.onSuccess {
+            loadedPath = backupPath
+        }.onError { error ->
+            AppLog.put("扫描恢复目录失败\n${error.localizedMessage}", error)
+            _events.trySend(
+                RestoreFileSelectorEvent.Toast(
+                    error.localizedMessage ?: context.getString(R.string.restore_progress_failed),
+                ),
+            )
+            _events.trySend(RestoreFileSelectorEvent.Dismiss)
+        }.onFinally {
+            loadJob = null
         }
+        loadJob?.start()
     }
 
-    /**
-     * 处理用户选择项变化事件。
-     */
     fun onSelectionChange(key: String, isSelected: Boolean) {
         _uiState.update { state ->
-            val selectedKeys = if (isSelected) {
-                state.selectedKeys + key
-            } else {
-                state.selectedKeys - key
-            }
+            val selectedKeys = if (isSelected) state.selectedKeys + key else state.selectedKeys - key
             state.copy(selectedKeys = selectedKeys)
         }
     }
 
-    /**
-     * 全选所有备份文件。
-     */
     fun selectAll() {
         _uiState.update { state ->
             state.copy(selectedKeys = state.files.map { it.fileName }.toSet())
         }
     }
 
-    /**
-     * 取消全选所有备份文件。
-     */
     fun deselectAll() {
         _uiState.update { it.copy(selectedKeys = emptySet()) }
     }
 
-    /**
-     * 格式化选中项的总大小。
-     */
     fun formatTotalSize(selectedItems: List<MultiSelectItem>): String {
         return BackupInfoHelper.formatSize(selectedItems.sumOf { it.rawSize ?: 0L })
     }
 
-    /**
-     * 显示指定文件的验证详情弹窗。
-     *
-     * 优先按文件名取结果；取不到时回退到当前唯一一条结果，
-     * 避免验证器未回填文件名的历史数据导致点击无响应。
-     */
+    /** 兼容验证器未回填文件名的历史结果。 */
     fun showValidationDetail(fileName: String) {
         val results = _uiState.value.validationResults
         val result = results[fileName] ?: results.values.singleOrNull() ?: return
         _uiState.update { it.copy(detailResult = result) }
     }
 
-    /**
-     * 关闭验证详情弹窗。
-     */
     fun hideValidationDetail() {
         _uiState.update { it.copy(detailResult = null) }
     }
 
-    /**
-     * 触发文件格式验证。
-     */
+    fun clearRestoreError() {
+        _uiState.update { it.copy(restoreError = null) }
+    }
+
+    /** 校验不修改实际备份；任务随 ViewModel 清理而取消。 */
     fun validateFiles(backupPath: String) {
+        if (_uiState.value.isRestoring) return
         validationJob?.cancel()
         val files = _uiState.value.files
         if (files.isEmpty()) return
-
-        // 标记所有文件为"验证中"
         _uiState.update { state ->
             state.copy(
                 validationResults = files.associate {
                     it.fileName to ValidationResult(
                         state = ValidationState.VALIDATING,
-                        fileName = it.fileName
+                        fileName = it.fileName,
                     )
-                }
+                },
             )
         }
-
-        validationJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                BackupFileValidator.validateFiles(
-                    backupPath,
-                    files.map { it.fileName }
-                ) { fileName, result ->
-                    _uiState.update { state ->
-                        // 验证器部分结果不带文件名(如结构校验)，统一回填为实际文件名，
-                        // 保证列表行状态映射与详情弹窗标题都能取到值
-                        val normalized = result.copy(fileName = fileName)
-                        state.copy(
-                            validationResults = state.validationResults + (fileName to normalized)
-                        )
-                    }
+        validationJob = executeLazy {
+            val validationContext = currentCoroutineContext()
+            BackupFileValidator.validateFiles(backupPath, files.map { it.fileName }) { fileName, result ->
+                validationContext.ensureActive()
+                _uiState.update { state ->
+                    state.copy(
+                        validationResults = state.validationResults +
+                            (fileName to result.copy(fileName = fileName)),
+                    )
                 }
-            } catch (e: Exception) {
-                // 验证失败不阻塞，已在 validationResults 中体现
             }
+        }.onError { error ->
+            AppLog.put("验证恢复文件失败\n${error.localizedMessage}", error)
+            _events.trySend(
+                RestoreFileSelectorEvent.Toast(
+                    error.localizedMessage ?: context.getString(R.string.restore_progress_failed),
+                ),
+            )
         }
+        validationJob?.start()
     }
 
-    /**
-     * 执行选择性恢复。未选中任何文件时提示用户且不启动恢复。
-     */
+    /** 执行恢复；异常不标成功，取消不标错误，取消期间不启动第二次写入。 */
     fun restoreSelected(backupPath: String) {
-        restoreJob?.cancel()
-        val selectedFiles = _uiState.value.selectedKeys.toList()
+        if (_uiState.value.isRestoring) return
+        val state = _uiState.value
+        val selectedFiles = state.selectedKeys.toList()
         if (selectedFiles.isEmpty()) {
-            viewModelScope.launch {
-                _events.emit(
-                    RestoreFileSelectorEvent.Toast(context.getString(R.string.fvd_select_at_least_one))
-                )
-            }
+            _events.trySend(
+                RestoreFileSelectorEvent.Toast(context.getString(R.string.fvd_select_at_least_one)),
+            )
             return
         }
-        _uiState.update { it.copy(isRestoring = true, restoreProgress = "", restoreError = null) }
-
-        restoreJob = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                Restore.restoreSelected(
-                    context,
-                    backupPath,
-                    selectedFiles,
-                    _uiState.value.policy,
-                ) { itemName ->
-                    _uiState.update {
-                        it.copy(restoreProgress = itemName)
+        validationJob?.cancel()
+        val runId = ++restoreRunId
+        _uiState.update {
+            it.copy(
+                isRestoring = true,
+                isCancelling = false,
+                restoreProgress = "",
+                restoreProgressDetail = null,
+                restoreError = null,
+                restoreComplete = false,
+                detailResult = null,
+            )
+        }
+        restoreJob = executeLazy {
+            Restore.restoreSelected(
+                context,
+                backupPath,
+                selectedFiles,
+                state.policy,
+                progressListener = { detail ->
+                    if (runId == restoreRunId) {
+                        _uiState.update { it.copy(restoreProgress = detail.stage, restoreProgressDetail = detail) }
                     }
-                }
-                _uiState.update { it.copy(isRestoring = false, restoreComplete = true) }
-                _events.emit(RestoreFileSelectorEvent.Dismiss)
-            } catch (e: Exception) {
+                },
+            )
+        }.onSuccess {
+            if (runId == restoreRunId) {
                 _uiState.update {
                     it.copy(
                         isRestoring = false,
-                        restoreError = e.localizedMessage ?: "恢复失败"
+                        isCancelling = false,
+                        restoreProgress = "",
+                        restoreProgressDetail = null,
+                        restoreComplete = true,
+                    )
+                }
+                _events.trySend(RestoreFileSelectorEvent.Dismiss)
+            }
+        }.onError { error ->
+            if (runId == restoreRunId) {
+                AppLog.put("选择性恢复失败\n${error.localizedMessage}", error)
+                _uiState.update {
+                    it.copy(
+                        isRestoring = false,
+                        isCancelling = false,
+                        restoreProgress = "",
+                        restoreProgressDetail = null,
+                        restoreComplete = false,
+                        restoreError = error.localizedMessage ?: context.getString(R.string.restore_progress_failed),
                     )
                 }
             }
+        }.onCancel {
+            // 包装类的 onCancel 可能在 IO 尚未退栈时触发；真正的清理在 Job 完成监听中执行。
+            if (runId == restoreRunId) {
+                _uiState.update { if (it.isRestoring) it.copy(isCancelling = true) else it }
+            }
         }
+        restoreJob?.invokeOnCompletion { cause ->
+            if (runId == restoreRunId) {
+                restoreJob = null
+                if (cause is CancellationException) {
+                    _uiState.update {
+                        it.copy(
+                            isRestoring = false,
+                            isCancelling = false,
+                            restoreProgress = "",
+                            restoreProgressDetail = null,
+                            restoreError = null,
+                            restoreComplete = false,
+                        )
+                    }
+                    _events.trySend(
+                        RestoreFileSelectorEvent.Toast(context.getString(R.string.restore_progress_cancelled)),
+                    )
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isRestoring = false,
+                            isCancelling = false,
+                            restoreProgress = "",
+                            restoreProgressDetail = null,
+                        )
+                    }
+                }
+            }
+        }
+        restoreJob?.start()
     }
 
-    override fun onCleared() {
-        super.onCleared()
-        validationJob?.cancel()
+    /** 请求取消真实恢复 Job；保持进度弹窗直到 IO/事务已停止或回滚。 */
+    fun cancelRestore() {
+        if (!_uiState.value.isRestoring || _uiState.value.isCancelling) return
+        _uiState.update { it.copy(isCancelling = true) }
         restoreJob?.cancel()
     }
 }

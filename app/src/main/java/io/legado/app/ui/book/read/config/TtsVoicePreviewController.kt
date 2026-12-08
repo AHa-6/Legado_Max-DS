@@ -1,6 +1,13 @@
 package io.legado.app.ui.book.read.config
 
 import android.content.Context
+import android.media.AudioManager
+import androidx.media.AudioAttributesCompat
+import androidx.media.AudioFocusRequestCompat
+import androidx.media.AudioManagerCompat
+import io.legado.app.model.ReadAloud
+import io.legado.app.service.BaseReadAloudService
+import kotlinx.coroutines.ensureActive
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.os.Handler
@@ -29,32 +36,13 @@ import java.io.File
 internal enum class VoicePreviewState { IDLE, LOADING, PLAYING }
 
 /** 试听目标：刻意包含 [key]，界面用它判断高亮的是哪一张卡片。 */
-internal data class VoicePreviewStatus(val key: String?, val state: VoicePreviewState)
+internal data class VoicePreviewStatus(val key: String?, val state: VoicePreviewState, val error: String? = null)
 
 /**
- * 音色试听控制器（对齐 NG `TtsVoicePreviewController`，收窄到蝶书已有的能力）。
+ * 单窗口音色试听：按引擎与音色取消过期请求，暂停正文朗读并申请临时音频焦点。
  *
- * ## 为什么需要它
- *
- * 第 6 项反馈「参考 NG 的引擎音色预览」。蝶书此前**完全没有试听代码**
- * （全库 `grep 试听|previewVoice` 命中 0），用户只能靠名字猜音色。
- *
- * ## 关键行为（每条都对应一个实际坑）
- *
- * - **去抖**：同一张卡片 600ms 内连点不重复合成。合成的代价是一次完整网络请求
- *   （微软接口约 1~3 秒），连点会堆出一串请求且互相打断。
- * - **再次点击同一张卡片 = 停止**：与 NG 一致，用户能靠"点一下"止血。
- * - **切换即取消上一个**：`requestToken` 自增，旧协程回来时 token 已变，直接丢弃结果；
- *   否则会出现"点了 A，A 慢，又点 B，A 后到把 B 顶掉"的错乱。
- * - **临时文件必删**：合成结果落在 cacheDir，播放结束、被打断、页面销毁、出错四条路径
- *   都要删。漏一条就会在缓存目录里留下几 MB 的音频碎片。
- * - **音频焦点**：用 `USAGE_MEDIA` 申请焦点，否则在听音乐时试听会与音乐叠在一起。
- *
- * ## 与 NG 的差异
- *
- * NG 用 ExoPlayer（要接 SoundTouch 变速变调）；蝶书试听只需"放一段短音频"，
- * 用 `MediaPlayer` 就够，少一个播放器生命周期要管。变速变调在这里没有意义：
- * 试听听的是音色，不是语速。
+ * MediaPlayer 仅在主线程操作；关闭页面、失焦、出错和播放完成都会释放播放器与临时文件。
+ * 试听结束后由用户决定是否恢复正文，避免覆盖用户在试听期间的暂停操作。
  */
 internal class TtsVoicePreviewController(
     private val context: Context,
@@ -63,6 +51,17 @@ internal class TtsVoicePreviewController(
 ) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private var hasAudioFocus = false
+    private val focusRequest = AudioFocusRequestCompat.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        .setAudioAttributes(AudioAttributesCompat.Builder()
+            .setUsage(AudioAttributesCompat.USAGE_MEDIA)
+            .setContentType(AudioAttributesCompat.CONTENT_TYPE_SPEECH).build())
+        .setOnAudioFocusChangeListener({ change ->
+            if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
+                change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) stopActive()
+        }, mainHandler)
+        .build()
     private var job: Job? = null
     private var player: MediaPlayer? = null
     private var audioFile: File? = null
@@ -103,7 +102,7 @@ internal class TtsVoicePreviewController(
             var pendingFile: File? = null
             try {
                 val file = withContext(Dispatchers.IO) {
-                    synthesizeToCache(engine, voice, sample)
+                    synthesizeToCache(engine, voice, sample).also { pendingFile = it }
                 }
                 if (token != requestToken || activeKey != key) {
                     file.delete()
@@ -117,7 +116,7 @@ internal class TtsVoicePreviewController(
                 // 但已经落盘的临时音频要在这里删掉，否则缓存目录会攒下几 MB 碎片
                 pendingFile?.delete()
                 throw cancel
-            } catch (error: Throwable) {
+            } catch (error: Exception) {
                 pendingFile?.delete()
                 if (token == requestToken && activeKey == key) {
                     finish(key)
@@ -127,6 +126,9 @@ internal class TtsVoicePreviewController(
         }
         return true
     }
+
+    /** 切换面板时停止试听，窗口仍可继续接受后续试听请求。 */
+    fun stop() { stopActive() }
 
     /** 页面销毁时调用：取消在途请求、释放播放器、删掉临时文件。 */
     fun release() {
@@ -162,17 +164,33 @@ internal class TtsVoicePreviewController(
             params = params,
         )
         val file = File.createTempFile("tts_preview_", ".audio", context.cacheDir)
-        stream.use { input ->
-            file.outputStream().use { output -> input.copyTo(output) }
-        }
-        if (file.length() <= 0L) {
+        try {
+            stream.use { input ->
+                file.outputStream().use { output ->
+                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                    while (true) {
+                        kotlin.coroutines.coroutineContext.ensureActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        output.write(buffer, 0, count)
+                    }
+                }
+            }
+            check(file.length() > 0L) { context.getString(R.string.tts_preview_empty_audio) }
+        } catch (error: Exception) {
             file.delete()
-            throw IllegalStateException(context.getString(R.string.tts_preview_empty_audio))
+            throw error
         }
         return file
     }
 
     private fun startPlayback(file: File, key: String, token: Int) {
+        // 显式暂停也覆盖“忽略音频焦点”的朗读设置，试听与正文不会同时播放。
+        if (BaseReadAloudService.isPlay()) ReadAloud.pause(context)
+        check(AudioManagerCompat.requestAudioFocus(audioManager, focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            context.getString(R.string.tts_preview_focus_failed)
+        }
+        hasAudioFocus = true
         val mediaPlayer = MediaPlayer()
         player = mediaPlayer
         mediaPlayer.setAudioAttributes(
@@ -236,6 +254,10 @@ internal class TtsVoicePreviewController(
                 }
             }
             player = null
+            if (hasAudioFocus) {
+                AudioManagerCompat.abandonAudioFocusRequest(audioManager, focusRequest)
+                hasAudioFocus = false
+            }
             audioFile?.let { file -> runCatching { file.delete() } }
             audioFile = null
             state = VoicePreviewState.IDLE
@@ -256,6 +278,8 @@ internal class TtsVoicePreviewController(
     private fun Context.showPreviewError(error: Throwable) {
         // 走 AppLog 而不是 Toast：模型/网络错误在界面上已经用状态表达，
         // 再弹 Toast 会盖住引擎列表；错误详情留在应用日志里可查。
+        onStatusChanged(VoicePreviewStatus(null, VoicePreviewState.IDLE,
+            error.localizedMessage ?: error.javaClass.simpleName))
         io.legado.app.constant.AppLog.put(
             "AppTag.TtsVoicePreview: " + (error.localizedMessage ?: error.javaClass.simpleName),
             error,

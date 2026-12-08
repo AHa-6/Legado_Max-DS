@@ -9,26 +9,8 @@ import io.legado.app.utils.putPrefString
 import splitties.init.appCtx
 
 /**
- * TTS 引擎存储（移植自 NG 的 `TtsEngineStore`，保留「内置引擎 + 用户自建」两层）。
- *
- * ## 为什么内置引擎不落库
- *
- * 内置的微软翻译引擎是 App 自带的资产（`assets/defaultData/tts/microsoft_translator.js`）。
- * 把它当成「用户数据」存进数据库会有两个问题：
- * 1. 升级时无法更新 —— 用户在旧版本里已经有这条记录，新版本不会覆盖它，
- *    脚本的 bug 修复永远发不出去；
- * 2. 用户误改后无法恢复 —— 没有「改回默认」的语义。
- *
- * 因此这里的策略是：**内置引擎永远从 assets 现读**（脚本内容随版本走），
- * 只把「启用状态 / 选中音色」这类用户偏好存在 SharedPreferences 里。
- * 用户自建的脚本引擎才存 SharedPreferences 全文。
- *
- * ## 与 NG 的差异
- *
- * NG 把引擎、音色都做成 Room 实体（`TtsEngineRuntimeEntity` / `TtsVoiceEntity`），
- * 因为它的引擎列表要支持导入导出与跨设备同步。蝶书现阶段只需要「内置引擎可用」，
- * 引入两张表要连带改数据库版本与迁移，收益不匹配风险。
- * 将来要支持用户自建引擎市场时再升级成表，那时 [TtsEngineSetting] 已经是干净的数据类，迁移成本可控。
+ * 脚本引擎与音色的持久化边界。内置脚本从 assets 读取，用户脚本沿用原 pref 数组；
+ * 引擎 UUID 写入脚本头，更新和复制后仍能稳定解析书籍引用。
  */
 object TtsEngineStore {
 
@@ -143,13 +125,6 @@ object TtsEngineStore {
         return list.firstOrNull { it.id == id } ?: list.first()
     }
 
-    // ── 用户导入的脚本引擎 ─────────────────────────────────────────────
-    //
-    // 设计取舍：蝶书没有 engine 表，也没有 engine 列表 UI（第 6 项之前的版本只认内置那一个）。
-    // 为了「导入脚本」这件事能真正落地又不引出一次数据库迁移，导入的脚本按原文存在
-    // 一个 pref 字符串数组里，读取时现解析脚本头拿 name/id/audioType。
-    // 这与 [builtinEngine] 的「每次从 assets 现读」是同一思路：脚本原文是唯一事实来源，
-    // 元信息不另存一份，避免脚本改了而元信息没跟上。
 
     /** 导入冲突的策略。 */
     enum class ImportConflict { OVERWRITE, KEEP_BOTH }
@@ -172,14 +147,7 @@ object TtsEngineStore {
         return list.mapNotNull { script -> parseImported(script) }
     }
 
-    /**
-     * 把一个 [TtsEngineSetting] 当成可导入的脚本。
-     *
-     * 引擎是否可用于「读」，判定顺序与 [TtsCacheParams.kind] 一致：
-     * 用户导入的引擎暂时不参与 TtsCacheParams 的判定（那里只认内置与 HTTP），
-     * 所以这里只负责「存下来、能列出来、能试听」，
-     * 真正把它设为全书引擎还需要后续把 kind 判定打通，不在本次范围。
-     */
+    /** 按脚本 UUID 导入；覆盖保留既有引用，副本将新 UUID 一同写回脚本。 */
     fun importScript(
         script: String,
         conflict: ImportConflict = ImportConflict.KEEP_BOTH,
@@ -193,17 +161,74 @@ object TtsEngineStore {
         synchronized(this) {
             val current = importedEngines()
             val existing = current.firstOrNull { it.id == parsed.id || it.name == parsed.name }
-            val next = when {
-                existing == null -> current + parsed
-                conflict == ImportConflict.OVERWRITE -> current.map { if (it === existing) parsed else it }
-                else -> current + parsed.copy(
-                    // 保留两者时 id 必须唯一：脚本头的 uuid 相同，加序号后缀区分
-                    id = uniqueImportedId(parsed.id, current),
-                )
+            val saved = when {
+                existing == null && parsed.id == MICROSOFT_TRANSLATOR_ID -> {
+                    // 内置脚本副本不能复用内置音色 pref 身份。
+                    val id = uniqueImportedId(parsed.id, current)
+                    parsed.copy(id = id, script = withScriptId(parsed.script, id))
+                }
+                existing == null -> parsed.copy(script = withScriptId(parsed.script, parsed.id))
+                conflict == ImportConflict.OVERWRITE -> parsed.copy(id = existing.id,
+                    script = withScriptId(parsed.script, existing.id))
+                else -> {
+                    val id = uniqueImportedId(parsed.id, current)
+                    parsed.copy(id = id, script = withScriptId(parsed.script, id))
+                }
             }
+            val next = if (existing != null && conflict == ImportConflict.OVERWRITE) {
+                current.map { if (it.id == existing.id) saved else it }
+            } else current + saved
             writeImported(next)
+            importedVoicesCache.remove(saved.id)
+            return Result.success(saved)
         }
-        return Result.success(parsed)
+    }
+
+    private fun withScriptId(script: String, id: String): String {
+        val header = Regex("(?m)^\\s*//\\s*@uuid[^\\r\\n]*")
+        val match = header.find(script)
+        return if (match != null) script.replaceRange(match.range, "// @uuid $id")
+        else "// @uuid $id\n$script"
+    }
+
+    /** 统一 UI 选择键到可执行脚本；系统和 HTTP 不伪装为内置脚本。 */
+    fun engineForKey(key: String): TtsEngineSetting? = when {
+        key == "builtin" -> builtinEngine()
+        key.startsWith("script:") -> importedEngines().firstOrNull {
+            it.id == key.removePrefix("script:")
+        }?.let(::toEngine)
+        else -> null
+    }
+
+    fun voicesForKey(key: String, forceReload: Boolean = false): List<TtsVoice> =
+        engineForKey(key)?.let { engine ->
+            if (key == "builtin") voices(forceReload) else importedVoices(engine, forceReload)
+        }.orEmpty()
+
+    fun selectedVoiceForKey(key: String): String = if (key == "builtin") selectedVoiceId()
+        else importedSelectedVoiceId(key.removePrefix("script:"))
+
+    fun replaceScript(id: String, script: String): Result<ImportedEngine> {
+        val parsed = parseImported(script.trim())
+            ?: return Result.failure(IllegalArgumentException("脚本缺少 @name"))
+        synchronized(this) {
+            val current = importedEngines()
+            require(current.any { it.id == id }) { "引擎已不存在" }
+            val updated = parsed.copy(id = id, script = withScriptId(parsed.script, id))
+            writeImported(current.map { if (it.id == id) updated else it })
+            importedVoicesCache.remove(id)
+            return Result.success(updated)
+        }
+    }
+
+    fun setScriptEnabled(id: String, enabled: Boolean) {
+        val current = importedEngines().firstOrNull { it.id == id } ?: return
+        val header = Regex("(?m)^\\s*//\\s*@enabled[^\\r\\n]*")
+        val match = header.find(current.script)
+        val script = if (match != null) {
+            current.script.replaceRange(match.range, "// @enabled $enabled")
+        } else "// @enabled $enabled\n${current.script}"
+        replaceScript(id, script).getOrThrow()
     }
 
     /** 删除一个用户导入的引擎。内置引擎不在这个列表里，因此不会被删掉。 */
@@ -216,6 +241,7 @@ object TtsEngineStore {
         }
         // 顺带清掉该引擎的音色选择：引擎删了还留着 pref 会在下次同名导入时串音色
         appCtx.putPrefString("${PREF_SELECTED_VOICE}_$id", "")
+        importedVoicesCache.remove(id)
         return true
     }
 
@@ -235,12 +261,12 @@ object TtsEngineStore {
     /** 导入引擎的音色目录（各引擎独立缓存，避免切换引擎时互相覆盖）。 */
     fun importedVoices(engine: TtsEngineSetting, forceReload: Boolean = false): List<TtsVoice> {
         if (!forceReload) importedVoicesCache[engine.id]?.let { return it }
-        val list = runCatching { TtsScriptEngineClient.fetchVoices(engine) }.getOrElse { emptyList() }
+        val list = TtsScriptEngineClient.fetchVoices(engine)
         importedVoicesCache[engine.id] = list
         return list
     }
 
-    private val importedVoicesCache = mutableMapOf<String, List<TtsVoice>>()
+    private val importedVoicesCache = java.util.concurrent.ConcurrentHashMap<String, List<TtsVoice>>()
 
     private fun writeImported(engines: List<ImportedEngine>) {
         appCtx.putPrefString(

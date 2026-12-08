@@ -1,6 +1,7 @@
 package io.legado.app.ui.book.info
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -57,8 +58,7 @@ import io.legado.app.ui.theme.fadingEdge
 import io.legado.app.ui.widget.components.AppBookCover
 
 private const val BookInfoCoverDefaultAspectRatio = 5f / 7f
-private const val BookInfoTintDurationMillis = 400
-// 与 XML 末尾 72dp 渐变保持 8dp 的间距，避免主题取色后头部与正文露缝。
+// 与 XML 末尾 8dp 渐变保持 8dp 的间距，避免主题取色后头部与正文露缝。
 private val BookInfoHeaderBottomPadding = AppDimens.bookInfoHeaderBottomPadding
 
 private fun bookInfoCoverHeightDp(aspectRatio: Float): Dp {
@@ -90,32 +90,30 @@ fun BookInfoHeaderWithBackdrop(
     onColorSchemeChange: (ColorScheme) -> Unit = {},
 ) {
     val base = MaterialTheme.colorScheme
+    val colorEnabled = followCoverColor && !AppConfig.isEInkMode
+    var coverPixels by remember(state.bookUrl, state.coverPath, state.origin) {
+        mutableStateOf<IntArray?>(null)
+    }
     val rawSeed by rememberCoverSeedColor(
-        coverPath = state.coverPath,
-        enabled = followCoverColor && !AppConfig.isEInkMode,
-        sourceOrigin = state.origin,
-    )
-    val progress by animateFloatAsState(
-        targetValue = if (rawSeed != null) 1f else 0f,
-        animationSpec = tween(BookInfoTintDurationMillis),
-        label = "book_info_cover_palette",
+        pixels = coverPixels,
+        enabled = colorEnabled,
+        fallback = base.primary,
     )
     val targetScheme = remember(base, rawSeed) {
         tintedColorScheme(base, rawSeed, base.surface.luminance() < 0.5f)
     }
-    val scheme = remember(base, targetScheme, progress) {
-        interpolateBookInfoColorScheme(base, targetScheme, progress)
-    }
-    val overlay = remember(scheme, rawSeed, progress) {
-        bookInfoSeedOverlay(scheme, rawSeed)?.copy(alpha = progress)
-    }
+    val scheme = rememberAnimatedBookInfoColorScheme(targetScheme)
+    val overlay by animateColorAsState(
+        targetValue = bookInfoSeedOverlay(targetScheme, rawSeed) ?: Color.Transparent,
+        animationSpec = tween(BookInfoTintDurationMillis, easing = FastOutSlowInEasing),
+        label = "book_info_seed_overlay",
+    )
     SideEffect {
         onColorSchemeChange(scheme)
-        onSeedOverlayChange(overlay?.toArgb() ?: 0)
+        onSeedOverlayChange(overlay.toArgb())
     }
     MaterialTheme(colorScheme = scheme) {
-        val mid = rawSeed?.let { lerp(scheme.surface, it, 0.08f * progress) }
-            ?: scheme.surface
+        val mid = lerp(scheme.surface, overlay.copy(alpha = 1f), 0.08f * overlay.alpha)
         BookInfoHeader(
             modifier = modifier.background(
                 Brush.verticalGradient(
@@ -137,6 +135,7 @@ fun BookInfoHeaderWithBackdrop(
             onOriginClick = onOriginClick,
             onKindClick = onKindClick,
             onKindLongClick = onKindLongClick,
+            onCoverPixelsChange = if (colorEnabled) { { coverPixels = it } } else null,
         )
     }
 }
@@ -159,6 +158,7 @@ fun BookInfoHeader(
     onOriginClick: () -> Unit = {},
     onKindClick: (String) -> Unit = {},
     onKindLongClick: ((String) -> Unit)? = null,
+    onCoverPixelsChange: ((IntArray?) -> Unit)? = null,
 ) {
     var coverRatio by remember(state.coverPath) { mutableStateOf(BookInfoCoverDefaultAspectRatio) }
     val coverHeight = bookInfoCoverHeightDp(coverRatio)
@@ -184,11 +184,12 @@ fun BookInfoHeader(
                 name = state.name,
                 author = state.author,
                 coverPath = state.coverPath,
-                galleryIdentity = state.name,
+                galleryIdentity = state.bookUrl.ifBlank { state.name },
                 contentDescription = state.name,
                 sourceOrigin = state.origin,
                 cornerRadius = AppDimens.bookCoverCornerRadius,
                 onImageAspectRatio = { coverRatio = it },
+                onCoverPixelsChange = onCoverPixelsChange,
             )
             Column(
                 modifier = Modifier.weight(1f).align(Alignment.CenterVertically),
@@ -262,7 +263,7 @@ fun BookInfoHeader(
     }
 }
 
-/** MD3 TextCard 的 8×4dp 内边距；48dp 只约束文字命中层，不把胶囊表面撑高。 */
+/** 紧凑胶囊使用 8×3dp 内边距；48dp 约束命中层，不把胶囊背景撑高。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BookInfoTagRow(
@@ -277,7 +278,7 @@ private fun BookInfoTagRow(
     LazyRow(
         state = listState,
         modifier = modifier.fillMaxWidth().fadingEdge(listState),
-        horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSectionSpacing),
+        horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         itemsIndexed(labels, key = { index, label -> "$keyPrefix-$index-${label.first}" }) { _, item ->
@@ -292,16 +293,17 @@ private fun BookInfoTagRow(
                         onLongClick = onLongClick?.let { callback -> { callback(payload) } },
                     )
             } else Modifier
-            Text(
-                text = label,
-                modifier = action
-                    .background(MaterialTheme.colorScheme.surfaceContainer, shape)
-                    .padding(horizontal = AppDimens.bookInfoTagHorizontalPadding,
-                        vertical = AppDimens.bookInfoTagVerticalPadding),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
+            Box(modifier = action, contentAlignment = Alignment.Center) {
+                Text(
+                    text = label,
+                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainer, shape)
+                        .padding(horizontal = AppDimens.bookInfoTagHorizontalPadding,
+                            vertical = AppDimens.bookInfoTagVerticalPadding),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }

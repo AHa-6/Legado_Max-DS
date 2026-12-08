@@ -148,7 +148,7 @@ private fun ReadAloudPlayerInfoCard(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(
-                min = if (compact) AppDimens.playerInfoCardMinHeight else AppDimens.playerInfoCardMinHeight,
+                min = AppDimens.playerInfoCardMinHeight,
                 max = AppDimens.playerInfoCardMaxHeight,
             ),
         containerAlpha = AppDimens.PLAYER_GLASS_ALPHA_LIGHT,
@@ -156,7 +156,7 @@ private fun ReadAloudPlayerInfoCard(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
                 .padding(
                     horizontal = AppDimens.playerInfoCardPaddingHorizontal,
                     vertical = AppDimens.playerInfoCardPaddingVertical,
@@ -176,11 +176,10 @@ private fun ReadAloudPlayerInfoCard(
             )
             Text(
                 text = subtitle,
-                modifier = Modifier.weight(1f, fill = false),
                 style = MaterialTheme.typography.bodyMedium,
                 color = ReadAloudPlayerColors.onSurfaceMuted,
                 textAlign = TextAlign.Center,
-                maxLines = if (compact) 1 else Int.MAX_VALUE,
+                maxLines = if (compact) 1 else 3,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!compact && playerState.chapterCount > 0) {
@@ -246,8 +245,8 @@ private fun ReadAloudPlayerTextHeader(playerState: ReadAloudPlayerState) {
     ) {
         AppBookCover(
             modifier = Modifier
-                .fillMaxHeight()
-                .aspectRatio(AppDimens.PLAYER_COVER_ASPECT),
+                .size(width = AppDimens.playerTextHeaderHeight * AppDimens.PLAYER_COVER_ASPECT,
+                    height = AppDimens.playerTextHeaderHeight),
             name = playerState.bookName,
             author = playerState.bookAuthor,
             coverPath = playerState.coverPath,

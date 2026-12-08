@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.core.net.toUri
 import androidx.documentfile.provider.DocumentFile
 import io.legado.app.BuildConfig
+import io.legado.app.R
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
@@ -38,6 +39,8 @@ import io.legado.app.utils.normalizeFileName
 import io.legado.app.utils.openOutputStream
 import io.legado.app.utils.outputStream
 import io.legado.app.utils.writeToOutputStream
+import io.legado.app.utils.NetworkUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -570,6 +573,32 @@ object Backup {
     }
 
     /**
+     * 手动备份的明确目标入口。
+     *
+     * WebDav 不依赖本地目录且不复制到本地；Both 始终按两个目标分别打包。
+     * 任一目标失败/取消都向调用方抛出，调用方只应在正常返回后提示完成。
+     * 旧 localOnly 入口和 autoBack 保留原先的可选云端备份行为。
+     */
+    suspend fun backupLocked(
+        context: Context,
+        path: String?,
+        target: BackupTarget,
+        onProgress: ((String) -> Unit)? = null
+    ) {
+        workMutex.withLock {
+            withContext(IO) {
+                try {
+                    runTargetBackup(context, path, target, onProgress)
+                } finally {
+                    // 失败/取消也清理暂存副本；不影响已成功保存的本地备份。
+                    FileUtils.delete(backupPath)
+                    FileUtils.delete(zipFilePath)
+                }
+            }
+        }
+    }
+
+    /**
      * 按备份目标执行备份。
      *
      * 本地备份与 WebDAV 云备份各自使用独立的勾选结果（见 [BackupSelectorConfig.Scope]）：
@@ -619,6 +648,46 @@ object Backup {
         }
     }
 
+    private suspend fun runTargetBackup(
+        context: Context,
+        path: String?,
+        target: BackupTarget,
+        onProgress: ((String) -> Unit)?
+    ) {
+        if (target != BackupTarget.Local) requireWebDavReady(context)
+        if (target == BackupTarget.Local || target == BackupTarget.Both) {
+            backup(
+                context = context,
+                path = path,
+                localOnly = true,
+                scope = BackupSelectorConfig.Scope.Local,
+                copyToLocal = true,
+                onProgress = onProgress,
+                strictTarget = true
+            )
+        }
+        if (target == BackupTarget.WebDav || target == BackupTarget.Both) {
+            backup(
+                context = context,
+                path = null,
+                localOnly = false,
+                scope = BackupSelectorConfig.Scope.WebDav,
+                copyToLocal = false,
+                onProgress = onProgress,
+                strictTarget = true
+            )
+        }
+    }
+
+    private fun requireWebDavReady(context: Context) {
+        if (!AppWebDav.isOk) {
+            throw NoStackTraceException(context.getString(R.string.backup_target_webdav_unconfigured))
+        }
+        if (!NetworkUtils.isAvailable()) {
+            throw NoStackTraceException(context.getString(R.string.backup_target_network_unavailable))
+        }
+    }
+
     /**
      * 核心备份逻辑
      * 
@@ -643,7 +712,8 @@ object Backup {
         localOnly: Boolean = false,
         scope: BackupSelectorConfig.Scope = BackupSelectorConfig.Scope.Local,
         copyToLocal: Boolean = true,
-        onProgress: ((String) -> Unit)? = null
+        onProgress: ((String) -> Unit)? = null,
+        strictTarget: Boolean = false
     ) {
         LogUtils.d(TAG, "开始备份 path:$path")
         val now = System.currentTimeMillis()
@@ -653,6 +723,7 @@ object Backup {
         FileUtils.delete(backupPath)
 
         val selectedFiles = BackupSelectorConfig.getSelectedFileNames(scope)
+        val sensitiveSelection = BackupSelectorConfig.getSensitiveSelection(scope)
 
         // 导出数据库数据到JSON文件
         if (selectedFiles.contains("bookshelf.json")) {
@@ -745,7 +816,7 @@ object Backup {
         // 服务器配置需要加密存储
         if (selectedFiles.contains("servers.json")) {
             onProgress?.invoke(BackupInfoHelper.getDisplayName("servers.json"))
-            GSON.toJson(appDb.serverDao.all).let { json ->
+            BackupSensitiveData.exportServers(appDb.serverDao.all, sensitiveSelection).let { json ->
                 aes.runCatching {
                     encryptBase64(json)
                 }.getOrDefault(json).let {
@@ -809,7 +880,9 @@ object Backup {
                 val edit = sp.edit()
                 edit.clear()
                 appCtx.defaultSharedPreferences.all.forEach { (key, value) ->
-                    if (BackupConfig.keyIsNotIgnore(key)) {
+                    if (BackupConfig.keyIsNotIgnore(key) &&
+                        BackupSensitiveData.shouldExportPreference(key, sensitiveSelection)
+                    ) {
                         when (key) {
                             // WebDav密码需要加密存储
                             PreferKey.webDavPassword -> {
@@ -876,8 +949,10 @@ object Backup {
 
         currentCoroutineContext().ensureActive()
 
-        // 清单最后写，保证记录的就是实际要打包的内容
-        writeManifest(backupPath, scope)
+        // 所有补充导出都完成后统一过滤副本，快照不经过这条路径。
+        BackupSensitiveData.filterExportDirectory(File(backupPath), sensitiveSelection)
+        // 清单最后写，保证 CRC 对应过滤后的实际内容，并明确标注省略字段。
+        writeManifest(backupPath, scope, BackupSensitiveData.metadata(sensitiveSelection))
 
         val zipFileName = getNowZipFileName()
         val paths = getBackupPaths()
@@ -892,10 +967,14 @@ object Backup {
         }
 
         onProgress?.invoke(BackupInfoHelper.getDisplayName("zip"))
-        if (ZipUtils.zipFiles(paths, zipFilePath)) {
-            onProgress?.invoke(BackupInfoHelper.getDisplayName("copyBackup"))
-            // 复制到目标目录（云端专用打包不写本地）
+        val zipped = ZipUtils.zipFiles(paths, zipFilePath)
+        if (strictTarget && !zipped) {
+            throw NoStackTraceException(context.getString(R.string.backup_target_zip_failed))
+        }
+        if (zipped) {
+            // 复制到目标目录（云端专用打包不写本地，也不报告本地复制阶段）
             if (copyToLocal) {
+                onProgress?.invoke(BackupInfoHelper.getDisplayName("copyBackup"))
                 when {
                     path.isNullOrBlank() -> {
                         copyBackup(context.getExternalFilesDir(null)!!, backupFileName)
@@ -923,11 +1002,17 @@ object Backup {
             if (!localOnly) {
                 try {
                     onProgress?.invoke(BackupInfoHelper.getDisplayName("webDavBackup"))
+                    if (strictTarget) requireWebDavReady(context)
                     AppWebDav.backUpWebDav(zipFileName)
+                    currentCoroutineContext().ensureActive()
+                    if (strictTarget) requireWebDavReady(context)
                     LocalConfig.lastCloudBackupSuccess = System.currentTimeMillis()
                     LocalConfig.backupRetryCount = 0
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     LocalConfig.backupRetryCount = LocalConfig.backupRetryCount + 1
+                    if (strictTarget) throw e
                     AppLog.put("上传备份至webdav失败\n$e", e)
                 }
             }
@@ -944,8 +1029,14 @@ object Backup {
         if (!localOnly && selectedFiles.contains("bg")) {
             try {
                 onProgress?.invoke(BackupInfoHelper.getDisplayName("webDavBackgroundImages"))
+                if (strictTarget) requireWebDavReady(context)
                 AppWebDav.upBgs(getBackgroundImageFiles().toTypedArray())
+                currentCoroutineContext().ensureActive()
+                if (strictTarget) requireWebDavReady(context)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                if (strictTarget) throw e
                 AppLog.put("上传背景图片至webdav失败\n${e.localizedMessage}", e)
             }
         }
@@ -1242,7 +1333,11 @@ object Backup {
     /**
      * 写入备份清单。必须在所有内容都 stage 完成后调用。
      */
-    private fun writeManifest(rootPath: String, scope: BackupSelectorConfig.Scope) {
+    private fun writeManifest(
+        rootPath: String,
+        scope: BackupSelectorConfig.Scope,
+        sensitiveData: BackupSensitiveMetadata? = null
+    ) {
         val root = File(rootPath)
         val entries = root.listFiles()
             ?.sortedBy { it.name }
@@ -1274,6 +1369,7 @@ object Backup {
             policyHint = BackupManifest.POLICY_MERGE,
             encrypted = false,
             entries = entries,
+            sensitiveData = sensitiveData,
         )
         BackupManifest.write(File(root, BackupManifest.FILE_NAME), manifest)
     }

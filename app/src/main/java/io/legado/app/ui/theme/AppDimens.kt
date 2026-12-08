@@ -15,6 +15,10 @@ import androidx.compose.ui.unit.dp
  */
 object AppDimens {
 
+    // ── 手动备份目标面板 ──
+    val backupTargetCardMinHeight: Dp = 96.dp
+    val backupTargetIconSize: Dp = 28.dp
+
     // ── 通用整页列表 ──
 
     /** 整页列表（精准管理、下载管理等）的四周内边距 */
@@ -143,16 +147,24 @@ object AppDimens {
     val bookInfoSmallSpacing: Dp = 4.dp
     val bookInfoSectionSpacing: Dp = 8.dp
     val bookInfoTagHorizontalPadding: Dp = 8.dp
-    val bookInfoTagVerticalPadding: Dp = 4.dp
+    val bookInfoTagVerticalPadding: Dp = 3.dp
     val bookInfoTagCornerRadius: Dp = 8.dp
     val bookInfoTouchTarget: Dp = 48.dp
+    // MD3 Material Tonal：36dp 表面 / 20dp 图标；48dp 命中区不重叠。
+    val bookInfoTopBarHeight: Dp = 64.dp
+    val bookInfoTopBarButtonSize: Dp = 36.dp
+    val bookInfoTopBarIconSize: Dp = 20.dp
+    val bookInfoTopBarVisibleEdge: Dp = 16.dp
+    val bookInfoTopBarTouchEdge: Dp = bookInfoTopBarVisibleEdge -
+        (bookInfoTouchTarget - bookInfoTopBarButtonSize) / 2
+    val bookInfoTopBarTouchGap: Dp = 0.dp
     val bookInfoActionMinHeight: Dp = 72.dp
     val bookInfoIconSize: Dp = 24.dp
     val bookInfoSourceIconSize: Dp = 14.dp
     val bookInfoFabIconSize: Dp = 18.dp
     val bookInfoFabSpacer: Dp = 88.dp
-    /** 与 activity_book_info.xml 的 vw_backdrop_fade(72dp) 联动：72 + 8。 */
-    val bookInfoHeaderBottomPadding: Dp = 80.dp
+    /** 与 activity_book_info.xml 的 vw_backdrop_fade(8dp) 联动：8 + 8。 */
+    val bookInfoHeaderBottomPadding: Dp = 16.dp
 
     // ── 书架条目（列表 / 网格，尺寸对齐原 item_bookshelf_* 布局）──
 
@@ -679,29 +691,35 @@ object AppDimens {
     val dialogOptionsMaxHeight: Dp = 320.dp
 
     // ── 通用快速滚动条（VerticalScrollbar）──
-    // 对齐参考分支 NG_main 阅读页目录抽屉的快速滚动块（NgLazyListFastScroller 的 FLOATING_HANDLE 变体）：
-    // 无常驻轨道，只有一块带上下箭头的浮动拖柄
+    // 第一层提示进度，长按后展开第二层；视觉尺寸与命中区分开。
 
-    /** 拖拽感应区宽度（比拖柄宽，拖柄贴右缘） */
-    val scrollbarRailWidth: Dp = 28.dp
+    /** 共享轨道允许事件透传；只有当前指示块附近的 48dp 命中框可激活。 */
+    val scrollbarRailWidth: Dp = 48.dp
+    val scrollbarTouchTarget: Dp = 48.dp
+    val scrollbarIndicatorWidth: Dp = 3.dp
+    val scrollbarIndicatorHeight: Dp = 36.dp
+    val scrollbarEdgeInset: Dp = 2.dp
+    const val SCROLLBAR_INDICATOR_BLEND = 0.12f
+    const val SCROLLBAR_INDICATOR_ALPHA_LIGHT = 0.30f
+    const val SCROLLBAR_INDICATOR_ALPHA_DARK = 0.48f
 
     /** 浮动拖柄宽度 */
-    val scrollbarHandleWidth: Dp = 24.dp
+    val scrollbarHandleWidth: Dp = 20.dp
 
     /** 浮动拖柄高度：能放下上下两个箭头 */
-    val scrollbarHandleHeight: Dp = 56.dp
+    val scrollbarHandleHeight: Dp = 44.dp
 
     /** 浮动拖柄圆角 */
-    val scrollbarHandleCornerRadius: Dp = 12.dp
+    val scrollbarHandleCornerRadius: Dp = 10.dp
 
     /** 浮动拖柄描边粗细 */
     val scrollbarHandleBorderWidth: Dp = 0.5.dp
 
     /** 拖柄内箭头尺寸 */
-    val scrollbarChevronSize: Dp = 16.dp
+    val scrollbarChevronSize: Dp = 14.dp
 
     /** 两个箭头之间的间距 */
-    val scrollbarChevronSpacing: Dp = 2.dp
+    val scrollbarChevronSpacing: Dp = 1.dp
 
     /** 拖柄上下内缩：拖柄不会贴到列表首尾 */
     val scrollbarVerticalPadding: Dp = 8.dp
@@ -1176,4 +1194,22 @@ object AppDimens {
 
     /** 控制坞内「模式 / 目录」两格图标的轻微上移，让图标与文字在 48dp 里居中得更好 */
     val playerDockSideIconOffset: Dp = 1.dp
+    // ── 书籍缓存选择页 ──
+
+    /** 紧凑列表保留完整触控尺寸；本组不调整其他页面的尺寸。 */
+    val cacheSelectorTouchTarget: Dp = 48.dp
+    val cacheSelectorHorizontalPadding: Dp = 16.dp
+    val cacheSelectorItemPadding: Dp = 10.dp
+    val cacheSelectorBarPadding: Dp = 8.dp
+    val cacheSelectorSpacing: Dp = 8.dp
+    val cacheSelectorTextSpacing: Dp = 2.dp
+    val cacheSelectorZeroPadding: Dp = 0.dp
+    val cacheSelectorBorderWidth: Dp = 0.5.dp
+    val cacheSelectorCoverWidth: Dp = 42.dp
+    val cacheSelectorCoverHeight: Dp = 56.dp
+    val cacheSelectorEmptyPadding: Dp = 24.dp
+    val cacheSelectorEmptyIconSize: Dp = 32.dp
+    const val CACHE_SELECTOR_SELECTED_ALPHA = 0.08f
+
+    // ── 书籍缓存选择页结束 ──
 }

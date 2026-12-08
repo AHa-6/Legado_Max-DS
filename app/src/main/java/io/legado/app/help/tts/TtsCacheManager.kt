@@ -52,12 +52,6 @@ object TtsCacheManager {
     /** 单章超过这个数量就打印一次进度，避免刷屏。 */
     private const val PROGRESS_LOG_STEP = 20
 
-    /** 能离线合成的脚本类引擎：内置脚本与用户导入脚本。 */
-    private val SCRIPT_KINDS = setOf(
-        TtsCacheParams.Kind.BUILTIN,
-        TtsCacheParams.Kind.SCRIPT,
-    )
-
     /** 缓存任务的运行状态，供 UI 展示。 */
     data class State(
         val running: Boolean = false,
@@ -499,4 +493,10 @@ object TtsCacheManager {
         val id = TtsCacheParams.engineSelection(book)?.toLongOrNull() ?: return null
         return appDb.httpTTSDao.get(id)
     }
+
+    /** 能离线合成的脚本类引擎：内置脚本与用户导入脚本。 */
+    private val SCRIPT_KINDS = setOf(
+        TtsCacheParams.Kind.BUILTIN,
+        TtsCacheParams.Kind.SCRIPT,
+    )
 }

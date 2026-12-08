@@ -85,6 +85,16 @@ class TtsCastConfigDialog() : BaseComposeDialogFragment() {
                 }
             }
         }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                viewModel.castChanges.collect { change ->
+                    if (change.bookUrl == currentBook.bookUrl && BaseReadAloudService.isActiveBook(change.bookUrl)) {
+                        ReadAloud.setTtsCastMode(requireContext(), change.bookUrl, change.enabled)
+                    }
+                    notifyTtsEngineSummary()
+                }
+            }
+        }
     }
 
     override fun onResume() {
@@ -122,6 +132,9 @@ class TtsCastConfigDialog() : BaseComposeDialogFragment() {
                     onClear = viewModel::clear,
                     onApply = { applyNow(currentBook, castState.cast.enabled, castState.kind) },
                     onRetry = viewModel::refresh,
+                    onEditSpeaker = viewModel::editSpeaker,
+                    onSpeakerEditor = viewModel::updateSpeakerEditor,
+                    onSaveSpeaker = viewModel::saveSpeaker,
                 ))
             }
         }

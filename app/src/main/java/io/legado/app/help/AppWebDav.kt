@@ -196,24 +196,43 @@ object AppWebDav {
      */
     @Throws(WebDavException::class)
     suspend fun downloadAndUnzipBackup(name: String) {
-        val authorization = authorization ?: return
-        val webDav = WebDav(rootWebDavUrl + name, authorization)
-        webDav.downloadTo(Backup.zipFilePath, true)
+        downloadAndUnzipBackup(name, onStage = null)
+    }
+
+    /** 下载、解密、解压分别报告实际阶段，保留原有无回调入口。 */
+    suspend fun downloadAndUnzipBackup(name: String, onStage: ((Int) -> Unit)?) {
+        val authorization = authorization ?: throw NoStackTraceException("webDav没有配置")
+        val restoreContext = currentCoroutineContext()
         val zipFile = File(Backup.zipFilePath)
-        val source = if (BackupCrypto.isEncrypted(zipFile)) {
-            val password = LocalConfig.password
-                ?: throw WebDavException("备份已加密，请先设置备份密码")
-            File("${Backup.zipFilePath}.dec").also { decrypted ->
-                BackupCrypto.decrypt(zipFile, decrypted, password)
-            }
-        } else {
-            zipFile
-        }
+        val decryptedFile = File("${Backup.zipFilePath}.dec")
         try {
+            restoreContext.ensureActive()
             FileUtils.delete(Backup.backupPath)
+            FileUtils.delete(zipFile)
+            FileUtils.delete(decryptedFile)
+            onStage?.invoke(R.string.fvd_downloading)
+            val webDav = WebDav(rootWebDavUrl + name, authorization)
+            webDav.downloadTo(Backup.zipFilePath, true)
+            restoreContext.ensureActive()
+            val source = if (BackupCrypto.isEncrypted(zipFile)) {
+                onStage?.invoke(R.string.restore_progress_decrypt)
+                val password = LocalConfig.password
+                    ?: throw WebDavException("备份已加密，请先设置备份密码")
+                BackupCrypto.decrypt(zipFile, decryptedFile, password)
+                decryptedFile
+            } else {
+                zipFile
+            }
+            restoreContext.ensureActive()
+            onStage?.invoke(R.string.restore_progress_unpack)
             ZipUtils.unZipToPath(source, Backup.backupPath)
+            restoreContext.ensureActive()
+        } catch (error: Throwable) {
+            FileUtils.delete(Backup.backupPath)
+            throw error
         } finally {
-            if (source != zipFile) FileUtils.delete(source.absolutePath)
+            FileUtils.delete(decryptedFile)
+            FileUtils.delete(zipFile)
         }
     }
 

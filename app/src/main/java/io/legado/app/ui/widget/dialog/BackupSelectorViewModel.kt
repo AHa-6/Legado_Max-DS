@@ -1,146 +1,150 @@
 package io.legado.app.ui.widget.dialog
 
 import android.app.Application
-import androidx.lifecycle.viewModelScope
 import io.legado.app.base.BaseViewModel
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.storage.BackupInfoHelper
 import io.legado.app.help.storage.BackupSelectorConfig
 import io.legado.app.help.storage.BackupSelectorConfig.Scope
+import io.legado.app.help.storage.BackupSensitiveData
+import io.legado.app.help.storage.BackupSensitiveSelection
 import io.legado.app.ui.widget.components.dialog.MultiSelectGroup
 import io.legado.app.ui.widget.components.dialog.MultiSelectItem
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 
-/**
- * 备份选择器界面状态。
- *
- * 这个状态只服务于弹窗展示：加载中显示进度，加载完成后提供分组数据、当前备份目标
- * 以及每个备份目标各自的选择结果。
- */
+enum class BackupSelectorEvent { Dismiss }
+
+/** 备份弹窗展示状态；两个目标各自保留文件选择和敏感选项草稿。 */
 sealed class BackupSelectorUiState {
     object Loading : BackupSelectorUiState()
+    object Failed : BackupSelectorUiState()
 
     data class Content(
         val groups: List<MultiSelectGroup>,
-        /** 当前展示的备份目标选项卡 */
         val scope: Scope,
-        /** 各备份目标独立的勾选结果 */
-        val selections: Map<Scope, Set<String>>
+        val selections: Map<Scope, Set<String>>,
+        val sensitiveSelections: Map<Scope, BackupSensitiveSelection>,
+        val saving: Boolean = false,
+        val saveFailed: Boolean = false,
     ) : BackupSelectorUiState() {
-
-        /** 当前选项卡的勾选结果 */
         val selectedKeys: Set<String>
             get() = selections[scope].orEmpty()
+
+        val sensitiveSelection: BackupSensitiveSelection
+            get() = sensitiveSelections[scope] ?: BackupSensitiveSelection()
+
+        // 敏感选项只是列表里的开关，不进入配置层的真实文件名列表或大小统计。
+        val selectedOptionKeys: Set<String>
+            get() = selectedKeys + sensitiveSelection.selectedKeys
     }
 }
 
-/**
- * 备份选择器的 ViewModel。
- *
- * 负责加载备份项详情、维护弹窗内两个备份目标各自的勾选状态，并在用户确认时统一写回配置。
- */
+/** 加载备份概览、维护按目标的草稿，确认关闭时统一在 IO 上持久化。 */
 class BackupSelectorViewModel(application: Application) : BaseViewModel(application) {
 
     private val _uiState = MutableStateFlow<BackupSelectorUiState>(BackupSelectorUiState.Loading)
     val uiState: StateFlow<BackupSelectorUiState> = _uiState.asStateFlow()
+
+    private val _events = Channel<BackupSelectorEvent>(Channel.UNLIMITED)
+    val events = _events.receiveAsFlow()
 
     init {
         load()
     }
 
     fun load() {
-        // 备份概览会读取数据库数量和文件大小，必须放到 IO 线程，避免阻塞主线程。
-        viewModelScope.launch(Dispatchers.IO) {
-            _uiState.value = buildUiState()
+        _uiState.value = BackupSelectorUiState.Loading
+        execute {
+            buildUiState()
+        }.onSuccess {
+            _uiState.value = it
+        }.onError {
+            _uiState.value = BackupSelectorUiState.Failed
         }
     }
 
-    /**
-     * 切换备份目标选项卡。
-     *
-     * 两个选项卡各自维护独立的勾选结果，切换只改变当前展示的目标，不会丢失已改动。
-     */
+    /** 切换只改变展示目标，另一目标的草稿保留。 */
     fun onScopeChange(scope: Scope) {
         updateContent { it.copy(scope = scope) }
     }
 
-    /**
-     * 处理用户选择项变化事件。
-     *
-     * 只影响当前选项卡所属的备份目标。
-     *
-     * @param key 被选择项的键值。
-     * @param isSelected 如果为 true，则添加到选中项集合；否则从集合中移除。
-     */
-
+    /** 文件和敏感选项使用不同草稿，只有当前目标发生变化。 */
     fun onSelectionChange(key: String, isSelected: Boolean) {
         updateContent { content ->
-            val keys = content.selectedKeys
-            val newKeys = if (isSelected) keys + key else keys - key
-            content.copy(selections = content.selections + (content.scope to newKeys))
+            if (key in BackupSensitiveData.optionKeys) {
+                val selection = content.sensitiveSelection.withSelection(key, isSelected)
+                content.copy(sensitiveSelections = content.sensitiveSelections + (content.scope to selection))
+            } else {
+                val keys = content.selectedKeys
+                val newKeys = if (isSelected) keys + key else keys - key
+                content.copy(selections = content.selections + (content.scope to newKeys))
+            }
         }
     }
 
-    /**
-     * 全选当前选项卡的所有备份项。
-     */
     fun selectAll() {
         updateContent { content ->
-            content.copy(selections = content.selections + (content.scope to allKeys()))
+            content.copy(
+                selections = content.selections + (content.scope to allKeys()),
+                sensitiveSelections = content.sensitiveSelections +
+                    (content.scope to BackupSensitiveSelection()),
+            )
         }
     }
 
-    /**
-     * 取消全选当前选项卡的所有备份项。
-     */
     fun deselectAll() {
         updateContent { content ->
-            content.copy(selections = content.selections + (content.scope to emptySet()))
+            content.copy(
+                selections = content.selections + (content.scope to emptySet()),
+                sensitiveSelections = content.sensitiveSelections +
+                    (content.scope to BackupSensitiveSelection(false, false, false)),
+            )
         }
     }
 
+    /** 保存成功才关闭；失败保留草稿，用户可再次确认重试。 */
     fun saveSelection() {
         val content = _uiState.value as? BackupSelectorUiState.Content ?: return
-        // 弹窗内的勾选变化先保存在内存中，只有用户确认关闭时才写回配置文件；
-        // 本地与云端的勾选结果分别写回，互不影响。
-        content.selections.forEach { (scope, keys) ->
-            BackupSelectorConfig.setSelectedKeys(keys, scope)
+        if (content.saving) return
+        _uiState.value = content.copy(saving = true, saveFailed = false)
+        execute {
+            content.selections.forEach { (scope, keys) ->
+                BackupSelectorConfig.setSelectedKeys(keys, scope)
+            }
+            content.sensitiveSelections.forEach { (scope, selection) ->
+                BackupSelectorConfig.setSensitiveSelection(selection, scope)
+            }
+            BackupSelectorConfig.save()
+        }.onSuccess {
+            _uiState.value = content.copy(saving = false, saveFailed = false)
+            _events.trySend(BackupSelectorEvent.Dismiss)
+        }.onError {
+            _uiState.value = content.copy(saving = false, saveFailed = true)
         }
-        BackupSelectorConfig.save()
     }
 
-    /**
-     * 格式化选中项的总大小。
-     *
-     * @param selectedItems 选中的备份项列表。
-     * @return 格式化后的总大小字符串。
-     */
-    fun formatTotalSize(selectedItems: List<MultiSelectItem>): String {
-        return BackupInfoHelper.formatSize(selectedItems.sumOf { it.rawSize ?: 0L })
-    }
+    fun formatTotalSize(selectedItems: List<MultiSelectItem>): String =
+        BackupInfoHelper.formatSize(selectedItems.sumOf { it.rawSize ?: 0L })
 
     private fun updateContent(
         block: (BackupSelectorUiState.Content) -> BackupSelectorUiState.Content
     ) {
         val content = _uiState.value as? BackupSelectorUiState.Content ?: return
-        _uiState.value = block(content)
+        if (!content.saving) _uiState.value = block(content)
     }
 
     private fun allKeys(): Set<String> = BackupSelectorConfig.allItems.map { it.key }.toSet()
 
     private fun buildUiState(): BackupSelectorUiState.Content {
-        // 在 ViewModel 中把存储层的备份定义转换成通用多选弹窗模型，
-        // 避免 BackupSelectorConfig 反向依赖 UI 组件类。
         val overview = BackupInfoHelper.getBackupOverview()
         val fileInfoByName = overview.items.associateBy { it.fileName }
-        // 各备份目标加载自己独立的勾选结果
-        val selections = Scope.values()
-            .associateWith { BackupSelectorConfig.getSelectedKeys(it) }
+        val selections = Scope.values().associateWith { BackupSelectorConfig.getSelectedKeys(it) }
+        val sensitiveSelections = Scope.values().associateWith { BackupSelectorConfig.getSensitiveSelection(it) }
         val localKeys = selections[Scope.Local].orEmpty()
         val groups = BackupSelectorConfig.groupItems.map { (groupName, items) ->
             MultiSelectGroup(
@@ -151,7 +155,6 @@ class BackupSelectorViewModel(application: Application) : BaseViewModel(applicat
                     val countInfo = BackupInfoHelper.getItemCount(item.key)
                         .takeIf { it > 0 }
                         ?.let { "$it 个" }
-
                     MultiSelectItem(
                         key = item.key,
                         title = item.title,
@@ -169,18 +172,16 @@ class BackupSelectorViewModel(application: Application) : BaseViewModel(applicat
         return BackupSelectorUiState.Content(
             groups = groups,
             scope = Scope.Local,
-            selections = selections
+            selections = selections,
+            sensitiveSelections = sensitiveSelections,
         )
     }
 
-    private fun BackupSelectorConfig.BackupItem.overviewFileName(): String {
-        return when (key) {
-            // 选择器持久化的是 "bg"，但 BackupInfoHelper 统计时使用的是展示分组 key。
-            "backgroundImages" -> "backgroundImages"
-            // BackupSelectorConfig 中 fileName 与 BackupInfoHelper 使用的常量不一致的条目。
-            "readShareConfig" -> ReadBookConfig.shareConfigFileName
-            "directLinkRule" -> DirectLinkUpload.ruleFileName
-            else -> fileName
-        }
+    private fun BackupSelectorConfig.BackupItem.overviewFileName(): String = when (key) {
+        // 持久化名称和概览统计使用的名称不同，兼容原有选择 key。
+        "backgroundImages" -> "backgroundImages"
+        "readShareConfig" -> ReadBookConfig.shareConfigFileName
+        "directLinkRule" -> DirectLinkUpload.ruleFileName
+        else -> fileName
     }
 }

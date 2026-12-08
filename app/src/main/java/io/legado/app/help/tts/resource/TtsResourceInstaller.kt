@@ -54,7 +54,7 @@ object TtsResourceInstaller {
         }
         currentCoroutineContext().ensureActive()
         val existed = TtsEngineStore.importedEngines().any {
-            it.id == entry.payload.engineId.ifBlank { it.id } || it.name == entry.name
+            (entry.payload.engineId.isNotBlank() && it.id == entry.payload.engineId) || it.name == entry.name
         }
         val conflict = if (replace) TtsEngineStore.ImportConflict.OVERWRITE
         else TtsEngineStore.ImportConflict.KEEP_BOTH
@@ -78,7 +78,14 @@ object TtsResourceInstaller {
     }
 
     /** 该资源是否已经装过（按引擎名或声明的 engineId 比对）。 */
-    fun isInstalled(entry: TtsResourceEntry): Boolean = localVersion(entry) != null
+    fun installedKey(entry: TtsResourceEntry): String? {
+        if (entry.payload.engineId == TtsEngineStore.MICROSOFT_TRANSLATOR_ID) return "builtin"
+        return TtsEngineStore.importedEngines().firstOrNull {
+            (entry.payload.engineId.isNotBlank() && it.id == entry.payload.engineId) || it.name == entry.name
+        }?.let { "script:${it.id}" }
+    }
+
+    fun isInstalled(entry: TtsResourceEntry): Boolean = installedKey(entry) != null
 
     /**
      * 本地已安装的版本名；没装过返回 null。
@@ -88,6 +95,7 @@ object TtsResourceInstaller {
      */
     fun localVersion(entry: TtsResourceEntry): String? {
         val engineId = entry.payload.engineId
+        if (engineId == TtsEngineStore.MICROSOFT_TRANSLATOR_ID) return TtsEngineStore.builtinEngine().version.orEmpty()
         val existing = TtsEngineStore.importedEngines().firstOrNull {
             it.name == entry.name || (engineId.isNotBlank() && it.id == engineId)
         } ?: return null

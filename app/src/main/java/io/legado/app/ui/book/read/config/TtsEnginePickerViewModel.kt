@@ -37,6 +37,9 @@ internal data class TtsEnginePickerState(
     val bookOverride: Boolean = false,
     val voices: List<TtsPickerVoice> = emptyList(),
     val voiceId: String = "",
+    val voiceEngineKey: String = "",
+    val voicesLoading: Boolean = false,
+    val voiceError: String? = null,
 )
 
 private data class TtsEnginePickerRequest(val bookUrl: String?, val generation: Long)
@@ -49,6 +52,25 @@ internal class TtsEnginePickerViewModel(private val gateway: TtsPickerGateway) :
     private val writeState = MutableStateFlow(TtsEnginePickerWriteState())
     private var generation = 0L
     private var saveJob: Job? = null
+    private val voiceRequests = MutableStateFlow<Pair<String, Long>?>(null)
+    private var voiceGeneration = 0L
+    private val voiceState = voiceRequests.flatMapLatest { request ->
+        if (request == null) return@flatMapLatest flowOf(TtsEnginePickerState())
+        gateway.observeVoices(request.first).map { snapshot ->
+            TtsEnginePickerState(loading = false, voiceEngineKey = snapshot.engineKey,
+                voices = snapshot.voices, voiceId = snapshot.selectedId)
+        }.onStart { emit(TtsEnginePickerState(voicesLoading = true, voiceEngineKey = request.first)) }
+            .catch { error ->
+                if (error is CancellationException) throw error
+                logFailure("observeVoices", requests.value?.bookUrl, error)
+                emit(TtsEnginePickerState(voiceEngineKey = request.first, voiceError = error.displayMessage()))
+            }
+    }
+
+    fun loadVoices(key: String, force: Boolean = false) {
+        if (!force && voiceRequests.value?.first == key) return
+        voiceRequests.value = key to ++voiceGeneration
+    }
 
     private val readState = requests.flatMapLatest { request ->
         if (request == null) return@flatMapLatest flowOf(TtsEnginePickerState())
@@ -71,8 +93,11 @@ internal class TtsEnginePickerViewModel(private val gateway: TtsPickerGateway) :
             }
     }
 
-    val state: StateFlow<TtsEnginePickerState> = combine(readState, writeState) { read, write ->
-        read.copy(saving = write.saving, error = write.error ?: read.error)
+    val state: StateFlow<TtsEnginePickerState> = combine(readState, writeState, voiceState) { read, write, voice ->
+        read.copy(saving = write.saving, error = write.error ?: read.error,
+            voices = voice.voices, voiceId = voice.voiceId,
+            voiceEngineKey = voice.voiceEngineKey, voicesLoading = voice.voicesLoading,
+            voiceError = voice.voiceError)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TtsEnginePickerState())
 
     // 关键保存事件在暂停/旋转期间排队；由 Fragment 在 STARTED 消费。
@@ -92,6 +117,7 @@ internal class TtsEnginePickerViewModel(private val gateway: TtsPickerGateway) :
 
     fun save(entry: TtsPickerEngine?, global: Boolean, voiceId: String) {
         val request = requests.value ?: return
+        if (entry?.enabled == false) return
         if (writeState.value.saving || (entry == null && (request.bookUrl == null || global))) return
         writeState.value = TtsEnginePickerWriteState(saving = true)
         saveJob = viewModelScope.launch {
