@@ -10,7 +10,12 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updateLayoutParams
 import androidx.core.widget.NestedScrollView
 import io.legado.app.utils.ColorUtils
+import io.legado.app.utils.dpToPx
 import io.legado.app.utils.setOnApplyWindowInsetsListenerCompat
+
+// MD3 的 MediumFlexibleTopAppBar 未传 subtitle：ContainerHeight 为 112dp；
+// 仅内容避让使用展开高度，现有 64dp 按钮行及其命中区保持独立。
+private const val BookInfoHeaderExpandedHeight = 112
 
 /** 仅管理顶部避让和系统栏明暗；按钮几何、颜色及菜单均由 BookInfoTopBar 绘制。 */
 internal class BookInfoTopBarController(
@@ -22,6 +27,7 @@ internal class BookInfoTopBarController(
 ) {
     private val buttonBarHeight = topBar.layoutParams.height
     private val initialContentTop = scrollContent.paddingTop
+    private val expandedContentTop = maxOf(buttonBarHeight, BookInfoHeaderExpandedHeight.dpToPx())
     private var surfaceColor = Color.TRANSPARENT
     private var lastTopInset = -1
     private var lastLeftInset = -1
@@ -68,7 +74,7 @@ internal class BookInfoTopBarController(
         topBar.updateLayoutParams { height = buttonBarHeight + top }
         topBar.setPadding(left, top, right, topBar.paddingBottom)
         scrollContent.setPadding(scrollContent.paddingLeft,
-            initialContentTop + buttonBarHeight + top, scrollContent.paddingRight, scrollContent.paddingBottom)
+            initialContentTop + expandedContentTop + top, scrollContent.paddingRight, scrollContent.paddingBottom)
     }
 
     private fun fallbackStatusBarHeight(): Int {

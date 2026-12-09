@@ -9,9 +9,16 @@ import java.io.Reader
 
 internal enum class SharedImportType {
     BOOK_SOURCE, RSS_SOURCE, REPLACE_RULE, THEME, DICT_RULE, TXT_TOC_RULE, HTTP_TTS,
+    BACKUP, APPLICATION_THEME, READING_THEME_PACKAGE, BUBBLE_PACKAGE,
 }
 
-internal data class SharedImportPreview(val type: SharedImportType, val source: String)
+internal data class SharedImportPreview(
+    val type: SharedImportType,
+    val source: String,
+    val displayName: String = "",
+    val itemCount: Int = 1,
+    val summary: String = "",
+)
 
 /**
  * 只识别顶层格式，校验和保存仍由原导入预览负责。
@@ -28,7 +35,10 @@ internal suspend fun readSharedImportType(input: Reader): SharedImportType? {
     if (first == -1) return null
     reader.reset()
     // 和现有书源解析器一致：非 JSON 正文交给单文件 JS 书源校验，不在分发层执行脚本。
-    if (first != '['.code && first != '{'.code) return SharedImportType.BOOK_SOURCE
+    if (first != '['.code && first != '{'.code) {
+        // This function only receives text after readSharedImportFile has rejected binary bytes.
+        return SharedImportType.BOOK_SOURCE
+    }
     val json = JsonReader(reader).apply { strictness = Strictness.LENIENT }
     if (json.peek() == JsonToken.BEGIN_ARRAY) json.beginArray()
     if (json.peek() != JsonToken.BEGIN_OBJECT) return null

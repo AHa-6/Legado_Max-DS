@@ -113,7 +113,7 @@ internal fun SettingsMenuScreen(
             SettingsRow(
                 iconRes = R.drawable.ic_backup,
                 title = stringResource(R.string.backup_restore),
-                summary = stringResource(R.string.backup_summary),
+                summary = stringResource(R.string.backup_restore_summary),
                 onClick = { onOpenConfig(ConfigTag.BACKUP_CONFIG) },
             )
             // AI 设置：ConfigActivity 早就注册了 AI_CONFIG、AiConfigScreen 也早已成型，

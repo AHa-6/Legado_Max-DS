@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bcs_v2_filter">Filters</string>
+    <string name="bcs_v2_filter_count">Filters · %d</string>
+    <string name="bcs_v2_filter_title">Filter cached books</string>
+    <string name="bcs_v2_filter_hint">Changes apply immediately. Filtering keeps all your selections.</string>
+    <string name="bcs_v2_clear_conditions">Clear all</string>
+    <string name="bcs_v2_close_filters">Done</string>
+    <string name="bcs_v2_current_results">Current results</string>
+    <string name="bcs_v2_all_selected">All selected · %d books</string>
+    <string name="bcs_v2_hidden_selected">Includes %d selected outside these results</string>
+    <string name="bcs_v2_remove_condition">Remove %s</string>
+    <string name="bcs_v2_search_value">Search: %s</string>
+    <string name="bcs_v2_missing_group">Unavailable group</string>
+    <string name="bcs_v2_no_tags">No tags on cached books</string>
+</resources>

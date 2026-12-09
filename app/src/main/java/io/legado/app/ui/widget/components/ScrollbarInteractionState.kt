@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 internal const val ScrollbarIndicatorHideDelayMillis = 1_200L
 internal const val ScrollbarExpandedHoldMillis = 1_800L
 internal const val ScrollbarFadeDurationMillis = 150
+internal const val ScrollbarExpansionDurationMillis = 300
 
 /** 两级滚动条的瞬态；不持久化按压、展开或拖拽状态。 */
 @Stable

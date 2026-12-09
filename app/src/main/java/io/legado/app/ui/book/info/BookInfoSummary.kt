@@ -2,24 +2,27 @@ package io.legado.app.ui.book.info
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.core.os.ConfigurationCompat
 import io.legado.app.R
 import io.legado.app.ui.theme.AppDimens
 import io.legado.app.utils.formatReadDuration
+import java.util.Locale
 
 /** MD3 的目录标题、最新章节、章节进度三档排版，保留蝶书累计阅读时长。 */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BookInfoSummary(
     modifier: Modifier = Modifier,
@@ -45,34 +48,49 @@ fun BookInfoSummary(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
+        val isChinese = ConfigurationCompat.getLocales(LocalConfiguration.current)[0]?.language ==
+            Locale.CHINESE.language
+        val readChapter = if (isChinese) {
+            // 共用 read_chapter_index 仍被其他页面使用；详情页只复用已有词条，不改其全局句式。
+            stringResource(R.string.rr_cichen_read_prefix).trim() + " " +
+                (state.durChapterIndex + 1) + " " + stringResource(R.string.chapter)
+        } else {
+            stringResource(R.string.read_chapter_index, state.durChapterIndex + 1)
+        }
         val progress = when {
             state.durChapterIndex == 0 && state.durChapterPos == 0 -> stringResource(R.string.is_unread)
             state.totalChapterNum > 0 && state.durChapterIndex + 1 == state.totalChapterNum ->
                 stringResource(R.string.smart_tag_rule_finished)
-            else -> stringResource(R.string.read_chapter_index, state.durChapterIndex + 1)
+            else -> readChapter
         }
-        FlowRow(
+        val total = stringResource(R.string.all_chapter_num, state.totalChapterNum)
+        val readTime = if (state.showReadRecord && state.readTimeMillis > 0L) {
+            stringResource(R.string.book_read_time_label,
+                formatReadDuration(LocalContext.current, state.readTimeMillis))
+        } else null
+        val failure = if (state.tocLoadFailed) stringResource(R.string.error_load_toc) else null
+        val scheme = MaterialTheme.colorScheme
+        // 同一 Text 内合成，换行和字体放大时也不会把独立分隔符挤落、丢失或重排。
+        val metadata = buildAnnotatedString {
+            withStyle(SpanStyle(color = scheme.primary, fontWeight = FontWeight.Bold)) {
+                append(total)
+            }
+            append(" | ")
+            append(progress)
+            if (readTime != null) {
+                append(" · ")
+                append(readTime)
+            }
+            if (failure != null) {
+                append(" · ")
+                withStyle(SpanStyle(color = scheme.error)) { append(failure) }
+            }
+        }
+        Text(
+            text = metadata,
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSectionSpacing),
-            verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
-        ) {
-            Text(stringResource(R.string.all_chapter_num, state.totalChapterNum),
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-            Text("|", style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(progress, style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (state.showReadRecord && state.readTimeMillis > 0L) {
-                Text(stringResource(R.string.book_read_time_label,
-                    formatReadDuration(LocalContext.current, state.readTimeMillis)),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            if (state.tocLoadFailed) {
-                Text(stringResource(R.string.error_load_toc),
-                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
-            }
-        }
+            style = MaterialTheme.typography.labelMedium,
+            color = scheme.onSurfaceVariant,
+        )
     }
 }

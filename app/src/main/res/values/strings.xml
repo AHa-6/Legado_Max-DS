@@ -1047,8 +1047,9 @@
     <string name="text_bottom_justify">Text align bottom</string>
     <string name="auto_page_speed">Auto scroll speed</string>
     <string name="sort_by_url">Sort by URL</string>
-    <string name="backup_summary">Tap to choose local storage, WebDAV, or both. Long press for local backup.</string>
-    <string name="restore_summary">Restore from WebDAV first, Restore form the local backup on long click</string>
+    <string name="backup_restore_summary">Back up and restore data, and configure reading progress sync.</string>
+    <string name="backup_summary">Tap to choose local storage, WebDAV, or both as the backup destination; long press to start a local backup.</string>
+    <string name="restore_summary">Tap to select a WebDAV backup file to restore; long press to select a local ZIP backup file.</string>
     <string name="import_old_summary">Select a legacy backup folder</string>
     <string name="enabled">Enabled</string>
     <string name="disabled">Disabled</string>

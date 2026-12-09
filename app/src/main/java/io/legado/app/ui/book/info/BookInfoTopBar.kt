@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -60,6 +61,8 @@ import io.legado.app.ui.theme.LegadoTheme
 internal fun BookInfoTopBar(
     modifier: Modifier = Modifier,
     inBookshelf: Boolean,
+    hasCustomButton: Boolean = false,
+    onCustomButtonClick: () -> Unit = {},
     onBackClick: () -> Unit,
     onPrepareMenu: (Menu) -> Unit,
     onMenuItemClick: (MenuItem) -> Unit,
@@ -81,6 +84,10 @@ internal fun BookInfoTopBar(
         Spacer(Modifier.weight(1f))
         Row(horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoTopBarTouchGap),
             verticalAlignment = Alignment.CenterVertically) {
+            if (hasCustomButton) {
+                BookInfoTopBarButton(Icons.Default.Tune, stringResource(R.string.custom_button),
+                    onCustomButtonClick)
+            }
             if (inBookshelf) {
                 BookInfoTopBarButton(Icons.Default.Edit, stringResource(R.string.edit),
                     { menu.findItem(R.id.menu_edit)?.let(onMenuItemClick) })
@@ -109,7 +116,8 @@ internal fun BookInfoTopBar(
                     for (index in 0 until currentMenu.size()) {
                         val item = currentMenu.getItem(index)
                         val isTopBarAction = item.itemId == R.id.menu_edit ||
-                            item.itemId == R.id.menu_share_it
+                            item.itemId == R.id.menu_share_it ||
+                            item.itemId == R.id.menu_custom_btn
                         if (item.isVisible && !isTopBarAction) {
                             key(item.itemId) {
                                 DropdownMenuItem(

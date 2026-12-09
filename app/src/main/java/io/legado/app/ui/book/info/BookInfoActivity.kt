@@ -7,7 +7,6 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.util.Size
 import android.view.LayoutInflater
 import android.view.Menu
 import android.view.MenuItem
@@ -275,6 +274,7 @@ class BookInfoActivity :
     private val waitDialog by lazy { WaitDialog(this) }
     private var editMenuItem: MenuItem? = null
     private var menuCustomBtn: MenuItem? = null
+    private var hasCustomButton by mutableStateOf(false)
     private var authorOtherWorksRawBooks = emptyList<SearchBook>()
 
     /** 书籍底部弹窗状态 */
@@ -512,19 +512,7 @@ class BookInfoActivity :
 
     override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
         when (item.itemId) {
-            R.id.menu_custom_btn -> {
-                viewModel.bookSource?.customButton?.let {
-                    viewModel.getBook()?.let { book ->
-                        SourceCallBack.callBackBtn(
-                            this,
-                            SourceCallBack.CLICK_CUSTOM_BUTTON,
-                            viewModel.bookSource,
-                            book,
-                            null,
-                        )
-                    }
-                }
-            }
+            R.id.menu_custom_btn -> onCustomButtonAction()
 
             R.id.menu_edit -> {
                 viewModel.getBook()?.let {
@@ -675,6 +663,20 @@ class BookInfoActivity :
         return super.onCompatOptionsItemSelected(item)
     }
 
+    /** 主页定制入口与兼容菜单复用书源原有动作，不另建第二套定制功能。 */
+    private fun onCustomButtonAction() {
+        if (!viewModel.hasCustomBtn) return
+        val source = viewModel.bookSource ?: return
+        val book = viewModel.getBook() ?: return
+        SourceCallBack.callBackBtn(
+            this,
+            SourceCallBack.CLICK_CUSTOM_BUTTON,
+            source,
+            book,
+            null,
+        )
+    }
+
     override fun observeLiveBus() {
         viewModel.actionLive.observe(this) {
             when (it) {
@@ -765,7 +767,11 @@ class BookInfoActivity :
                 origin = book.origin,
                 isLocal = book.isLocal,
                 isWebFile = book.isWebFile,
-                // 阅读进度：摘要区的「共 N 章｜已读至第 M 章」要它（问题 6，对齐 md3）。
+                // 目录加载失败时仍展示书籍已有章数与真实阅读进度。
+                totalChapterNum = book.totalChapterNum,
+                durChapterTitle = book.durChapterTitle,
+                latestChapterTitle = book.latestChapterTitle,
+                // 阅读进度：摘要区的「共 N 章 | 已读 M 章」使用书籍记录。
                 // 用 durChapterIndex 而不是目录里的下标：换源后目录可能还没刷新，
                 // Book 上的进度才是用户真实的阅读位置。
                 durChapterIndex = book.durChapterIndex,
@@ -774,7 +780,8 @@ class BookInfoActivity :
         }
         showBookIntro(book)
         upReadRecord(book)
-        menuCustomBtn?.isVisible = viewModel.hasCustomBtn
+        hasCustomButton = viewModel.hasCustomBtn
+        menuCustomBtn?.isVisible = hasCustomButton
         upTvBookshelf()
         upKinds(book)
         upGroup(book.group)
@@ -1001,49 +1008,12 @@ class BookInfoActivity :
         val bgBook = binding.bgBook
         // 新旧系统和横竖屏均使用实际显示比例，首次测量前由布局监听补发请求。
         if (bgBook.width <= 0 || bgBook.height <= 0) return
-        val backdropSize = Size(bgBook.width, bgBook.height)
-        if (applyDisplayBlur(bgBook)) {
-            // MD3 在 480dp 画布居中裁切，源请求为 384×384，然后仅在显示层模糊。
-            BookCover.load(
-                context = this,
-                path = cover.path,
-                loadOnlyWifi = false,
-                sourceOrigin = cover.sourceOrigin,
-            )
-                .override(384, 384)
-                .dontTransform()
-                // 800ms 交叉淡入，与 md3 的 `Crossfade(animationSpec = tween(800))` 对齐。
-                // 没有这一层时，进页面背景图是硬切上来的（用户第 9 条「无动画」的另一处）。
-                .transition(com.bumptech.glide.load.resource.drawable.DrawableTransitionOptions.withCrossFade(800))
-                .into(bgBook)
-        } else {
-            // API 23~30 先按相同比例裁切，再把共用的显示半径折算到降采样位图。
-            BookCover.loadBlur(
-                context = this,
-                path = cover.path,
-                loadOnlyWifi = false,
-                sourceOrigin = cover.sourceOrigin,
-                md3Style = true,
-                backdropSize = backdropSize,
-            ).into(bgBook)
-        }
-    }
-
-    /** 返回 true 表示已使用显示层模糊，调用方不再叠加位图预模糊。 */
-    private fun applyDisplayBlur(view: android.widget.ImageView): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return false
-        val radius = BookCover.BOOK_INFO_BLUR_RADIUS_DP * resources.displayMetrics.density
-        return runCatching {
-            view.setRenderEffect(
-                android.graphics.RenderEffect.createBlurEffect(
-                    radius,
-                    radius,
-                    // 对齐 Compose blur 的有界采样，透明边缘由页面同源渐变承接。
-                    android.graphics.Shader.TileMode.DECAL,
-                ),
-            )
-            true
-        }.getOrDefault(false)
+        loadBookInfoBackdrop(
+            context = this,
+            view = bgBook,
+            path = cover.path,
+            sourceOrigin = cover.sourceOrigin,
+        )
     }
 
     private fun showCover(book: Book) {
@@ -1373,6 +1343,8 @@ class BookInfoActivity :
                 MaterialTheme(colorScheme = coverColorScheme ?: MaterialTheme.colorScheme) {
                     BookInfoTopBar(
                         inBookshelf = composeState.state.inBookshelf,
+                        hasCustomButton = hasCustomButton,
+                        onCustomButtonClick = ::onCustomButtonAction,
                         onBackClick = { supportFinishAfterTransition() },
                         onPrepareMenu = ::prepareBookInfoMenu,
                         onMenuItemClick = { onCompatOptionsItemSelected(it) },

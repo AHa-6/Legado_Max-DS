@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shared_package_checking">正在檢查分享檔案…</string>
+    <string name="shared_package_preparing">準備匯入</string>
+    <string name="shared_package_import">匯入</string>
+    <string name="shared_package_importing">正在匯入…</string>
+    <string name="shared_package_success">匯入完成</string>
+    <string name="shared_package_count">項目數量：%1$d</string>
+    <string name="shared_package_application_title">匯入應用主題</string>
+    <string name="shared_package_reading_title">匯入閱讀主題</string>
+    <string name="shared_package_bubble_title">匯入段評氣泡</string>
+    <string name="shared_package_application_description">將所選元件匯入應用主題庫。同名非內建應用主題可能被更新。本次不會自動套用主題。開始寫入後請等待結果。</string>
+    <string name="shared_package_reading_description">將此日間或夜間閱讀主題及背景匯入主題庫。同名且同日夜類型的主題會被更新。本次不會自動套用主題。開始寫入後請等待結果。</string>
+    <string name="shared_package_description">將這些項目匯入對應管理清單，供之後使用。本次不會自動套用。開始寫入後請等待結果。</string>
+    <string name="shared_package_day_theme">日間主題</string>
+    <string name="shared_package_night_theme">夜間主題</string>
+    <string name="shared_package_day_topbar">日間頂欄</string>
+    <string name="shared_package_night_topbar">夜間頂欄</string>
+    <string name="shared_package_day_bottom">日間底欄</string>
+    <string name="shared_package_night_bottom">夜間底欄</string>
+    <string name="shared_package_day_cover">日間封面</string>
+    <string name="shared_package_night_cover">夜間封面</string>
+    <string name="shared_package_done">已匯入 %1$d 項，未自動套用。</string>
+    <string name="shared_package_partial">僅匯入 %2$d 項中的 %1$d 項，匯入未完整完成；請先檢查管理清單，避免重複匯入。</string>
+    <string name="shared_package_interrupted">上次匯入過程被中斷，部分項目可能已經寫入。請先檢查管理清單再重新分享；此視窗不會重複執行匯入。</string>
+    <string name="shared_package_unknown">不支援此壓縮包或分享內容的匯入類型。</string>
+    <string name="shared_package_binary">此二進位檔案不是支援的匯入套件或文字規則來源。</string>
+    <string name="shared_package_damaged">壓縮包損壞、使用不支援的 ZIP 加密方式，或包含無效成員。</string>
+    <string name="shared_package_mixed">此壓縮包混合了獨立套件類型，或含有目前無法一起匯入的多個項目，請分別匯出後匯入。</string>
+    <string name="shared_package_volumes">此匯入入口暫不支援分卷或子卷配置的備份套件。</string>
+    <string name="shared_package_limit">此壓縮包超過匯入安全限額。</string>
+    <string name="shared_package_application_invalid">應用主題套件格式錯誤或版本不受支援。</string>
+    <string name="shared_package_reading_invalid">閱讀主題套件格式錯誤或缺少背景資源。</string>
+    <string name="shared_package_bubble_invalid">氣泡套件格式錯誤，無法解析其中的 bubble.json。</string>
+    <string name="shared_package_welcome_unsupported">暫不支援獨立開屏 ZIP 匯入；請透過含 welcomePackages 的備份套件選擇還原。</string>
+    <string name="shared_package_navigation_unsupported">暫不支援獨立底欄 ZIP 匯入；請匯入完整應用主題套件。</string>
+    <string name="shared_package_component_unsupported">此主題套件包含不支援的元件類型。</string>
+    <string name="shared_package_reading_compatibility">僅匯入此版本支援的主題名稱、日夜類型、四項色彩、導覽列透明開關、背景圖及模糊。字型、介面透明度等額外參數不會匯入。</string>
+</resources>

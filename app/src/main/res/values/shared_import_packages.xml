@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shared_package_checking">Checking shared file…</string>
+    <string name="shared_package_preparing">Prepare import</string>
+    <string name="shared_package_import">Import</string>
+    <string name="shared_package_importing">Importing…</string>
+    <string name="shared_package_success">Import complete</string>
+    <string name="shared_package_count">Items: %1$d</string>
+    <string name="shared_package_application_title">Import application theme</string>
+    <string name="shared_package_reading_title">Import reading theme</string>
+    <string name="shared_package_bubble_title">Import paragraph bubbles</string>
+    <string name="shared_package_application_description">Import the selected components into the application theme library. An existing non-built-in theme with the same name may be updated. This does not apply the theme. Once writing starts, wait for the result.</string>
+    <string name="shared_package_reading_description">Import this day or night reading theme and its background into the theme library. A theme with the same name and day/night mode will be updated. This does not apply the theme. Once writing starts, wait for the result.</string>
+    <string name="shared_package_description">Import these items into their library for later use. They are not automatically applied. Once writing starts, wait for the result.</string>
+    <string name="shared_package_day_theme">Day theme</string>
+    <string name="shared_package_night_theme">Night theme</string>
+    <string name="shared_package_day_topbar">Day top bar</string>
+    <string name="shared_package_night_topbar">Night top bar</string>
+    <string name="shared_package_day_bottom">Day bottom bar</string>
+    <string name="shared_package_night_bottom">Night bottom bar</string>
+    <string name="shared_package_day_cover">Day covers</string>
+    <string name="shared_package_night_cover">Night covers</string>
+    <string name="shared_package_done">Imported %1$d item(s). They have not been applied.</string>
+    <string name="shared_package_partial">Only %1$d of %2$d items were imported. Import was incomplete; check the library before trying again.</string>
+    <string name="shared_package_interrupted">The previous import was interrupted. Some items may already have been saved. Check the library before sharing again; this window will not repeat the import.</string>
+    <string name="shared_package_unknown">This archive or shared content is not a supported import type.</string>
+    <string name="shared_package_binary">This binary file is not a supported import package or text source.</string>
+    <string name="shared_package_damaged">The archive is damaged, encrypted with an unsupported ZIP method, or contains invalid entries.</string>
+    <string name="shared_package_mixed">This archive mixes independent package types or contains multiple items that cannot be imported together. Export each supported type separately.</string>
+    <string name="shared_package_volumes">Split or volume-layout backups are not supported by this import path.</string>
+    <string name="shared_package_limit">This archive exceeds the import safety limit.</string>
+    <string name="shared_package_application_invalid">Invalid or unsupported application theme package.</string>
+    <string name="shared_package_reading_invalid">Invalid reading theme package or missing background asset.</string>
+    <string name="shared_package_bubble_invalid">Invalid paragraph bubble package. Its bubble.json could not be parsed.</string>
+    <string name="shared_package_welcome_unsupported">Standalone welcome-screen ZIP import is not available. Use a backup containing welcomePackages in Restore instead.</string>
+    <string name="shared_package_navigation_unsupported">Standalone bottom-bar ZIP import is not available. Import the complete application theme package instead.</string>
+    <string name="shared_package_component_unsupported">This theme package contains an unsupported component type.</string>
+    <string name="shared_package_reading_compatibility">Only the theme name, day/night mode, four colors, navigation transparency, background image and blur supported by this version will be imported. Extra parameters such as fonts and layout opacity will not be imported.</string>
+</resources>

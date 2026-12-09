@@ -8,17 +8,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
@@ -26,10 +21,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -141,7 +133,7 @@ fun BookInfoHeaderWithBackdrop(
 }
 
 /** MD3 的左封面、右标题/作者/书源，保留蝶书的分类与自定义标签。 */
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BookInfoHeader(
     modifier: Modifier = Modifier,
@@ -192,7 +184,8 @@ fun BookInfoHeader(
                 onCoverPixelsChange = onCoverPixelsChange,
             )
             Column(
-                modifier = Modifier.weight(1f).align(Alignment.CenterVertically),
+                modifier = Modifier.weight(1f).align(Alignment.CenterVertically)
+                    .padding(vertical = AppDimens.bookInfoSectionSpacing),
                 verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
             ) {
                 Text(
@@ -209,7 +202,7 @@ fun BookInfoHeader(
                 )
                 if (showAuthor && state.author.isNotBlank()) {
                     Text(
-                        text = state.author,
+                        text = stringResource(R.string.author_show, state.author),
                         modifier = Modifier.fillMaxWidth()
                             .heightIn(min = AppDimens.bookInfoTouchTarget)
                             .wrapContentHeight(Alignment.CenterVertically)
@@ -221,26 +214,18 @@ fun BookInfoHeader(
                     )
                 }
                 if (showOrigin && state.originName.isNotBlank()) {
-                    Row(
+                    Text(
+                        text = stringResource(R.string.origin_show, state.originName) + " ⇄",
                         modifier = Modifier.fillMaxWidth()
                             .heightIn(min = AppDimens.bookInfoTouchTarget)
+                            .wrapContentHeight(Alignment.CenterVertically)
                             .clickable(role = Role.Button,
                                 onClickLabel = stringResource(R.string.change_origin), onClick = onOriginClick),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = state.originName,
-                            modifier = Modifier.weight(1f, fill = false),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.width(AppDimens.bookInfoSmallSpacing))
-                        Icon(Icons.Default.SwapHoriz, null,
-                            modifier = Modifier.size(AppDimens.bookInfoSourceIconSize),
-                            tint = MaterialTheme.colorScheme.primary)
-                    }
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -263,7 +248,7 @@ fun BookInfoHeader(
     }
 }
 
-/** 紧凑胶囊使用 8×3dp 内边距；48dp 约束命中层，不把胶囊背景撑高。 */
+/** 标签表面按 MD3 的强调小标签排版，48dp 约束留在可交互文字层。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BookInfoTagRow(
@@ -278,7 +263,7 @@ private fun BookInfoTagRow(
     LazyRow(
         state = listState,
         modifier = modifier.fillMaxWidth().fadingEdge(listState),
-        horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
+        horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSectionSpacing),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         itemsIndexed(labels, key = { index, label -> "$keyPrefix-$index-${label.first}" }) { _, item ->
@@ -293,17 +278,16 @@ private fun BookInfoTagRow(
                         onLongClick = onLongClick?.let { callback -> { callback(payload) } },
                     )
             } else Modifier
-            Box(modifier = action, contentAlignment = Alignment.Center) {
-                Text(
-                    text = label,
-                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainer, shape)
-                        .padding(horizontal = AppDimens.bookInfoTagHorizontalPadding,
-                            vertical = AppDimens.bookInfoTagVerticalPadding),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                )
-            }
+            Text(
+                text = label,
+                modifier = action.background(MaterialTheme.colorScheme.surfaceContainer, shape)
+                    .padding(horizontal = AppDimens.bookInfoTagHorizontalPadding,
+                        vertical = AppDimens.bookInfoSmallSpacing),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
         }
     }
 }

@@ -1044,8 +1044,9 @@
     <string name="text_bottom_justify">文字底部对齐</string>
     <string name="auto_page_speed">自动翻页速度</string>
     <string name="sort_by_url">地址排序</string>
-    <string name="backup_summary">点按选择本地、网络或两者；长按仅备份至本地。</string>
-    <string name="restore_summary">优先从 WebDav 恢复，长按从本地恢复</string>
+    <string name="backup_restore_summary">管理数据备份、恢复与阅读进度同步设置。</string>
+    <string name="backup_summary">点按选择备份到本地、WebDAV 或两者；长按直接发起本地备份。</string>
+    <string name="restore_summary">点按选择 WebDAV 备份文件进行恢复；长按选择本地 ZIP 备份文件。</string>
     <string name="import_old_summary">选择旧版备份文件夹</string>
     <string name="enabled">已启用</string>
     <string name="disabled">已禁用</string>

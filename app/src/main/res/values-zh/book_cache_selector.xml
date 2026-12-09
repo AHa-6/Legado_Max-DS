@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bcs_v2_filter">筛选</string>
+    <string name="bcs_v2_filter_count">筛选 · %d</string>
+    <string name="bcs_v2_filter_title">筛选缓存书籍</string>
+    <string name="bcs_v2_filter_hint">选择即时生效，筛选不会清除已选书籍。</string>
+    <string name="bcs_v2_clear_conditions">清空条件</string>
+    <string name="bcs_v2_close_filters">完成</string>
+    <string name="bcs_v2_current_results">当前结果</string>
+    <string name="bcs_v2_all_selected">全部已选 · %d 本</string>
+    <string name="bcs_v2_hidden_selected">含当前结果外已选 %d 本</string>
+    <string name="bcs_v2_remove_condition">移除%s条件</string>
+    <string name="bcs_v2_search_value">搜索：%s</string>
+    <string name="bcs_v2_missing_group">分组已不可用</string>
+    <string name="bcs_v2_no_tags">缓存书籍暂无标签</string>
+</resources>

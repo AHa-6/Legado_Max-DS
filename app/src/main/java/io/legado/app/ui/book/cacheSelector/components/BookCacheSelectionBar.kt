@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -19,73 +20,60 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import io.legado.app.R
+import io.legado.app.ui.book.cacheSelector.BookCacheListUiState
 import io.legado.app.ui.theme.AppDimens
 import io.legado.app.ui.theme.composeActionShape
 import io.legado.app.ui.theme.pageAccentColor
-import io.legado.app.ui.theme.pageCardContainerColor
 import io.legado.app.utils.ConvertUtils
 
-/** 全局选择摘要常驻底栏；零选择也能保存，清空备份选择并不等于删除缓存。 */
+/** 摘要永远是全局已选，隐藏选择单独说明；保存空选择仍可用。 */
 @Composable
 internal fun BookCacheSelectionBar(
     modifier: Modifier = Modifier,
-    selectedCount: Int,
-    totalSize: Long,
+    listState: BookCacheListUiState,
     canSave: Boolean,
     onSaveClick: () -> Unit,
     onExportClick: () -> Unit
 ) {
     val accentColor = pageAccentColor()
-    Surface(modifier = modifier, color = pageCardContainerColor()) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(
+    Surface(modifier = modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surface) {
+        Column {
+            HorizontalDivider(thickness = AppDimens.cacheSelectorBorderWidth, color = MaterialTheme.colorScheme.outlineVariant)
+            Column(
+                modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(
                     horizontal = AppDimens.cacheSelectorHorizontalPadding,
                     vertical = AppDimens.cacheSelectorBarPadding
                 ),
-            verticalArrangement = Arrangement.spacedBy(AppDimens.cacheSelectorSpacing)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(AppDimens.cacheSelectorSpacing),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(AppDimens.cacheSelectorSpacing)
             ) {
-                Text(
-                    text = stringResource(R.string.bcs_selected_count, selectedCount),
-                    modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = stringResource(R.string.bcs_total_size, ConvertUtils.formatFileSize(totalSize)),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(AppDimens.cacheSelectorSpacing)
-            ) {
-                Button(
-                    onClick = onSaveClick,
-                    modifier = Modifier.weight(1f).heightIn(min = AppDimens.cacheSelectorTouchTarget),
-                    enabled = canSave,
-                    shape = composeActionShape(),
-                    colors = ButtonDefaults.buttonColors(containerColor = accentColor)
-                ) {
-                    Text(stringResource(R.string.bcs_save_selection))
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AppDimens.cacheSelectorSpacing)) {
+                    Text(stringResource(R.string.bcs_v2_all_selected, listState.selectedCount),
+                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface)
+                    Text(ConvertUtils.formatFileSize(listState.totalSelectedSize),
+                        style = MaterialTheme.typography.labelLarge, color = accentColor)
                 }
-                OutlinedButton(
-                    onClick = onExportClick,
-                    modifier = Modifier.weight(1f).heightIn(min = AppDimens.cacheSelectorTouchTarget),
-                    enabled = canSave && selectedCount > 0,
-                    shape = composeActionShape(),
-                    border = BorderStroke(AppDimens.cacheSelectorBorderWidth, MaterialTheme.colorScheme.outline),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = accentColor)
-                ) {
-                    Text(stringResource(R.string.bcs_export_selected))
+                if (listState.hiddenSelectedCount > 0) {
+                    Text(stringResource(R.string.bcs_v2_hidden_selected, listState.hiddenSelectedCount),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppDimens.cacheSelectorSpacing)) {
+                    OutlinedButton(
+                        onClick = onExportClick,
+                        modifier = Modifier.weight(1f).heightIn(min = AppDimens.cacheSelectorTouchTarget),
+                        enabled = canSave && listState.selectedCount > 0,
+                        shape = composeActionShape(),
+                        border = BorderStroke(AppDimens.cacheSelectorBorderWidth, MaterialTheme.colorScheme.outline),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = accentColor)
+                    ) { Text(stringResource(R.string.bcs_export_selected)) }
+                    Button(
+                        onClick = onSaveClick,
+                        modifier = Modifier.weight(1f).heightIn(min = AppDimens.cacheSelectorTouchTarget),
+                        enabled = canSave,
+                        shape = composeActionShape(),
+                        colors = ButtonDefaults.buttonColors(containerColor = accentColor)
+                    ) { Text(stringResource(R.string.bcs_save_selection)) }
                 }
             }
         }

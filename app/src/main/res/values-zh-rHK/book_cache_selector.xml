@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bcs_v2_filter">篩選</string>
+    <string name="bcs_v2_filter_count">篩選 · %d</string>
+    <string name="bcs_v2_filter_title">篩選快取書籍</string>
+    <string name="bcs_v2_filter_hint">選擇即時生效，篩選不會清除已選書籍。</string>
+    <string name="bcs_v2_clear_conditions">清空條件</string>
+    <string name="bcs_v2_close_filters">完成</string>
+    <string name="bcs_v2_current_results">目前結果</string>
+    <string name="bcs_v2_all_selected">全部已選 · %d 本</string>
+    <string name="bcs_v2_hidden_selected">包含目前結果外已選的 %d 本</string>
+    <string name="bcs_v2_remove_condition">移除%s條件</string>
+    <string name="bcs_v2_search_value">搜尋：%s</string>
+    <string name="bcs_v2_missing_group">分組已無法使用</string>
+    <string name="bcs_v2_no_tags">快取書籍暫無標籤</string>
+</resources>
