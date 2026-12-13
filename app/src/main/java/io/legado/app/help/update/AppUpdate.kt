@@ -1,24 +1,31 @@
 package io.legado.app.help.update
 
+import android.os.Parcelable
+import androidx.compose.runtime.Immutable
 import io.legado.app.help.coroutine.Coroutine
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.parcelize.Parcelize
 
 object AppUpdate {
 
-    val gitHubUpdate: AppUpdateInterface by lazy {
+    val gitHubUpdate: AppUpdateGitHub by lazy {
         AppUpdateGitHub
     }
     val giteeUpdate: AppUpdateInterface by lazy {
         AppUpdateGitee
     }
 
-
+    @Immutable
+    @Parcelize
     data class UpdateInfo(
         val tagName: String,
         val updateLog: String,
         val downloadUrl: String,
-        val fileName: String
-    )
+        val fileName: String,
+        val appVariant: AppVariant = AppVariant.UNKNOWN,
+        val abi: String? = null,
+        val isDebug: Boolean = false,
+    ) : Parcelable
 
     interface AppUpdateInterface {
 

@@ -63,6 +63,20 @@
     <string name="action_search">Search</string>
     <string name="action_download">Download</string>
     <string name="all_versions">All Versions</string>
+    <string name="update_apk_primary">Dieshu</string>
+    <string name="update_apk_legacy">Legacy</string>
+    <string name="update_apk_coexist">Plus (coexist)</string>
+    <string name="update_apk_debug">Debug</string>
+    <string name="update_apk_release">Release</string>
+    <string name="update_apk_universal">Universal</string>
+    <string name="update_apk_abi_unknown">ABI unspecified</string>
+    <string name="update_apk_label">%1$s · %2$s · %3$s</string>
+    <string name="update_apk_none">No Dieshu APKs are available yet</string>
+    <string name="update_apk_incompatible">No Dieshu APK matches the selected edition, build type and device architecture</string>
+    <string name="update_apk_current">Already up to date</string>
+    <string name="update_apk_invalid">This download link is no longer valid. Check for updates again.</string>
+    <string name="update_apk_error">Could not retrieve Dieshu releases</string>
+    <string name="update_apk_notes_empty">No release notes were provided.</string>
     <string name="layout_list">List</string>
     <string name="layout_grid2">Grid-2</string>
     <string name="layout_grid3">Grid-3</string>
@@ -1804,9 +1818,7 @@
     <string name="app_name_sigma">Legado Max</string>
     <string name="about_description_sigma">\u3000\u3000Legado Max is inherited from Legado Sigma, aiming to improve and add features on the original version. Welcome to join us.</string>
     <string name="contributors_summary_sigma">gedoor, Luoyacheng, Horis, Xwite, GEd520, youfengknight, etc. See GitHub for details</string>
-    <string name="app_share_description_sigma">
-        Legado Max Download: \nhttps://github.com/
-    </string>
+    <string name="app_share_description_sigma">Download %1$s\n%2$s</string>
     <string name="sure_cache_book">Confirm to start caching?</string>
     <string name="non_printable_set">Non-printable Character Settings</string>
     <string name="whitespace_leading">Leading</string>

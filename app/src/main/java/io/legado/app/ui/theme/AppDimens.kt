@@ -690,6 +690,10 @@ object AppDimens {
     /** 单选列表弹窗的选项区最大高度，超出后滚动，避免弹窗顶穿屏幕 */
     val dialogOptionsMaxHeight: Dp = 320.dp
 
+    /** 更新说明保留原有内边距和屏高上限，长日志交给 ScrollTextView 滚动。 */
+    val updateNotesPadding: Dp = 12.dp
+    const val UPDATE_NOTES_HEIGHT_FRACTION = 0.6f
+
     // ── 通用快速滚动条（VerticalScrollbar）──
     // 第一层提示进度，长按后展开第二层；视觉尺寸与命中区分开。
 

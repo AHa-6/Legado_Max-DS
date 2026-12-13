@@ -16,6 +16,7 @@ import io.legado.app.help.CrashHandler
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.update.AppUpdate
+import io.legado.app.help.update.UpdateCheck
 import io.legado.app.ui.widget.dialog.TextDialog
 import io.legado.app.ui.widget.dialog.WaitDialog
 import io.legado.app.utils.FileDoc
@@ -26,6 +27,7 @@ import io.legado.app.utils.delete
 import io.legado.app.utils.externalCache
 import io.legado.app.utils.find
 import io.legado.app.utils.list
+import io.legado.app.utils.longSnackbar
 import io.legado.app.utils.openInputStream
 import io.legado.app.utils.openOutputStream
 import io.legado.app.utils.openUrl
@@ -39,9 +41,7 @@ import java.io.File
 
 class AboutFragment : PreferenceFragmentCompat() {
 
-    private val waitDialog by lazy {
-        WaitDialog(requireContext())
-    }
+    private var updateWaitDialog: WaitDialog? = null
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         addPreferencesFromResource(R.xml.about)
@@ -89,25 +89,53 @@ class AboutFragment : PreferenceFragmentCompat() {
         showDialogFragment(TextDialog(title, mdText, TextDialog.Mode.MD))
     }
 
-    /**
-     * 检测更新
-     */
+    /** 每次检查独占一个等待窗口，取消后快速重试时旧回调不能关闭新窗口。 */
     private fun checkUpdate() {
-        waitDialog.show()
-        AppUpdate.gitHubUpdate.run {
-            check(lifecycleScope)
-                .onSuccess {
-                    showDialogFragment(
-                        UpdateDialog(it)
-                    )
-                }.onError {
-                    appCtx.toastOnUi("${getString(R.string.check_update)}\n${it.localizedMessage}")
-                }.onFinally {
-                    waitDialog.dismiss()
+        if (updateWaitDialog?.isShowing == true) return
+        val dialog = WaitDialog(requireContext())
+        updateWaitDialog = dialog
+        dialog.show()
+        val request = AppUpdate.gitHubUpdate.checkForUser(viewLifecycleOwner.lifecycleScope)
+            .onSuccess { result ->
+                if (updateWaitDialog !== dialog || !dialog.isShowing || !isAdded || isStateSaved) {
+                    return@onSuccess
                 }
-        }
+                when (result) {
+                    is UpdateCheck.Available -> {
+                        showDialogFragment(UpdateDialog(result.update, result.variants))
+                    }
+                    is UpdateCheck.NoUpdate -> {
+                        if (result.variants.isEmpty()) {
+                            toastOnUi(result.messageRes)
+                        } else {
+                            view?.longSnackbar(result.messageRes, R.string.all_versions) {
+                                if (isAdded && !isStateSaved && view != null) {
+                                    showDialogFragment(UpdateDialog(result.variants))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .onError {
+                if (updateWaitDialog !== dialog || !dialog.isShowing || !isAdded) return@onError
+                val message = it.localizedMessage ?: getString(R.string.update_apk_error)
+                toastOnUi("${getString(R.string.check_update)}\n$message")
+            }
+            .onFinally { closeUpdateWaitDialog(dialog) }
+        dialog.setOnCancelListener { request.cancel() }
     }
 
+    private fun closeUpdateWaitDialog(dialog: WaitDialog) {
+        if (updateWaitDialog === dialog) updateWaitDialog = null
+        dialog.setOnCancelListener(null)
+        if (dialog.isShowing) dialog.dismiss()
+    }
+
+    override fun onDestroyView() {
+        updateWaitDialog?.let(::closeUpdateWaitDialog)
+        super.onDestroyView()
+    }
 
     /**
      * 加入qq群

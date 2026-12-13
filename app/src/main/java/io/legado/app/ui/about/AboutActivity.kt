@@ -37,6 +37,7 @@ import androidx.fragment.app.FragmentContainerView
 import androidx.fragment.app.FragmentManager
 import io.legado.app.R
 import io.legado.app.base.BaseComposeActivity
+import io.legado.app.help.update.DieshuReleases
 import io.legado.app.ui.widget.components.AppPageTopBar
 import io.legado.app.ui.widget.components.AppScaffold
 import io.legado.app.utils.openUrl
@@ -53,7 +54,11 @@ class AboutActivity : BaseComposeActivity() {
             onBackClick = { finish() },
             onShareClick = {
                 share(
-                    getString(R.string.app_share_description_sigma),
+                    getString(
+                        R.string.app_share_description_sigma,
+                        getString(R.string.app_name),
+                        DieshuReleases.PAGE,
+                    ),
                     getString(R.string.app_name)
                 )
             },
