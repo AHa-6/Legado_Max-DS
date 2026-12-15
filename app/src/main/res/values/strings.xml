@@ -3538,4 +3538,39 @@ Night: %5$s / %6$s / %7$s / %8$s</string>
     <string name="rr_cichen_tier_750_caption">Every page adds to your reading journey</string>
     <string name="rr_cichen_tier_900_title">Immortal Sage</string>
     <string name="rr_cichen_tier_900_caption">Every page adds to your reading journey</string>
+
+
+    <!-- 缓存质量检查 -->
+    <string name="cache_quality_title">Cache quality</string>
+    <string name="cache_quality_description">Online text caches are checked when a batch finishes. Recheck reads local files only. Short chapters and regex matches need review.</string>
+    <string name="cache_quality_busy">This book is still caching. Wait for it to finish or stop the task before checking or clearing chapters.</string>
+    <string name="cache_quality_check">Recheck</string>
+    <string name="cache_quality_rules">Check rules</string>
+    <string name="cache_quality_operation_failed">Operation failed: %1$s</string>
+    <string name="cache_quality_rules_changed">Rules have changed. Recheck to update this report.</string>
+    <string name="cache_quality_checked">Local check completed</string>
+    <string name="cache_quality_deleted">Cleared %1$d chapter caches. Changed or missing files were skipped.</string>
+    <string name="cache_quality_queued">Chapter added to the cache queue</string>
+    <string name="cache_quality_retry_unavailable">The chapter still has a cache or is no longer in the bookshelf or chapter list. Clear any incorrect cache first, then retry.</string>
+    <string name="cache_quality_summary">Checked %1$d books · %2$d local chapters</string>
+    <string name="cache_quality_failures">Request failures (%1$d)</string>
+    <string name="cache_quality_chapter">%1$s · %2$s</string>
+    <string name="cache_quality_failure_detail">Failed after %1$d attempts: %2$s</string>
+    <string name="cache_quality_suspicious">Suspicious cached text (%1$d)</string>
+    <string name="cache_quality_not_checked">No check has been recorded. Tap Recheck.</string>
+    <string name="cache_quality_no_findings">These rules found no suspicious text. This does not establish that every chapter is complete.</string>
+    <string name="cache_quality_clear_selected">Clear selected (%1$d)</string>
+    <string name="cache_quality_clear">Clear chapter cache</string>
+    <string name="cache_quality_clear_confirm">Clear the selected %1$d chapter caches? Short chapters may be valid. Review the text first. Request failure records will be kept.</string>
+    <string name="cache_quality_effective_count">%1$d effective characters</string>
+    <string name="cache_quality_too_short">Possibly too short</string>
+    <string name="cache_quality_rule_match">Rule: %1$s\nMatched: %2$s</string>
+    <string name="cache_quality_save_check">Save and recheck</string>
+    <string name="cache_quality_threshold">Short chapter threshold</string>
+    <string name="cache_quality_threshold_invalid">Enter a nonnegative whole number.</string>
+    <string name="cache_quality_threshold_hint">At or below this count is suspicious. Whitespace and zero-width characters are excluded; 0 flags empty text only.</string>
+    <string name="cache_quality_regex">Regex rules</string>
+    <string name="cache_quality_regex_invalid">Invalid regular expression on line %1$d</string>
+    <string name="cache_quality_regex_hint">One regex per line; blank lines are ignored. Use (?i) for case-insensitive matches.</string>
+    <string name="cache_quality_problem_count">%1$d quality findings to review</string>
 </resources>
