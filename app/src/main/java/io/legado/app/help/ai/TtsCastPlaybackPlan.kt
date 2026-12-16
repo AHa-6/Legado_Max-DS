@@ -43,7 +43,7 @@ data class TtsCastPlayUnit(
 /**
  * 一章的多角色播放计划。
  *
- * 由 [TtsCastPlaybackPlanner.planChapter] 生成，播放服务持有它，
+ * 由 [TtsCastPlaybackPlanner.plan] 生成，播放服务持有它，
  * 并在「添加媒体项」「媒体项切换」「seek」「切章」时查询它。
  *
  * ## 为什么不直接把 `List<TtsCastUnit>` 塞给播放端
@@ -168,6 +168,8 @@ object TtsCastPlaybackPlanner {
         config: TtsCastConfig,
         startParagraph: Int = 0,
         startOffset: Int = 0,
+        attribution: TtsCastChapterAttribution? = null,
+        identity: TtsCastChapterIdentity? = null,
         speakFilter: (String) -> String,
     ): TtsCastPlayPlan {
         if (paragraphs.isEmpty() || !config.enabled) return TtsCastPlayPlan.EMPTY
@@ -176,6 +178,8 @@ object TtsCastPlaybackPlanner {
             config = config,
             startParagraph = startParagraph,
             startOffset = startOffset,
+            attribution = attribution,
+            identity = identity,
             speakFilter = speakFilter,
         )
         if (units.isEmpty()) return TtsCastPlayPlan.EMPTY

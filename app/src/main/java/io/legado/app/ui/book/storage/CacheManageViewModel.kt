@@ -14,6 +14,9 @@ import io.legado.app.help.AppWebDav
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.CacheBookManifest
 import io.legado.app.help.book.CacheManifestHelper
+import io.legado.app.help.book.CacheQualityScanner
+import io.legado.app.help.book.CacheQualityStore
+import io.legado.app.help.book.isOnLineTxt
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isMedia
 import io.legado.app.help.book.isNotShelf
@@ -746,6 +749,13 @@ class CacheManageViewModel(
                             BookHelp.delContent(book, chapter)
                         }
                     }
+                    if (book.isOnLineTxt) {
+                        val manifest = findManifestDeep(book)
+                        val chapters = appDb.bookChapterDao.getChapterList(book.bookUrl).ifEmpty {
+                            manifest?.let { CacheManifestHelper.toChapters(it) }.orEmpty()
+                        }
+                        CacheQualityScanner.check(book, chapters, manifest)
+                    }
                     CacheManifestHelper.refresh(book)
                 }
                 toast(R.string.delete_success)
@@ -772,6 +782,7 @@ class CacheManageViewModel(
         if (cacheDir.exists()) {
             ExoPlayerHelper.releaseBookMediaCacheOf(cacheDir)
             FileUtils.delete(cacheDir.absolutePath)
+            CacheQualityStore.removeBook(book.bookUrl)
         } else {
             BookHelp.clearCache(book)
         }

@@ -1,5 +1,6 @@
 package io.legado.app.ui.ai.chat
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -7,223 +8,110 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.legado.app.R
+import io.legado.app.ui.theme.AppDimens
 import io.legado.app.ui.widget.components.AppScaffold
 
-/** 收集生命周期状态、转发交互与渲染；不持有历史、配置仓库或网络任务。 */
-@OptIn(ExperimentalMaterial3Api::class)
+/** 只收集状态并编排组件；配置、历史和生成任务均在 Gateway/ViewModel 中。 */
 @Composable
 internal fun AiChatScreen(
+    modifier: Modifier = Modifier,
     viewModel: AiChatViewModel,
     onBackClick: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val listState = rememberLazyListState()
     val messages = state.session?.messages.orEmpty()
-    LaunchedEffect(state.session?.id, messages.lastOrNull()?.id, state.sending) {
-        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.lastIndex)
+    val listState = rememberLazyListState()
+    LaunchedEffect(state.session?.id, messages.lastOrNull()?.id, messages.lastOrNull()?.content?.length) {
+        val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()
+        if (messages.isNotEmpty() && !listState.isScrollInProgress &&
+            (last == null || last.index >= messages.lastIndex - 1)) {
+            listState.scrollToItem(messages.lastIndex, last?.size ?: 0)
+        }
     }
-
+    BackHandler(state.showHistory || state.showModelPicker) {
+        viewModel.showHistory(false)
+        viewModel.showModelPicker(false)
+    }
     AppScaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(stringResource(R.string.ai_chat_title), fontWeight = FontWeight.Medium)
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBackClick) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.back))
-                    }
-                },
-                actions = {
-                    TextButton(enabled = !state.sending && !state.loading,
-                        onClick = viewModel::newSession) { Text(stringResource(R.string.ai_chat_new)) }
-                    TextButton(onClick = onOpenSettings) { Text(stringResource(R.string.ai_setting)) }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                ),
-            )
-        },
-        bottomBar = {
-            Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 2.dp) {
-                // 固定输入区承担导航条及 IME 的 inset，列表不再重复补底部系统栏。
-                Column(modifier = Modifier.fillMaxWidth().imePadding().navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = state.draft,
-                            onValueChange = viewModel::updateDraft,
-                            modifier = Modifier.weight(1f),
-                            placeholder = { Text(stringResource(R.string.ai_chat_prompt)) },
-                            maxLines = 4,
-                            enabled = !state.sending,
-                            shape = RoundedCornerShape(20.dp),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = { viewModel.send() }),
-                        )
-                        IconButton(onClick = viewModel::send, enabled = state.canSend) {
-                            if (state.sending) {
-                                CircularProgressIndicator(modifier = Modifier.size(20.dp))
-                            } else {
-                                Icon(Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = stringResource(R.string.send))
-                            }
-                        }
-                    }
-                }
-            }
-        },
+        topBar = { AiChatToolbar(state = state, onBack = onBackClick,
+            onHistory = { viewModel.showHistory(true) }, onNew = viewModel::newSession,
+            onSettings = onOpenSettings) },
+        bottomBar = { AiChatComposer(state = state, onDraftChange = viewModel::updateDraft,
+            onSend = viewModel::send, onStop = viewModel::stop) },
     ) { padding ->
-        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+        Column(modifier.fillMaxSize().padding(padding)) {
             TextButton(onClick = { viewModel.showModelPicker(true) },
                 enabled = !state.sending && !state.refreshingModels) {
-                Text(state.selectedModel?.name ?: stringResource(R.string.ai_pick_model))
+                Text(state.selectedModel?.detail ?: stringResource(R.string.ai_pick_model),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (!state.context.isNullOrBlank()) {
-                Text(
-                    text = stringResource(R.string.ai_chat_context_hint) + "\n" + state.context,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            state.error?.let { error ->
-                Surface(color = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier.fillMaxWidth()) {
-                    Column {
-                        Text(
-                            text = when (error) {
-                                AiChatError.NoModel -> stringResource(R.string.ai_chat_no_model)
-                                is AiChatError.Failure -> error.message?.takeIf(String::isNotBlank)
-                                    ?: stringResource(R.string.ai_request_network_error)
-                            },
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                        )
-                        if (state.session == null && !state.loading) {
-                            TextButton(onClick = viewModel::retryLoadSession) {
-                                Text(stringResource(R.string.retry))
-                            }
-                        }
+                Column(Modifier.padding(horizontal = AppDimens.panelRowHorizontalPadding)) {
+                    Row(Modifier.fillMaxWidth().minimumInteractiveComponentSize().toggleable(
+                        value = state.includeContext, enabled = !state.sending, role = Role.Checkbox,
+                        onValueChange = viewModel::setIncludeContext), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(state.includeContext, onCheckedChange = null, enabled = !state.sending)
+                        Text(stringResource(R.string.ai_chat_include_context),
+                            style = MaterialTheme.typography.labelLarge)
                     }
-                }
-            }
-            if (!state.hasModel && !state.refreshingModels) {
-                Surface(color = MaterialTheme.colorScheme.secondaryContainer,
-                    modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(R.string.ai_chat_no_model),
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    Text(state.context.orEmpty(), maxLines = 2, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            if (messages.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    if (state.loading) CircularProgressIndicator() else {
-                        Text(stringResource(R.string.ai_chat_empty),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+            val error = state.error
+            if (error != null || (!state.hasModel && !state.refreshingModels)) {
+                Text(when (error) {
+                    is AiChatError.Failure -> error.message?.takeIf(String::isNotBlank)
+                        ?: stringResource(R.string.ai_request_network_error)
+                    else -> stringResource(R.string.ai_chat_no_model)
+                }, modifier = Modifier.padding(AppDimens.manageCardPadding),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                if (state.session == null && !state.loading) TextButton(onClick = viewModel::retryLoadSession) {
+                    Text(stringResource(R.string.retry))
                 }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(messages, key = { it.id }) { message -> ChatBubble(message) }
-                    if (state.sending) {
-                        item(key = "chat-request-progress") {
-                            Row(modifier = Modifier.padding(start = 4.dp)) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp))
-                                Text(stringResource(R.string.ai_chat_thinking),
-                                    modifier = Modifier.padding(start = 8.dp),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
+            }
+            if (state.contextTrimmed || state.historyTrimmed) Text(stringResource(R.string.ai_chat_budget_trimmed),
+                modifier = Modifier.padding(horizontal = AppDimens.panelRowHorizontalPadding),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (state.canRetry) TextButton(onClick = viewModel::retry) {
+                Text(stringResource(R.string.ai_chat_retry_answer))
+            }
+            if (messages.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (state.loading) CircularProgressIndicator()
+                else Text(stringResource(R.string.ai_chat_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(AppDimens.manageCardPadding),
+                verticalArrangement = Arrangement.spacedBy(AppDimens.manageActionSpacing)) {
+                items(messages, key = { it.id }) { AiChatMessageBubble(message = it) }
             }
         }
     }
-    if (state.showModelPicker) {
-        AiChatModelPicker(
-            models = state.models,
-            selected = state.model,
-            onDismiss = { viewModel.showModelPicker(false) },
-            onPick = viewModel::selectModel,
-        )
-    }
-}
-
-@Composable
-private fun ChatBubble(message: AiChatMessage) {
-    val isUser = message.role == "user"
-    val container = when {
-        message.error -> MaterialTheme.colorScheme.errorContainer
-        isUser -> MaterialTheme.colorScheme.primaryContainer
-        else -> MaterialTheme.colorScheme.surfaceContainer
-    }
-    val contentColor = when {
-        message.error -> MaterialTheme.colorScheme.onErrorContainer
-        isUser -> MaterialTheme.colorScheme.onPrimaryContainer
-        else -> MaterialTheme.colorScheme.onSurface
-    }
-    Row(modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start) {
-        Surface(
-            color = container,
-            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp,
-                bottomStart = if (isUser) 16.dp else 4.dp, bottomEnd = if (isUser) 4.dp else 16.dp),
-            modifier = Modifier.widthIn(max = 300.dp),
-        ) {
-            Text(message.content, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                style = MaterialTheme.typography.bodyMedium, color = contentColor)
-        }
-    }
+    if (state.showModelPicker) AiChatModelPicker(models = state.models, selected = state.model,
+        onDismiss = { viewModel.showModelPicker(false) }, onPick = viewModel::selectModel)
+    if (state.showHistory) AiChatHistoryDialog(state = state,
+        onDismiss = { viewModel.showHistory(false) }, onPick = viewModel::openSession,
+        onRetry = { viewModel.showHistory(true) })
 }

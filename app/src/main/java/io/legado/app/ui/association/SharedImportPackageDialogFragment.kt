@@ -12,9 +12,11 @@ import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.DialogFragment
 import androidx.fragment.app.activityViewModels
 import androidx.fragment.app.viewModels
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import io.legado.app.R
+import io.legado.app.help.config.AppConfig
+import io.legado.app.lib.dialogs.AndroidAlertBuilder
 import io.legado.app.lib.theme.EInkRender
+import io.legado.app.utils.applyTint
 
 /** Restorable confirmation: arguments contain paths/short metadata, never the archive or script. */
 class SharedImportPackageDialogFragment : DialogFragment() {
@@ -28,6 +30,13 @@ class SharedImportPackageDialogFragment : DialogFragment() {
         }
     private val options = mutableListOf<CheckBox>()
     private var statusText: TextView? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Observe once per Fragment. A recreated dialog must not remain captured by LiveData.
+        model.phase.observe(this) { renderCurrentPhase() }
+        model.message.observe(this) { renderCurrentPhase() }
+    }
 
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         options.clear()
@@ -56,7 +65,7 @@ class SharedImportPackageDialogFragment : DialogFragment() {
                     isChecked = model.selected(index)
                     setOnCheckedChangeListener { _, checked ->
                         model.select(index, checked)
-                        (dialog as? AlertDialog)?.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled = model.hasSelection()
+                        renderCurrentPhase()
                     }
                 }
                 options += checkbox
@@ -70,24 +79,30 @@ class SharedImportPackageDialogFragment : DialogFragment() {
             })
         }
         val scroll = ScrollView(context).apply { addView(content) }
-        val dialog = MaterialAlertDialogBuilder(context)
-            .setTitle(title(value.type))
-            .setView(scroll)
-            .setPositiveButton(R.string.shared_package_import, null)
-            .setNegativeButton(android.R.string.cancel) { _, _ -> dismiss() }
-            .create()
-        model.phase.observe(this) { updatePhase(dialog, it) }
-        model.message.observe(this) { if (model.phase.value in listOf("done", "error", "interrupted")) updatePhase(dialog, model.phase.value.orEmpty()) }
-        return dialog
+        // SharedImportActivity uses the app's AppCompat theme, including custom/e-ink themes.
+        return AndroidAlertBuilder(context).apply {
+            setTitle(title(value.type))
+            setCustomView(scroll)
+            positiveButton(R.string.shared_package_import)
+            negativeButton(android.R.string.cancel)
+        }.build()
     }
 
     override fun onStart() {
         super.onStart()
-        EInkRender.applyRootLayer(dialog?.window?.findViewById(android.R.id.content))
-        val alert = dialog as? AlertDialog ?: return
+        val alert = (dialog as? AlertDialog)?.applyTint() ?: return
+        if (AppConfig.isEInkMode) {
+            alert.window?.setBackgroundDrawableResource(R.drawable.bg_eink_border_dialog)
+        }
+        EInkRender.applyRootLayer(alert.window?.findViewById(android.R.id.content))
         alert.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             if (model.phase.value == "confirm") model.confirm(preview, input) else if (model.phase.value != "running") dismiss()
         }
+        renderCurrentPhase()
+    }
+
+    private fun renderCurrentPhase() {
+        val alert = dialog as? AlertDialog ?: return
         updatePhase(alert, model.phase.value.orEmpty())
     }
 
@@ -95,7 +110,8 @@ class SharedImportPackageDialogFragment : DialogFragment() {
         isCancelable = phase != "running"
         options.forEach { it.isEnabled = phase == "confirm" }
         val positive = alert.getButton(AlertDialog.BUTTON_POSITIVE)
-        val negative = alert.getButton(AlertDialog.BUTTON_NEGATIVE)
+        // AndroidAlertBuilder places a lone cancel action in the neutral (left-hand) slot.
+        val negative = alert.getButton(AlertDialog.BUTTON_NEUTRAL)
         when (phase) {
             "confirm" -> positive?.isEnabled = preview.type != SharedImportType.APPLICATION_THEME || model.hasSelection()
             "running" -> {
@@ -112,6 +128,13 @@ class SharedImportPackageDialogFragment : DialogFragment() {
                 options.forEach { it.visibility = View.GONE }
             }
         }
+    }
+
+    override fun onDestroyView() {
+        options.forEach { it.setOnCheckedChangeListener(null) }
+        options.clear()
+        statusText = null
+        super.onDestroyView()
     }
 
     override fun onDismiss(dialog: DialogInterface) {
@@ -149,21 +172,28 @@ class SharedImportPackageDialogFragment : DialogFragment() {
 class SharedImportLoadingDialogFragment : DialogFragment() {
     private val model by activityViewModels<SharedImportViewModel>()
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        model.progress.observe(this) { (dialog as? AlertDialog)?.setMessage(it) }
+    }
+
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
         isCancelable = false
-        val alert = MaterialAlertDialogBuilder(requireContext())
-            .setTitle(R.string.shared_package_preparing)
-            .setMessage(R.string.shared_package_checking)
-            .setNegativeButton(android.R.string.cancel, null)
-            .create()
-        model.progress.observe(this) { alert.setMessage(it) }
-        return alert
+        return AndroidAlertBuilder(requireContext()).apply {
+            setTitle(R.string.shared_package_preparing)
+            setMessage(model.progress.value ?: getString(R.string.shared_package_checking))
+            negativeButton(android.R.string.cancel)
+        }.build()
     }
 
     override fun onStart() {
         super.onStart()
-        EInkRender.applyRootLayer(dialog?.window?.findViewById(android.R.id.content))
-        (dialog as? AlertDialog)?.getButton(AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener {
+        val alert = (dialog as? AlertDialog)?.applyTint() ?: return
+        if (AppConfig.isEInkMode) {
+            alert.window?.setBackgroundDrawableResource(R.drawable.bg_eink_border_dialog)
+        }
+        EInkRender.applyRootLayer(alert.window?.findViewById(android.R.id.content))
+        alert.getButton(AlertDialog.BUTTON_NEUTRAL)?.setOnClickListener {
             it.isEnabled = false
             model.cancelInput()
         }

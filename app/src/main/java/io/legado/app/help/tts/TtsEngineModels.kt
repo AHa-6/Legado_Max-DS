@@ -74,6 +74,34 @@ data class TtsSynthesisParams(
 }
 
 /**
+ * 一批音频的冻结合成输入。播放与预缓存用同一 voice() 规则，key 与请求不再各读默认。
+ * 外部目录、默认声音或语速随后改变，不会把旧请求音频写进新参数的缓存键。
+ */
+internal data class TtsSynthesisSnapshot(
+    val engineKey: String,
+    val kind: TtsCacheParams.Kind,
+    val engine: TtsEngineSetting?,
+    val voices: List<TtsVoice>,
+    val defaultVoice: TtsVoice?,
+    val speechRate: Int,
+    val cacheSpeedKey: String?,
+    val cacheVoiceEnabled: Boolean,
+) {
+    fun voice(voiceId: String?): TtsVoice? = voiceId?.takeIf { it.isNotBlank() }?.let { id ->
+        voices.firstOrNull { it.id == id } ?: TtsVoice(id = id, name = id)
+    } ?: defaultVoice
+
+    fun unitKey(chapter: io.legado.app.data.entities.BookChapter, text: String,
+        voiceId: String?): TtsCacheStore.UnitKey {
+        val effectiveId = voice(voiceId)?.id?.takeIf { it.isNotBlank() }
+        return TtsCacheStore.UnitKey(engineKey, TtsCacheStore.chapterKey(chapter), text, cacheSpeedKey,
+            if (!voiceId.isNullOrBlank() || cacheVoiceEnabled || kind == TtsCacheParams.Kind.BUILTIN) {
+                effectiveId ?: TtsCacheStore.DEFAULT_VOICE_KEY
+            } else null)
+    }
+}
+
+/**
  * 脚本引擎的一条设置。
  *
  * 继承 [BaseSource] 是为了白拿 `evalJS`（它已经处理好 Rhino 作用域、绑定与共享作用域）。

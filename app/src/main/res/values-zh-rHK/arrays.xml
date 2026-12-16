@@ -1,5 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string-array name="update_mirror_site_entries">
+        <item>@string/update_mirror_none</item>
+        <item>@string/update_mirror_ghproxy</item>
+        <item>@string/update_mirror_gh_proxy</item>
+        <item>@string/update_mirror_ghfast</item>
+        <item>@string/update_mirror_custom</item>
+    </string-array>
+
+    <string-array name="update_mirror_site_values">
+        <item>none</item>
+        <item>ghproxy</item>
+        <item>gh-proxy</item>
+        <item>ghfast</item>
+        <item>custom</item>
+    </string-array>
+
     <string-array name="read_tip">
         <item>空白</item>
         <item>书名</item>

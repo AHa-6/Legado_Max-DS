@@ -1,12 +1,17 @@
 package io.legado.app.ui.widget.components
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas as AndroidCanvas
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.Typeface
+import android.graphics.drawable.Animatable
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.os.Handler
+import android.os.Looper
 import android.text.TextPaint
-import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -16,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,67 +40,28 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import com.bumptech.glide.Glide
-import com.bumptech.glide.request.RequestOptions
-import com.bumptech.glide.request.target.CustomTarget
-import com.bumptech.glide.request.transition.Transition
 import io.legado.app.help.config.AppConfig
-import io.legado.app.help.glide.HtmlCoverRenderer
-import io.legado.app.help.glide.ImageLoader
-import io.legado.app.help.glide.OkHttpModelLoader
 import io.legado.app.model.BookCover
 import io.legado.app.ui.theme.AppDimens
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.utils.textHeight
 import io.legado.app.utils.toStringArray
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.resume
-import kotlin.math.max
+
+private const val COVER_DISPLAY_SNAPSHOT_MAX_DIMENSION = 1024
 
 /**
- * 封面请求失败后的重试次数。
+ * 统一书籍/分组封面：图集、HTML、强制默认、真实图片及失败回退均由共享加载入口处理。
  *
- * View 版列表每次条目绑定都会重新发起请求（RecyclerView 复用即重试），Compose 条目只在
- * 首次组合时请求一次：一次失败就永久停在默认封面上，只有滚出屏幕再回来才会重来。
- * 用户反馈的"列表不显示封面、长按弹窗却能看到"正是这个差异（弹窗每次都新发请求）。
- */
-private const val COVER_LOAD_ATTEMPTS = 2
-
-/** 两次尝试之间的间隔：给瞬时失败（并发被限速、连接被掐断）留出恢复时间 */
-private const val COVER_LOAD_RETRY_DELAY_MS = 1500L
-
-/**
- * 单次封面请求的上限。
- *
- * `OkHttpStreamFetcher` 的读流/解密跑在自己的协程里，抛出的异常会被协程包装吞掉、
- * 不回调 Glide，请求于是永远停在 pending：挂起的加载既不成功也不失败，条目就一直
- * 保持占位封面。超时把这个"静默挂起"转成失败，交给上面的重试。
- */
-private const val COVER_LOAD_TIMEOUT_MS = 12_000L
-
-/**
- * 书籍 / 分组封面的 Compose 实现。
- *
- * 与 View 版 `CoverImageView` 保持同一套取图优先级，顺序不能调换：
- * 封面图集默认封面 → HTML 模板封面 → "使用默认封面"开关 → 真实封面图片 → 默认封面；
- * 图片缺失或加载失败时在封面上叠加竖排书名与作者（由封面设置控制）。
- *
- * 加载走 Glide 的 **Drawable** 链路 + 显式 override 尺寸，与首页 `GlideImage`、旧 View 版
- * `CoverImageView` 同一条链路（`asBitmap()` 会丢掉 GIF/WebP 的动画帧）；
- * 组合离开时取消在途请求（`LaunchedEffect` 取消 → `clear` target），不借用 View 版 API。
- *
- * @param name 书名 / 分组名，用于默认封面的竖排书名与 HTML 模板变量
- * @param author 作者，用于默认封面的竖排作者与 HTML 模板变量
- * @param coverPath 已解析的展示封面路径（调用方传 `getDisplayCover()`），可为空
- * @param galleryIdentity 封面图集取图身份：书籍传 bookUrl、分组传 `bookGroup:{分组id}`
+ * @param name 书名/分组名，用于默认封面叠字和 HTML 模板
+ * @param author 作者，用于默认封面叠字和 HTML 模板
+ * @param coverPath 已解析的展示封面路径，可为空
+ * @param galleryIdentity 图集身份，书籍传 bookUrl、分组传 bookGroup:{分组id}
  * @param contentDescription 无障碍描述，一般传书名
- * @param sourceOrigin 书源来源标识，影响网络请求头与图集身份回退
+ * @param sourceOrigin 书源来源标识，影响网络请求头
  * @param cornerRadius 封面圆角
  * @param loadOnlyWifi 是否只允许 WiFi 下加载网络封面
+ * @param onImageAspectRatio 仅真实图片成功时回报原图宽高比，默认/HTML/失败均不回报
+ * @param onCoverPixelsChange 最终展示图的自有小像素快照，null 表示重置或无法采样
  */
 @Composable
 fun AppBookCover(
@@ -107,126 +74,132 @@ fun AppBookCover(
     sourceOrigin: String? = null,
     cornerRadius: Dp = AppDimens.bookCoverCornerRadius,
     loadOnlyWifi: Boolean = false,
-    /**
-     * 封面加载完成后回报**真实图片**的宽高比（width / height）。默认封面、HTML 模板封面、
-     * 加载失败回退默认封面这三种情况都不回调 —— 它们的比例由模板决定，不代表真实封面。
-     *
-     * 加这个参数的起因：md3 详情页的封面高度按真实宽高比自适应
-     * （`bookInfoCoverHeightDp`，112dp 宽 clamp 到 124.4~218.3dp），本仓此前是写死 5:7，
-     * 遇到竖长/横宽的封面会被 `ContentScale.Crop` 裁掉一部分。用户第 6 条要求
-     * 「照抄 md3 别抄不全」，这是其中一处。
-     *
-     * 不设成必填：现有 10 余个调用点都不关心比例，加默认 null 可零改动接入。
-     */
     onImageAspectRatio: ((Float) -> Unit)? = null,
-    /** 最终展示封面的自有小像素快照；仅需要取色的详情页启用，null 表示重置或无法采样。 */
     onCoverPixelsChange: ((IntArray?) -> Unit)? = null,
 ) {
-    val context = LocalContext.current
-    // 图集取图是"库查询 + 文件读取"（顺序模式还要回写缓存）：必须按取图身份记忆。
-    // 放在组合里裸调会在每次重组时都查一次库，列表滚动时把主线程压满，封面迟迟画不出来
-    val galleryCover = remember(galleryIdentity, coverPath) {
-        BookCover.getGalleryDefaultCover(galleryIdentity, coverPath)
-    }
-    val realPath = galleryCover ?: coverPath?.takeIf { it.isNotBlank() }
-    // 图集默认封面优先于"强制默认封面"：命中图集时仍显示图集封面
-    val useDefaultCover = AppConfig.useDefaultCover && galleryCover == null
-    // HTML 模板封面在 View 版里优先于"使用默认封面"，两者顺序不能调换
-    val htmlCover = realPath == null && HtmlCoverRenderer.isApplicable(name)
-    val drawName = BookCover.drawBookName && !name.isNullOrBlank()
-    // 最终显示的是默认封面：既没有真实图片，或用户开启了"使用默认封面"。
-    // 此时书名叠加属于"封面本身"的一部分，而不是加载失败的兜底
-    val defaultCoverShown = !htmlCover && (realPath == null || useDefaultCover)
-
     var bounds by remember { mutableStateOf(IntSize.Zero) }
-    val placeholder = defaultCoverDrawable()
-    val requestKey = listOf(realPath, sourceOrigin, htmlCover, useDefaultCover,
-        name, author, galleryIdentity, loadOnlyWifi, placeholder)
-    // 图集命中时 realPath 是图集里的图，失败后要退回的"真实封面"就是用户书源的封面地址
-    val fallbackPath = coverPath?.takeIf { it.isNotBlank() && it != realPath }
-    // 初值就是默认封面：与 View 版 placeholder(defaultDrawable) 一致，避免加载期间露出壁纸
-    var drawable by remember(requestKey) { mutableStateOf(defaultCoverDrawable()) }
-    var loadFailed by remember(requestKey) { mutableStateOf(false) }
+    val request = AppBookCoverRequest(coverPath, sourceOrigin, name, author, galleryIdentity, loadOnlyWifi)
+    val artwork by rememberAppBookCoverArtwork(request, bounds, samplePixels = onCoverPixelsChange != null)
+    val reportPixels by rememberUpdatedState(onCoverPixelsChange)
+    val reportRatio by rememberUpdatedState(onImageAspectRatio)
+    LaunchedEffect(artwork, onCoverPixelsChange != null) {
+        reportPixels?.invoke(artwork.pixels)
+        artwork.imageAspectRatio?.let { reportRatio?.invoke(it) }
+    }
+    AppBookCover(
+        modifier = modifier.onSizeChanged { bounds = it },
+        artwork = artwork,
+        name = name,
+        author = author,
+        contentDescription = contentDescription,
+        cornerRadius = cornerRadius,
+    )
+}
 
-    val sampleCover = onCoverPixelsChange != null
-    val reportCoverPixels by rememberUpdatedState(onCoverPixelsChange)
-    LaunchedEffect(requestKey, bounds, sampleCover) {
-        // 等控件测量出尺寸后再发请求，保证 override 的是真实显示尺寸
-        if (bounds.width <= 0 || bounds.height <= 0) return@LaunchedEffect
-        reportCoverPixels?.invoke(null)
-        val loaded = when {
-            htmlCover -> htmlCoverDrawable(context, name.orEmpty(), author)
-            useDefaultCover -> defaultCoverDrawable()
-            realPath != null -> loadCoverDrawable(
-                context = context,
-                path = realPath,
-                sourceOrigin = sourceOrigin,
-                loadOnlyWifi = loadOnlyWifi,
-                requestSize = bounds,
-                requireSoftware = sampleCover,
-            ) ?: fallbackPath?.let {
-                // 取图优先级是"图集 → 真实图片 → HTML → 默认封面"，图集那张取不到时必须继续往下走，
-                // 否则图集文件缺失/损坏会表现为"整屏封面都退化成默认封面"
-                loadCoverDrawable(
-                    context = context,
-                    path = it,
-                    sourceOrigin = sourceOrigin,
-                    loadOnlyWifi = loadOnlyWifi,
-                    requestSize = bounds,
-                    requireSoftware = sampleCover,
-                )
-            }
-
-            else -> defaultCoverDrawable()
-        }
-        // 加载失败回退默认封面（同名叠层由 defaultCoverShown/loadFailed 决定）
-        val shown = loaded ?: defaultCoverDrawable()
-        drawable = shown
-        startIfAnimatable(shown)
-        loadFailed = loaded == null
-        // 所有最终展示分支都汇聚在这里：图集、HTML、真实图片、强制默认和失败回退。
-        // 只 blit 小图，不把 Glide 的 Drawable / Bitmap 交给后台量化。
-        if (sampleCover) reportCoverPixels?.invoke(shown?.snapshotCoverPixels())
-        // 回报真实封面的宽高比（问题 #6 的「照抄 md3」项）：
-        // 只有「真实图片加载成功」才回报 —— 默认封面 / HTML 模板 / 回退默认封面
-        // 的比例由模板决定，报上去会让详情页按模板比例撑高封面框。
-        if (onImageAspectRatio != null && loaded != null && !htmlCover && !useDefaultCover) {
-            val w = loaded.intrinsicWidth
-            val h = loaded.intrinsicHeight
-            // intrinsic 可能是 -1（矢量 / 未解码），必须挡掉，否则会算出负比例
-            if (w > 0 && h > 0) {
-                onImageAspectRatio.invoke(w.toFloat() / h.toFloat())
-            }
+/**
+ * 展示统一加载入口已取得的资源；多处封面消费同一结果，不重新解析来源或发网络请求。
+ * 每处显示各自持有 Drawable callback，默认封面的叠字和动画清理也在此统一维护。
+ *
+ * @param artwork 由 rememberAppBookCoverArtwork 持有的来源资源及回退状态
+ * @param name 默认封面上的书名
+ * @param author 默认封面上的作者
+ * @param contentDescription 无障碍描述，小封面可传 null
+ */
+@Composable
+internal fun AppBookCover(
+    modifier: Modifier = Modifier,
+    artwork: AppBookCoverArtwork,
+    name: String?,
+    author: String?,
+    contentDescription: String?,
+    cornerRadius: Dp = AppDimens.bookCoverCornerRadius,
+) {
+    val context = LocalContext.current
+    val shown = remember(artwork.drawable, context) {
+        artwork.drawable?.copyForAppBookCoverDisplay(context)
+    }
+    val painter = rememberAppBookCoverPainter(shown, animate = true)
+    Box(
+        modifier = modifier.clip(RoundedCornerShape(cornerRadius)).background(
+            if (AppConfig.bookCoverShadow) MaterialTheme.colorScheme.background else Color.Transparent,
+        ),
+    ) {
+        if (painter != null) Image(
+            painter = painter,
+            contentDescription = contentDescription,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+        )
+        if (artwork.drawTextOverlay && BookCover.drawBookName && !name.isNullOrBlank()) {
+            BookCoverTextOverlay(name, author.orEmpty(), BookCover.drawBookAuthor, Modifier.fillMaxSize())
         }
     }
+}
 
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(cornerRadius))
-            .background(
-                if (AppConfig.bookCoverShadow) MaterialTheme.colorScheme.background
-                else Color.Transparent
-            )
-            .onSizeChanged { bounds = it }
-    ) {
-        val cover = drawable
-        if (cover != null) {
-            Image(
-                painter = remember(cover) { AppDrawablePainter(cover) },
-                contentDescription = contentDescription,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop
-            )
+/** 独立 callback/定时器的统一 Painter；电子墨水模式只画静态帧。 */
+@Composable
+internal fun rememberAppBookCoverPainter(
+    drawable: Drawable?,
+    animate: Boolean = false,
+): AppDrawablePainter? {
+    val painter = remember(drawable) { drawable?.let { AppDrawablePainter(it) } }
+    val invalidationCallback = remember(painter) { drawable?.callback }
+    val animationEnabled = animate && !AppConfig.isEInkMode
+    DisposableEffect(drawable, painter, animationEnabled) {
+        val handler = Handler(Looper.getMainLooper())
+        if (drawable != null) {
+            drawable.callback = object : Drawable.Callback {
+                override fun invalidateDrawable(who: Drawable) {
+                    invalidationCallback?.invalidateDrawable(who)
+                }
+                override fun scheduleDrawable(who: Drawable, what: Runnable, when_: Long) {
+                    handler.postAtTime(what, drawable, when_)
+                }
+                override fun unscheduleDrawable(who: Drawable, what: Runnable) {
+                    handler.removeCallbacks(what, drawable)
+                }
+            }
+            drawable.setVisible(true, false)
+            if (animationEnabled) startIfAnimatable(drawable)
         }
-        // 有真实图片时只在加载失败后叠加书名；默认封面场景则始终叠加
-        if (drawName && !htmlCover && (defaultCoverShown || loadFailed)) {
-            BookCoverTextOverlay(
-                name = name.orEmpty(),
-                author = author.orEmpty(),
-                drawAuthor = BookCover.drawBookAuthor,
-                modifier = Modifier.fillMaxSize()
-            )
+        onDispose {
+            (drawable as? Animatable)?.stop()
+            drawable?.setVisible(false, false)
+            if (drawable != null) handler.removeCallbacksAndMessages(drawable)
+            drawable?.callback = null
         }
+    }
+    return painter
+}
+
+private fun Drawable.copyForAppBookCoverDisplay(context: Context): Drawable? =
+    runCatching { constantState?.newDrawable(context.resources)?.mutate() }.getOrNull()
+        ?.takeUnless { it === this } ?: snapshotAppBookCover(
+            context, IntSize(COVER_DISPLAY_SNAPSHOT_MAX_DIMENSION, COVER_DISPLAY_SNAPSHOT_MAX_DIMENSION),
+        )
+
+/**
+ * 不可克隆封面和模糊背景使用有界静态副本。仅 blit，不解码、不回收源位图；恢复原 bounds。
+ * @param maxSize 静态副本的宽高上限，未知固有尺寸时也作为绘制尺寸
+ */
+internal fun Drawable.snapshotAppBookCover(context: Context, maxSize: IntSize): BitmapDrawable? {
+    if (maxSize.width <= 0 || maxSize.height <= 0) return null
+    val sourceWidth = intrinsicWidth.takeIf { it > 0 } ?: maxSize.width
+    val sourceHeight = intrinsicHeight.takeIf { it > 0 } ?: maxSize.height
+    val scale = minOf(1f, maxSize.width.toFloat() / sourceWidth, maxSize.height.toFloat() / sourceHeight)
+    val width = (sourceWidth * scale).toInt().coerceAtLeast(1)
+    val height = (sourceHeight * scale).toInt().coerceAtLeast(1)
+    val snapshot = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val previousBounds = Rect(bounds)
+    return try {
+        setBounds(0, 0, width, height)
+        draw(AndroidCanvas(snapshot))
+        BitmapDrawable(context.resources, snapshot)
+    } catch (_: Exception) {
+        snapshot.recycle()
+        null
+    } finally {
+        setBounds(previousBounds)
     }
 }
 
@@ -313,106 +286,6 @@ internal fun BookCoverTextOverlay(
         }
     }
 }
-
-/**
- * 加载真实封面图片为 [Drawable]。
- *
- * 必须走 Drawable 而不是 Bitmap：Glide 的 `asBitmap()` 对 GIF/WebP 动图只解出第一帧，
- * 动画信息在目标类型处就丢了。Drawable 链路与旧 View 版 `CoverImageView`、首页 `GlideImage`
- * 一致，动图能正常播放，静态图（含透明 PNG）行为也不变。
- *
- * 单次请求带超时、失败后有界重试，原因见 [COVER_LOAD_TIMEOUT_MS]、[COVER_LOAD_ATTEMPTS]。
- *
- * @param centerCrop 请求是否 centerCrop；瀑布流等自由比例场景传 false，
- *   保持图片原始宽高比（对齐 View 版 CoverLoader 的 fixedRatio = false）
- */
-internal suspend fun loadCoverDrawable(
-    context: Context,
-    path: String,
-    sourceOrigin: String?,
-    loadOnlyWifi: Boolean,
-    requestSize: IntSize,
-    centerCrop: Boolean = true,
-    requireSoftware: Boolean = false,
-): Drawable? {
-    repeat(COVER_LOAD_ATTEMPTS) { attempt ->
-        val loaded = withTimeoutOrNull(COVER_LOAD_TIMEOUT_MS) {
-            loadCoverDrawableOnce(context, path, sourceOrigin, loadOnlyWifi, requestSize,
-                centerCrop, requireSoftware)
-        }
-        if (loaded != null) return loaded
-        if (attempt < COVER_LOAD_ATTEMPTS - 1) delay(COVER_LOAD_RETRY_DELAY_MS)
-    }
-    return null
-}
-
-/** [loadCoverDrawable] 的单次请求实现 */
-private suspend fun loadCoverDrawableOnce(
-    context: Context,
-    path: String,
-    sourceOrigin: String?,
-    loadOnlyWifi: Boolean,
-    requestSize: IntSize,
-    centerCrop: Boolean,
-    requireSoftware: Boolean,
-): Drawable? = suspendCancellableCoroutine { cont ->
-    // 先在协程存活时取到 RequestManager：取消回调里 Activity 可能已 destroy，
-    // 那时再 Glide.with(context) 会抛 "You cannot start a load for a destroyed activity"
-    val requestManager = Glide.with(context)
-    val resumed = AtomicBoolean(false)
-    val target = object : CustomTarget<Drawable>() {
-        override fun onResourceReady(resource: Drawable, transition: Transition<in Drawable>?) {
-            if (resumed.compareAndSet(false, true) && cont.isActive) {
-                cont.resume(resource)
-            }
-        }
-
-        override fun onLoadCleared(placeholder: Drawable?) = Unit
-
-        override fun onLoadFailed(errorDrawable: Drawable?) {
-            if (resumed.compareAndSet(false, true) && cont.isActive) {
-                cont.resume(null)
-            }
-        }
-    }
-    cont.invokeOnCancellation {
-        runCatching { requestManager.clear(target) }
-    }
-    var options = RequestOptions().set(OkHttpModelLoader.loadOnlyWifiOption, loadOnlyWifi)
-    if (requireSoftware) options = options.disallowHardwareConfig()
-    if (sourceOrigin != null) {
-        options = options.set(OkHttpModelLoader.sourceOriginOption, sourceOrigin)
-    }
-    var builder = ImageLoader.load(context, path).apply(options)
-    if (centerCrop) {
-        builder = builder.centerCrop()
-    }
-    // 高清封面设置开启时不做降采样，与 View 版行为一致；
-    // override 返回的是同一个 RequestBuilder（原地修改），这里回写只是让 CheckResult 告警消失
-    if (!AppConfig.loadCoverHighQuality) {
-        builder = builder.override(requestSize.width, requestSize.height)
-    }
-    builder.into(target)
-}
-
-/**
- * 默认封面 Drawable。
- *
- * [BookCover.defaultDrawable] 由 600x900 的位图或内置 jpg 构造，两种情况下都是 BitmapDrawable，
- * 直接沿用这个实例即可（与 View 版 `placeholder(defaultDrawable)` 取的是同一个对象）。
- */
-private fun defaultCoverDrawable(): Drawable? = runCatching { BookCover.defaultDrawable }.getOrNull()
-
-/** HTML 模板封面渲染成位图后包成 Drawable，与真实封面走同一条绘制链路 */
-private suspend fun htmlCoverDrawable(context: Context, name: String, author: String?): Drawable? =
-    try {
-        HtmlCoverRenderer.load(name, author)?.let { BitmapDrawable(context.resources, it) }
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (error: Exception) {
-        Log.w("AppTag.BookCover", "HTML cover failed: ${error.javaClass.simpleName}")
-        null
-    }
 
 // ── 预览（navigation-preview.md §10.1 强制）────────────────────────────────
 

@@ -127,28 +127,18 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
                 if (text.isEmpty() || text.matches(AppPattern.notReadAloudRegex)) {
                     continue
                 }
-                val result = tts.runCatching {
-                    speak(
-                        text,
-                        if (isAddedText) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH,
-                        null,
-                        "$generation:$i",
-                    )
-                }.getOrElse {
-                    AppLog.put("tts出错\n${it.localizedMessage}", it, true)
-                    TextToSpeech.ERROR
-                }
+                val result = tts.speak(
+                    text,
+                    if (isAddedText) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH,
+                    null,
+                    "$generation:$i",
+                )
+                if (generation != utteranceGeneration || pause) return@execute
                 if (result == TextToSpeech.ERROR) {
-                    if (!isAddedText) {
-                        AppLog.put("tts出错 尝试重新初始化")
-                        clearTTS()
-                        initTts()
-                        return@execute
-                    }
-                    AppLog.put("tts朗读出错:$text")
-                } else {
-                    isAddedText = true
+                    pauseAfterTtsError("queue submission failed index:$i")
+                    return@execute
                 }
+                isAddedText = true
                 yield()
             }
             LogUtils.d(TAG, "朗读内容添加完成")
@@ -158,7 +148,9 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
                 if (generation == utteranceGeneration) nextChapter()
             }
         }.onError {
-            AppLog.put("tts朗读出错\n${it.localizedMessage}", it, true)
+            if (generation == utteranceGeneration && isRun && !pause) {
+                pauseAfterTtsError("queue submission failed", it)
+            }
         }
     }
 
@@ -204,6 +196,12 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
         play()
     }
 
+    private fun pauseAfterTtsError(reason: String, error: Throwable? = null) {
+        pauseReadAloud()
+        AppLog.put("${getString(R.string.tts_playback_failed)}\n$reason", error)
+        toastOnUi(R.string.tts_playback_failed)
+    }
+
     /** Ignore old, duplicate and invalid callbacks before touching the current chapter. */
     private fun dispatchUtterance(utteranceId: String?, block: () -> Unit) {
         val parts = utteranceId?.split(':', limit = 2) ?: return
@@ -214,7 +212,14 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
                 if (generation != utteranceGeneration || !isRun || pause ||
                     index !in contentList.indices || index < nowSpeak
                 ) return@synchronized
-                // Skipped punctuation or a rejected queue item may have no onDone callback.
+                // Only text never submitted to TTS may be skipped without a completion callback.
+                if (!TtsUtteranceDispatch.canAdvanceOverSkippedUtterances(
+                        contentList, nowSpeak, paragraphStartPos, index,
+                    )
+                ) {
+                    pauseAfterTtsError("out of order callback index:$index current:$nowSpeak")
+                    return@synchronized
+                }
                 while (nowSpeak < index) {
                     readAloudNumber += contentList[nowSpeak].length + 1 - paragraphStartPos
                     paragraphStartPos = 0
@@ -268,7 +273,7 @@ class TTSReadAloudService : BaseReadAloudService(), TextToSpeech.OnInitListener 
         override fun onError(utteranceId: String?, errorCode: Int) {
             dispatchUtterance(utteranceId) {
                 LogUtils.d(TAG, "onError utteranceId:$utteranceId errorCode:$errorCode")
-                nextParagraph()
+                pauseAfterTtsError("engine error code:$errorCode")
             }
         }
 

@@ -1,6 +1,5 @@
 package io.legado.app.ui.book.read.config
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -35,22 +34,30 @@ internal class TtsEnginePickerCastActions(
     val onEditSpeaker: (String?) -> Unit,
     val onSpeakerEditor: (TtsSpeakerEditorState?) -> Unit,
     val onSaveSpeaker: () -> Unit,
+    val onSaveSingleVoice: (String) -> Unit = {},
+    val onUndoVoice: () -> Unit = {},
+    val onDismissVoiceUndo: () -> Unit = {},
 )
 
 /** 参考 NG 的角色名册：角色、默认音色、AI 分配分区展示，关掉多人仍能配音。 */
 @Composable
-internal fun TtsCastConfigScreen(castState: TtsEnginePickerCastState, actions: TtsEnginePickerCastActions) {
+internal fun TtsCastConfigScreen(
+    castState: TtsEnginePickerCastState,
+    actions: TtsEnginePickerCastActions,
+    onBack: () -> Unit,
+) {
     var tab by rememberSaveable { mutableStateOf(0) }
     var query by rememberSaveable { mutableStateOf("") }
     val cast = castState.cast
     val editable = !castState.loading && !castState.busy && !castState.analyzing
     val supportsCast = castState.kind != TtsPickerEngineKind.SYSTEM
     val preview = rememberVoicePreviewHost()
-    val engine = rememberPreviewEngine(castState.engineKey)
-    DisposableEffect(castState.engineKey, castState.voiceTarget) { onDispose { preview.stop() } }
-    BackHandler(castState.voiceTarget != null || castState.clearConfirmation || castState.speakerEditor != null) {
-        actions.onVoiceTarget(null); actions.onClearConfirm(false); actions.onSpeakerEditor(null)
+    val engine = rememberPreviewEngine(castState.engineKey, castState.catalogGeneration)
+    DisposableEffect(castState.bookUrl, castState.engineKey, castState.catalogGeneration, castState.voiceTarget) { onDispose { preview.stop() } }
+    LaunchedEffect(castState.busy, castState.analyzing) {
+        if (castState.busy || castState.analyzing) preview.stop()
     }
+    // 返回顺序交给窗口：先收 IME，下一次才取消选声或人物编辑。
     if (castState.clearConfirmation) {
         AlertDialog(onDismissRequest = { actions.onClearConfirm(false) },
             title = { Text(stringResource(R.string.tts_cast_clear)) },
@@ -73,7 +80,7 @@ internal fun TtsCastConfigScreen(castState: TtsEnginePickerCastState, actions: T
                 label = { Text(stringResource(R.string.tts_cast_role_aliases)) })
             castState.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             Row(Modifier.fillMaxWidth()) {
-                TextButton(onClick = { actions.onSpeakerEditor(null) }, enabled = editable,
+                TextButton(onClick = onBack, enabled = editable,
                     modifier = Modifier.weight(1f)) { Text(stringResource(R.string.cancel)) }
                 Button(onClick = actions.onSaveSpeaker, enabled = editable && editor.name.isNotBlank(),
                     modifier = Modifier.weight(1f)) { Text(stringResource(R.string.tts_manager_save)) }
@@ -85,10 +92,20 @@ internal fun TtsCastConfigScreen(castState: TtsEnginePickerCastState, actions: T
     if (target != null) {
         val id = target.speaker?.let { cast.speaker(it)?.voiceId }
             ?: target.kind?.let { cast.fallbackVoice(it) }.orEmpty()
-        TtsEnginePickerVoicePanel(castState.voices, id, actions.onSaveVoice,
-            onBack = { actions.onVoiceTarget(null) }, previewStatus = preview.status,
-            previewKeyOf = engine?.let { e -> { voice -> previewKeyOf(e, voice) } },
-            onPreviewText = engine?.let { e -> { voice, text -> preview.preview(e, voice.toTtsVoice(), text) } })
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
+            TtsEnginePickerVoiceUndoCard(castState, actions.onUndoVoice, actions.onDismissVoiceUndo)
+            TtsEnginePickerVoicePanel(castState.voices, id,
+                onSelect = { voiceId -> if (editable) { preview.stop(); actions.onSaveVoice(voiceId) } },
+                onBack = { if (editable) { preview.stop(); onBack() } },
+                previewStatus = preview.status,
+                previewKeyOf = engine?.let { e -> { voice -> previewKeyOf(e, voice) } },
+                onPreviewText = engine?.takeIf { editable }?.let { e ->
+                    { voice, text -> preview.preview(e, voice.toTtsVoice(), text) }
+                },
+                saving = !editable,
+                error = castState.error,
+                onRetry = { preview.stop(); actions.onRetry() })
+        }
         return
     }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
@@ -105,6 +122,7 @@ internal fun TtsCastConfigScreen(castState: TtsEnginePickerCastState, actions: T
         }
         if (castState.loading || castState.busy || castState.analyzing) LinearProgressIndicator(Modifier.fillMaxWidth())
         TtsEnginePickerCastFeedback(castState, actions.onRetry)
+        TtsEnginePickerVoiceUndoCard(castState, actions.onUndoVoice, actions.onDismissVoiceUndo)
         preview.status?.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.bodySmall) }
         TabRow(selectedTabIndex = tab) {

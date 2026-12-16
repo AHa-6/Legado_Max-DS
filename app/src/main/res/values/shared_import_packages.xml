@@ -31,6 +31,7 @@
     <string name="shared_package_limit">This archive exceeds the import safety limit.</string>
     <string name="shared_package_application_invalid">Invalid or unsupported application theme package.</string>
     <string name="shared_package_reading_invalid">Invalid reading theme package or missing background asset.</string>
+    <string name="shared_package_reading_config_unsupported">A standalone reading layout package is not supported here. Share a complete backup or import the layout from the reading settings.</string>
     <string name="shared_package_bubble_invalid">Invalid paragraph bubble package. Its bubble.json could not be parsed.</string>
     <string name="shared_package_welcome_unsupported">Standalone welcome-screen ZIP import is not available. Use a backup containing welcomePackages in Restore instead.</string>
     <string name="shared_package_navigation_unsupported">Standalone bottom-bar ZIP import is not available. Import the complete application theme package instead.</string>

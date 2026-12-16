@@ -268,6 +268,8 @@ object PreferKey {
     const val recordHeapDump = "recordHeapDump"
     const val optimizeRender = "optimizeRender"
     const val updateToVariant = "updateToVariant"
+    const val updateMirrorSite = "updateMirrorSite"
+    const val updateMirrorPrefix = "updateMirrorPrefix"
     const val streamReadAloudAudio = "streamReadAloudAudio"
     const val ttsCacheKeySpeed = "ttsCacheKeySpeed"
     const val ttsCacheKeyVoice = "ttsCacheKeyVoice"

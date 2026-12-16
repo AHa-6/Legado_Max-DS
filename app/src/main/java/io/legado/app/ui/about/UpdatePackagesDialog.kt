@@ -31,26 +31,40 @@ import io.legado.app.R
 import io.legado.app.help.update.AppUpdate
 import io.legado.app.help.update.AppVariant
 import io.legado.app.help.update.DieshuReleases
+import io.legado.app.help.update.UpdateMirror
 import io.legado.app.model.Download
 import io.legado.app.ui.theme.AppDimens
 import io.legado.app.ui.theme.composeActionShape
 import io.legado.app.ui.widget.components.dialog.AppAdaptiveDialog
 import io.legado.app.utils.toastOnUi
+import kotlinx.coroutines.CancellationException
 
-/** 详情页与手动检查的选包入口均在下载前复核来源，兼容旧版弹窗恢复出的链接。 */
-internal fun Context.startUpdateDownload(url: String, name: String) {
-    if (!DieshuReleases.isDownload(url, name)) {
+/** 返回值只表示已将请求交给服务，系统下载的实际入队结果由服务通知。 */
+internal fun Context.startUpdateDownload(url: String, name: String, size: Long, digest: String?): Boolean {
+    if (!DieshuReleases.isDownload(url, name) || size < 0L || !UpdateMirror.isValidDigest(digest)) {
         toastOnUi(R.string.update_apk_invalid)
-        return
+        return false
     }
-    Download.start(this, url, name)
-    toastOnUi(R.string.download_start)
+    return try {
+        Download.start(
+            this, UpdateMirror.downloadUrl(url), name, sourceUrl = url,
+            isAppUpdate = true, expectedSize = size, expectedDigest = digest,
+        )
+        toastOnUi(R.string.download_start)
+        true
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        toastOnUi(R.string.download_error)
+        false
+    }
 }
 
 /** 两个入口共用同一列表。点整行下载，返回或取消只关闭当前列表。 */
 @Composable
 internal fun UpdatePackagesDialog(
     variants: List<AppUpdate.UpdateInfo>,
+    onDownloadRequested: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -74,8 +88,9 @@ internal fun UpdatePackagesDialog(
                     HorizontalDivider(thickness = AppDimens.panelRowDividerThickness)
                 }
                 UpdatePackageRow(apk = apk) {
-                    context.startUpdateDownload(apk.downloadUrl, apk.fileName)
-                    onDismiss()
+                    if (context.startUpdateDownload(apk.downloadUrl, apk.fileName, apk.size, apk.digest)) {
+                        onDownloadRequested()
+                    }
                 }
             }
         }

@@ -166,6 +166,7 @@ class DownloadManageViewModel(
      * @param id 下载任务ID
      */
     fun openFile(id: Long) {
+        if (taskSource.getTask(id)?.canOpenFile == false) return
         _events.trySend(DownloadEvent.OpenFile(id))
     }
 
@@ -183,8 +184,8 @@ class DownloadManageViewModel(
      * @param id 下载任务ID
      */
     fun copyPath(id: Long) {
-        val task = taskSource.getTask(id) ?: return
-        val filePath = "${downloadsDir()}/${task.fileName}"
+        val task = taskSource.getTask(id)?.takeIf { it.canOpenFile } ?: return
+        val filePath = "${downloadsDir()}/${task.destinationName}"
         _events.trySend(DownloadEvent.CopyPath(filePath))
         _toasts.trySend(DownloadEvent.Toast(R.string.download_path_copied))
     }

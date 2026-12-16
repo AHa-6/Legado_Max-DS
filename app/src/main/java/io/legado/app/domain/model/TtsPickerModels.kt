@@ -71,6 +71,12 @@ data class TtsPickerCast(
     val femaleVoiceId: String = "",
     val unknownVoiceId: String = "",
     val analyzedChapters: List<Int> = emptyList(),
+    /** 仅内存的书级修订；任何后续 Store 保存都会使旧换声撤销失效。 */
+    val revision: Long = 0L,
+    /** 仅成功换声的返回值携带；普通读取和撤销成功不提供 redo。 */
+    val voiceUndo: TtsPickerVoiceUndo? = null,
+    /** 本快照实际引擎上的书级单人覆盖；空表示跟随该引擎默认。 */
+    val singleVoiceId: String = "",
 ) {
     fun speaker(name: String): TtsPickerSpeaker? = speakers.firstOrNull { it.name == name }
 
@@ -92,6 +98,9 @@ data class TtsPickerCastSnapshot(
     val modelConfigured: Boolean = false,
     val modelName: String = "",
     val engineKey: String = "",
+    val singleVoiceId: String = "",
+    val effectiveSingleVoiceId: String = "",
+    val singleVoiceSupported: Boolean = false,
 )
 
 /** 不透出分析器的 Entity；只带页面需要的结果和最新配置。 */
@@ -99,11 +108,41 @@ data class TtsPickerAnalysisResult(
     val addedSpeakers: Int,
     val resolvedLines: Int,
     val failedChunks: Int = 0,
+    val complete: Boolean = true,
+    val remainingLines: Int = 0,
+    val superseded: Boolean = false,
 ) {
     val hasProgress: Boolean get() = addedSpeakers > 0 || resolvedLines > 0
 }
 
 data class TtsPickerAnalysis(val cast: TtsPickerCast, val result: TtsPickerAnalysisResult?)
+
+enum class TtsPickerVoiceUndoTarget { CAST, SINGLE }
+
+/**
+ * 一次成功换声的内存凭据；旧值由 Store 在写入锁内捕获，不从页面快照推算。
+ *
+ * CAST 的 speakerName 与 kind 恰好一个非空；SINGLE 两者均空。空旧值表示恢复跟随。
+ * 修订是书级而非目标级：同书任何后续保存都保守拒绝，避免覆盖后来修改。
+ */
+@Immutable
+data class TtsPickerVoiceUndo(
+    val bookUrl: String,
+    val expectedRevision: Long,
+    val expectedEngineKey: String,
+    val expectedVoiceId: String,
+    val previousVoiceId: String,
+    val speakerName: String? = null,
+    val kind: TtsPickerSpeakerKind? = null,
+    val target: TtsPickerVoiceUndoTarget = TtsPickerVoiceUndoTarget.CAST,
+) {
+    init {
+        require(when (target) {
+            TtsPickerVoiceUndoTarget.CAST -> (speakerName != null) != (kind != null)
+            TtsPickerVoiceUndoTarget.SINGLE -> speakerName == null && kind == null
+        }) { "撤销目标与换声类型不符" }
+    }
+}
 
 /** 按书的配置命令；Repository 在现有 Store 的最新配置上应用，避免旧快照整包回写。 */
 sealed interface TtsPickerCastChange {
@@ -111,12 +150,34 @@ sealed interface TtsPickerCastChange {
     data class Enabled(val value: Boolean) : TtsPickerCastChange
     data class SpeakerVoice(val name: String, val voiceId: String) : TtsPickerCastChange
     data class FallbackVoice(val kind: TtsPickerSpeakerKind, val voiceId: String) : TtsPickerCastChange
+    data class SingleVoice(val engineKey: String, val voiceId: String) : TtsPickerCastChange
+    data class UndoVoice(val receipt: TtsPickerVoiceUndo) : TtsPickerCastChange
     data class SpeakerKind(val name: String, val kind: TtsPickerSpeakerKind) : TtsPickerCastChange
     data class RemoveSpeaker(val name: String) : TtsPickerCastChange
     data object Clear : TtsPickerCastChange
     data object AssignVoices : TtsPickerCastChange
 }
 
+
+/** 书级单人声音的纯校验；选择键不带缓存版本，目录只验证当前实际引擎。 */
+object TtsBookVoicePolicy {
+    fun supportsEngine(engineKey: String): Boolean = engineKey == "builtin" ||
+        (engineKey.startsWith("script:") && engineKey.removePrefix("script:").isNotBlank())
+
+    fun effectiveId(bookVoiceId: String?, defaultVoiceId: String?, firstVoiceId: String? = null): String =
+        bookVoiceId?.takeIf { it.isNotBlank() }
+            ?: defaultVoiceId?.takeIf { it.isNotBlank() }
+            ?: firstVoiceId?.takeIf { it.isNotBlank() }.orEmpty()
+
+    /** 清除也要求当前引擎有目录，避免无效入口伪装支持；不切换引擎。 */
+    fun requireAvailable(engineKey: String, voiceId: String, availableIds: List<String>) {
+        require(supportsEngine(engineKey)) { "当前引擎不支持本书声音" }
+        require(availableIds.any { it.isNotBlank() }) { "当前引擎没有可选声音" }
+        require(voiceId.isEmpty() || (voiceId.isNotBlank() && voiceId in availableIds)) {
+            "声音不属于当前引擎，请刷新后重试"
+        }
+    }
+}
 
 /**
  * 引擎保存的纯决策结果：把"选了什么"翻译成"要写什么"。

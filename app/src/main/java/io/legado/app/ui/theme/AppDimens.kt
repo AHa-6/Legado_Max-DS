@@ -1142,7 +1142,10 @@ object AppDimens {
     val playerInfoCardPaddingHorizontal: Dp = 18.dp
     val playerInfoCardPaddingVertical: Dp = 14.dp
 
-    /** 章节卡最大高度（NG 212dp）：内容再长也只在卡片内部滚动 */
+    /** 三段上下文在封面内容区最多占一半高度，其余留给封面与书名。 */
+    const val PLAYER_PREVIEW_HEIGHT_FRACTION: Float = 0.5f
+
+    /** 封面页上下文面板最大高度；长段落保留全文并在面板内滚动。 */
     val playerInfoCardMaxHeight: Dp = 200.dp
 
     /** 章节卡最小高度：短屏也要放得下一行标题 + 一行正文 */
@@ -1179,6 +1182,9 @@ object AppDimens {
 
     /** 正文页顶部「小封面 + 书名 + 章节」那一行的高度（NG 72dp） */
     val playerTextHeaderHeight: Dp = 64.dp
+
+    /** 正文列表底面的不透明度，保留既有玻璃面板观感。 */
+    const val PLAYER_TEXT_SURFACE_ALPHA = 0.62f
 
     /** 正文档列表的段落间距（NG `spacedBy(24.dp)`） */
     val playerParagraphSpacing: Dp = 18.dp

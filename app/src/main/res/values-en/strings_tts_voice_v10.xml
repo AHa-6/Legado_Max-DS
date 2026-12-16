@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tts_single_voice_title">Single voice for this book</string>
+    <string name="tts_single_voice_hint">Changes only this book\'s single voice for the current engine. Restore the default to follow the engine settings.</string>
+    <string name="tts_single_voice_unsupported">This engine has no voice catalog. Switch to a script engine with available voices.</string>
+    <string name="tts_picker_voice_undo">Undo voice change</string>
+    <string name="tts_picker_voice_undo_dismiss">Dismiss voice undo</string>
+    <string name="tts_picker_voice_undone">Voice change undone</string>
+    <string name="tts_single_voice_saved">Voice saved for this book. It will take effect at the next audio boundary.</string>
+</resources>

@@ -6,9 +6,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 internal const val ScrollbarIndicatorHideDelayMillis = 1_200L
+/** 进入二层使用独立于系统长按阈值的项目交互时长；比系统长按更短但不依赖 MD3。 */
+internal const val ScrollbarEnterHoldMillis = 300L
 internal const val ScrollbarExpandedHoldMillis = 1_800L
 internal const val ScrollbarFadeDurationMillis = 150
 internal const val ScrollbarExpansionDurationMillis = 300
+internal const val ScrollbarCollapseDurationMillis = 150
 
 /** 两级滚动条的瞬态；不持久化按压、展开或拖拽状态。 */
 @Stable

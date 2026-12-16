@@ -59,6 +59,8 @@ internal fun UpdateDialogContent(
     updateLog: String,
     downloadUrl: String?,
     fileName: String?,
+    apkSize: Long,
+    apkDigest: String?,
     loading: Boolean,
     onShowPackages: () -> Unit,
     onDismiss: () -> Unit,
@@ -78,7 +80,9 @@ internal fun UpdateDialogContent(
                     onDismiss = onDismiss,
                     onShowPackages = onShowPackages,
                     onDownload = if (downloadUrl != null && fileName != null) {
-                        { context.startUpdateDownload(downloadUrl, fileName) }
+                        {
+                            if (context.startUpdateDownload(downloadUrl, fileName, apkSize, apkDigest)) onDismiss()
+                        }
                     } else null,
                 )
                 if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())

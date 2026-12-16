@@ -31,6 +31,7 @@
     <string name="shared_package_limit">此压缩包超过导入安全限额。</string>
     <string name="shared_package_application_invalid">应用主题包格式错误或版本不受支持。</string>
     <string name="shared_package_reading_invalid">阅读主题包格式错误或缺少背景资源。</string>
+    <string name="shared_package_reading_config_unsupported">暂不支持单独的阅读排版包分享；请分享完整备份，或从阅读设置中导入排版。</string>
     <string name="shared_package_bubble_invalid">气泡包格式错误，无法解析其中的 bubble.json。</string>
     <string name="shared_package_welcome_unsupported">暂不支持独立开屏 ZIP 导入；请通过含 welcomePackages 的备份包选择恢复。</string>
     <string name="shared_package_navigation_unsupported">暂不支持独立底栏 ZIP 导入；请导入完整应用主题包。</string>

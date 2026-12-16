@@ -111,6 +111,7 @@ internal fun sharedImportError(context: Context, error: Throwable): String {
         SharedImportPackageError.LIMIT -> R.string.shared_package_limit
         SharedImportPackageError.APPLICATION_THEME -> R.string.shared_package_application_invalid
         SharedImportPackageError.READING_THEME -> R.string.shared_package_reading_invalid
+        SharedImportPackageError.READING_CONFIG -> R.string.shared_package_reading_config_unsupported
         SharedImportPackageError.BUBBLE -> R.string.shared_package_bubble_invalid
         SharedImportPackageError.WELCOME -> R.string.shared_package_welcome_unsupported
         SharedImportPackageError.NAVIGATION -> R.string.shared_package_navigation_unsupported

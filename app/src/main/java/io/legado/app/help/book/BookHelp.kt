@@ -76,6 +76,7 @@ object BookHelp {
         FileUtils.delete(
             FileUtils.getPath(downloadDir, cacheFolderName),
         )
+        CacheQualityStore.clear()
     }
 
     fun clearCache(book: Book) {
@@ -83,6 +84,7 @@ object BookHelp {
         ExoPlayerHelper.releaseBookCaches(book)
         val filePath = FileUtils.getPath(downloadDir, cacheFolderName, book.getFolderName())
         FileUtils.delete(filePath)
+        CacheQualityStore.removeBook(book.bookUrl)
     }
 
     fun updateCacheFolder(oldBook: Book, newBook: Book) {

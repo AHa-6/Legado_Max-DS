@@ -145,8 +145,12 @@ data class GithubRelease(
     @SerializedName("name")
     val title: String? = null,
 ) {
-    fun gitReleaseToAppReleaseInfo(): List<AppReleaseInfo> {
+    fun gitReleaseToAppReleaseInfo(): List<AppReleaseInfo> = packages(requireComplete = false)
+
+    /** 镜像缺损不能让旧版或另一架构掩盖更新。原站仍按单个附件过滤，草稿和说明文件不参与。 */
+    internal fun packages(requireComplete: Boolean): List<AppReleaseInfo> {
         if (draft) return emptyList()
+        if (requireComplete) requireNotNull(assets)
         val published = publishedAt.epochMillisOrNull()
         val buildDebug = when {
             debugTitle.containsMatchIn(title.orEmpty()) -> true
@@ -154,7 +158,13 @@ data class GithubRelease(
             else -> null
         }
         return assets.orEmpty().mapNotNull { asset ->
-            asset?.toPackage(published, isPreRelease, buildDebug, body.orEmpty())
+            val pkg = asset?.toPackage(published, isPreRelease, buildDebug, body.orEmpty())
+            if (requireComplete && pkg == null) {
+                requireNotNull(asset)
+                val candidates = listOfNotNull(asset.name, asset.apkUrl?.substringAfterLast('/'))
+                require(candidates.none { timestampName.matches(it) || versionedApk.matches(it) })
+            }
+            pkg
         }
     }
 }
@@ -203,7 +213,7 @@ data class Asset(
         ) return null
         val fileName = name ?: return null
         val download = apkUrl ?: return null
-        if (!DieshuReleases.isDownload(download, fileName)) return null
+        if (!DieshuReleases.isDownload(download, fileName) || !UpdateMirror.isValidDigest(digest)) return null
         val time = published ?: createdAt.epochMillisOrNull() ?: return null
         val timestamped = timestampName.matches(fileName)
         if (!timestamped && !versionedApk.matches(fileName)) return null

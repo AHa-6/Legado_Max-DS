@@ -68,14 +68,21 @@ class ReadAloudPlayerRepository(
             engineKey = TtsCacheParams.engineKey(book),
             engineLabel = engineLabel,
             voiceLabel = when (kind) {
-                TtsCacheParams.Kind.BUILTIN -> TtsEngineStore.selectedVoice()?.name.orEmpty()
-                // 脚本引擎的音色名来自它自己的目录；取不到就留空由界面兜底
-                TtsCacheParams.Kind.SCRIPT -> TtsCacheParams.scriptVoice(book)?.name.orEmpty()
+                TtsCacheParams.Kind.BUILTIN, TtsCacheParams.Kind.SCRIPT -> {
+                    val key = TtsCacheParams.selectionKey(book)
+                    val voices = TtsEngineStore.engineForKey(key)
+                        ?.let { TtsEngineStore.catalogueForEngineCancellable(it) }.orEmpty()
+                    val selected = TtsEngineStore.selectedVoiceForKey(key)
+                    val engineDefault = voices.firstOrNull { it.id == selected } ?: voices.firstOrNull()
+                        ?: selected.takeIf { it.isNotBlank() }?.let { io.legado.app.help.tts.TtsVoice(it, it) }
+                    TtsCacheParams.resolveBookVoice(cast, key, voices, engineDefault)?.name.orEmpty()
+                }
                 else -> ""
             },
             multiVoice = cast.enabled && kind != TtsCacheParams.Kind.SYSTEM,
             multiVoiceSupported = kind != TtsCacheParams.Kind.SYSTEM,
             speakerCount = cast.speakers.size,
+            selectionEngineKey = TtsCacheParams.selectionKey(book),
         )
     }
 

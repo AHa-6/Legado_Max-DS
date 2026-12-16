@@ -103,6 +103,8 @@ object TtsCastUnitPlanner {
         config: TtsCastConfig,
         startParagraph: Int = 0,
         startOffset: Int = 0,
+        attribution: TtsCastChapterAttribution? = null,
+        identity: TtsCastChapterIdentity? = null,
         speakFilter: (String) -> String,
     ): List<TtsCastUnit> {
         if (paragraphs.isEmpty()) return emptyList()
@@ -116,8 +118,10 @@ object TtsCastUnitPlanner {
             }
         }
         // 即使从半章续读，也先看前文，保留连续对白的说话人上下文。
-        val segmentsByParagraph = TtsDialogueSplitter.splitChapter(paragraphs, config)
-            .groupBy { it.paragraphIndex }
+        val split = TtsDialogueSplitter.splitChapter(paragraphs, config)
+        val assigned = if (attribution != null && identity != null)
+            attribution.applyTo(split, config, identity) else split
+        val segmentsByParagraph = assigned.groupBy { it.paragraphIndex }
         val output = mutableListOf<TtsCastUnit>()
         paragraphs.forEachIndexed { index, paragraph ->
             if (index < startParagraph) return@forEachIndexed
@@ -184,7 +188,9 @@ object TtsCastUnitPlanner {
         var cursor = 0
         segments.forEachIndexed { index, segment ->
             val speakText = speakFilter(segment.text)
-            val located = locate(text, segment.text, cursor)
+            val exact = segment.charStartInParagraph.takeIf { it >= cursor &&
+                it + segment.text.length <= text.length && text.startsWith(segment.text, it) }
+            val located = exact ?: locate(text, segment.text, cursor)
             val charStart = located ?: cursor
             if (located != null) {
                 cursor = located + segment.text.length

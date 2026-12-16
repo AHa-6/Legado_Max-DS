@@ -33,10 +33,7 @@ object AiConfigStore {
     private fun load(): MutableList<AiProviderConfig> {
         val json = appCtx.getPrefString(PreferKey.aiProviders)
         if (json.isNullOrBlank()) return mutableListOf()
-        return GSON.fromJsonObject<List<AiProviderConfig>>(json)
-            .getOrNull()
-            ?.toMutableList()
-            ?: mutableListOf()
+        return AiProviderConfigCodec.decode(json, GSON).toMutableList()
     }
 
     private fun persist(list: List<AiProviderConfig>) {
@@ -121,7 +118,8 @@ object AiConfigStore {
     fun mergeDiscoveredModels(request: AiProviderConfig, modelIds: List<String>): Int? {
         val current = provider(request.id) ?: return null
         if (current.baseUrl != request.baseUrl || current.apiKey != request.apiKey ||
-            current.headers != request.headers
+            current.headers != request.headers || current.protocol != request.protocol ||
+            current.requestTimeoutSeconds != request.requestTimeoutSeconds
         ) return null
         val models = current.models.toMutableList()
         val known = models.mapTo(mutableSetOf()) { it.modelId }

@@ -14,20 +14,28 @@ internal object DieshuReleases {
 
     /** 同时检查来源与解码后的附件名，避免把说明文件、旧弹窗或别的仓库交给下载服务。 */
     fun isDownload(url: String, name: String): Boolean {
+        if (url.length > 4096 || name.length > 255) return false
         if (!name.endsWith(".apk", ignoreCase = true) || name.any { it == '/' || it == '\\' || it.isISOControl() }) {
             return false
         }
+        if (!UpdateMirror.isGitHubUrl(url)) return false
         val parsed = url.toHttpUrlOrNull() ?: return false
-        // 用规范化后的路径核对仓库，附件名则用解码后的值，以支持中文文件名。
-        if (!parsed.toString().startsWith("$PAGE/download/", ignoreCase = true)) return false
+        if (parsed.query != null || !parsed.toString().startsWith("$PAGE/download/", ignoreCase = true)) {
+            return false
+        }
+        // 原始路径与规范化路径都必须是同一仓库的附件，允许中文附件名的 UTF-8 转义。
         val path = parsed.pathSegments
-        return path.size == 6 && path[4].isNotBlank() && path.last() == name
+        return path.size == 6 && path[4].isNotBlank() &&
+            path[4].none { it == '/' || it == '\\' || it.isISOControl() } && path.last() == name
     }
 
     /** 先按整次发布排序，再按包名变体和构建类型取最新一组，保留同组的所有 ABI。 */
-    fun latestPackages(releases: List<GithubRelease>): List<AppReleaseInfo> {
+    fun latestPackages(
+        releases: List<GithubRelease>,
+        requireComplete: Boolean = false,
+    ): List<AppReleaseInfo> {
         val seen = mutableSetOf<Pair<AppVariant, Boolean>>()
-        return releases.map { it.gitReleaseToAppReleaseInfo() }
+        return releases.map { it.packages(requireComplete) }
             .filter { it.isNotEmpty() }
             .sortedByDescending { assets -> assets.maxOf { it.createdAt } }
             .flatMap { assets ->

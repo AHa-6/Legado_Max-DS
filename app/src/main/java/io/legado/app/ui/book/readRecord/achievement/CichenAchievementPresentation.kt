@@ -29,27 +29,27 @@ internal fun cichenTierTitleRes(minimumLevel: Long): Int = when (minimumLevel) {
 }
 
 internal fun cichenTierCaptionRes(minimumLevel: Long): Int = when (minimumLevel) {
-    1L -> R.string.rr_cichen_tier_1_caption
-    3L -> R.string.rr_cichen_tier_3_caption
-    6L -> R.string.rr_cichen_tier_6_caption
-    10L -> R.string.rr_cichen_tier_10_caption
-    16L -> R.string.rr_cichen_tier_16_caption
-    24L -> R.string.rr_cichen_tier_24_caption
-    34L -> R.string.rr_cichen_tier_34_caption
-    46L -> R.string.rr_cichen_tier_46_caption
-    60L -> R.string.rr_cichen_tier_60_caption
-    80L -> R.string.rr_cichen_tier_80_caption
-    100L -> R.string.rr_cichen_tier_100_caption
-    130L -> R.string.rr_cichen_tier_130_caption
-    170L -> R.string.rr_cichen_tier_170_caption
-    220L -> R.string.rr_cichen_tier_220_caption
-    280L -> R.string.rr_cichen_tier_280_caption
-    350L -> R.string.rr_cichen_tier_350_caption
-    430L -> R.string.rr_cichen_tier_430_caption
-    520L -> R.string.rr_cichen_tier_520_caption
-    620L -> R.string.rr_cichen_tier_620_caption
-    750L -> R.string.rr_cichen_tier_750_caption
-    else -> R.string.rr_cichen_tier_900_caption
+    1L -> R.string.rr_feedback_tier_1_caption
+    3L -> R.string.rr_feedback_tier_3_caption
+    6L -> R.string.rr_feedback_tier_6_caption
+    10L -> R.string.rr_feedback_tier_10_caption
+    16L -> R.string.rr_feedback_tier_16_caption
+    24L -> R.string.rr_feedback_tier_24_caption
+    34L -> R.string.rr_feedback_tier_34_caption
+    46L -> R.string.rr_feedback_tier_46_caption
+    60L -> R.string.rr_feedback_tier_60_caption
+    80L -> R.string.rr_feedback_tier_80_caption
+    100L -> R.string.rr_feedback_tier_100_caption
+    130L -> R.string.rr_feedback_tier_130_caption
+    170L -> R.string.rr_feedback_tier_170_caption
+    220L -> R.string.rr_feedback_tier_220_caption
+    280L -> R.string.rr_feedback_tier_280_caption
+    350L -> R.string.rr_feedback_tier_350_caption
+    430L -> R.string.rr_feedback_tier_430_caption
+    520L -> R.string.rr_feedback_tier_520_caption
+    620L -> R.string.rr_feedback_tier_620_caption
+    750L -> R.string.rr_feedback_tier_750_caption
+    else -> R.string.rr_feedback_tier_900_caption
 }
 
 /**
@@ -94,5 +94,31 @@ internal fun formatCichenDuration(
             "$seconds$secondUnit"
         }
         else -> context.getString(R.string.rr_cichen_duration_zero)
+    }
+}
+
+/** Reference summary keeps total hours (no day rollover) and includes the zero-minute suffix. */
+internal fun formatCichenSummaryDuration(context: Context, durationMillis: Long): String {
+    val minutes = durationMillis.coerceAtLeast(0L) / 60_000L
+    return if (minutes >= 60L) {
+        context.getString(R.string.rr_feedback_hours_minutes, minutes / 60L, minutes % 60L)
+    } else {
+        context.getString(R.string.rr_feedback_hero_minutes, minutes)
+    }
+}
+
+/** Reference hero format; only the remaining-time hint rounds a non-zero minute upward. */
+internal fun formatCichenHeroDuration(
+    context: Context,
+    durationMillis: Long,
+    roundUpMinutes: Boolean = false,
+): String {
+    val safeMillis = durationMillis.coerceAtLeast(0L)
+    val minutes = safeMillis / 60_000L + if (roundUpMinutes && safeMillis % 60_000L != 0L) 1L else 0L
+    val hours = minutes / 60L
+    return when {
+        hours > 0L && minutes % 60L > 0L -> context.getString(R.string.rr_feedback_hero_hours_minutes, hours, minutes % 60L)
+        hours > 0L -> context.getString(R.string.rr_feedback_hero_hours, hours)
+        else -> context.getString(R.string.rr_feedback_hero_minutes, minutes)
     }
 }

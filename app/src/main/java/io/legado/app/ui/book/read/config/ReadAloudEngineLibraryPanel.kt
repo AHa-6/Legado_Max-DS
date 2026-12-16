@@ -1,6 +1,5 @@
 package io.legado.app.ui.book.read.config
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -12,23 +11,41 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import io.legado.app.R
 import io.legado.app.help.tts.resource.*
 import io.legado.app.ui.theme.AppDimens
 import io.legado.app.ui.theme.composePanelShape
 
 /** 引擎库和已安装引擎共用身份：下载后可立即选择，更新保留原书籍引用。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ReadAloudEngineLibraryPanel(onBack: () -> Unit, onUse: (String) -> Unit) {
+internal fun ReadAloudEngineLibraryPanel(onBack: () -> Unit, onUse: (String) -> Unit,
+    onInstalled: () -> Unit = {}) {
     val scope = rememberCoroutineScope()
     val holder = remember { TtsLibraryStateHolder(scope) }
     val state = holder.state
+    val latestInstalled by rememberUpdatedState(onInstalled)
+    LaunchedEffect(state.installGeneration) {
+        if (state.installGeneration > 0) latestInstalled()
+    }
     var draft by rememberSaveable(stateSaver = TtsLibraryDraft.Saver) {
         mutableStateOf(TtsLibraryDraft(repository = TtsResourceProtocol.resolveRepository(),
             branch = TtsResourceProtocol.resolveCatalogBranch(), mirror = GitHubRelay.resolveMirrorPrefix()))
     }
     LaunchedEffect(holder) { holder.reload() }
-    BackHandler(draft.source) { draft = draft.copy(source = false) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    val imeVisible = WindowInsets.isImeVisible
+    val requestBack: () -> Unit = {
+        keyboard?.hide()
+        focus.clearFocus()
+        if (!imeVisible) {
+            if (draft.source) draft = draft.copy(source = false) else onBack()
+        }
+    }
+    androidx.activity.compose.BackHandler(onBack = requestBack)
     if (draft.source) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
@@ -45,7 +62,7 @@ internal fun ReadAloudEngineLibraryPanel(onBack: () -> Unit, onUse: (String) -> 
             if (draft.sourceError) Text(stringResource(R.string.tts_resource_source_invalid),
                 color = MaterialTheme.colorScheme.error)
             Row(Modifier.fillMaxWidth()) {
-                TextButton(onClick = { draft = draft.copy(source = false) }, modifier = Modifier.weight(1f)) {
+                TextButton(onClick = requestBack, modifier = Modifier.weight(1f)) {
                     Text(stringResource(R.string.cancel))
                 }
                 Button(onClick = {
@@ -70,7 +87,7 @@ internal fun ReadAloudEngineLibraryPanel(onBack: () -> Unit, onUse: (String) -> 
             TextButton(onClick = { draft = draft.copy(source = true) }, enabled = !state.loading && state.downloading == null) {
                 Text(stringResource(R.string.setting))
             }
-            TextButton(onClick = onBack) { Text(stringResource(R.string.tts_library_back)) }
+            TextButton(onClick = requestBack) { Text(stringResource(R.string.tts_library_back)) }
         }
         OutlinedTextField(draft.query, { draft = draft.copy(query = it) }, singleLine = true,
             label = { Text(stringResource(R.string.tts_library_search)) }, modifier = Modifier.fillMaxWidth())

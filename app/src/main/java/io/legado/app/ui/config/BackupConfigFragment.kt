@@ -36,8 +36,9 @@ import io.legado.app.lib.prefs.fragment.PreferenceFragment
 import io.legado.app.lib.theme.primaryColor
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.help.storage.RestorePolicy
-import io.legado.app.ui.config.backup.RestoreFileSelectorDialogFragment
 import io.legado.app.ui.config.backup.BackupTargetSheet
+import io.legado.app.ui.config.backup.RestoreFileSelectorDialogFragment
+import io.legado.app.ui.config.backup.RestoreTargetSheet
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.widget.dialog.BackupInfoDialog
 import io.legado.app.ui.widget.dialog.BackupSelectorDialog
@@ -202,17 +203,16 @@ class BackupConfigFragment : PreferenceFragment(),
         upPreferenceSummary(PreferKey.webDavDir, AppConfig.webDavDir)
         upPreferenceSummary(PreferKey.webDavDeviceName, AppConfig.webDavDeviceName)
         upPreferenceSummary(PreferKey.backupPath, getPrefString(PreferKey.backupPath))
-        findPreference<io.legado.app.lib.prefs.Preference>("web_dav_backup")
-            ?.onLongClick {
+        findPreference<io.legado.app.lib.prefs.Preference>("web_dav_backup")?.let { pref ->
+            pref.setSummary(R.string.backup_destination_summary)
+            pref.onLongClick {
                 appCtx.toastOnUi(R.string.backup_local_only)
                 backup(true)
                 true
             }
-        findPreference<io.legado.app.lib.prefs.Preference>("web_dav_restore")
-            ?.onLongClick {
-                restoreFromLocal()
-                true
-            }
+        }
+        findPreference<Preference>("web_dav_restore")
+            ?.setSummary(R.string.restore_destination_summary)
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -225,6 +225,20 @@ class BackupConfigFragment : PreferenceFragment(),
                 it.name == result.getString(BackupTargetSheet.KEY_TARGET)
             } ?: return@setFragmentResultListener
             requestBackup(target)
+        }
+        childFragmentManager.setFragmentResultListener(
+            RestoreTargetSheet.REQUEST_KEY, viewLifecycleOwner,
+        ) { _, result ->
+            if (isBusy() || pendingBackupTarget != null || childFragmentManager.isStateSaved) {
+                return@setFragmentResultListener
+            }
+            val target = RestoreTargetSheet.Target.entries.firstOrNull {
+                it.name == result.getString(RestoreTargetSheet.KEY_TARGET)
+            } ?: return@setFragmentResultListener
+            when (target) {
+                RestoreTargetSheet.Target.Local -> restoreFromLocal()
+                RestoreTargetSheet.Target.WebDav -> restoreFromNetwork()
+            }
         }
         childFragmentManager.setFragmentResultListener(
             RestoreFileSelectorDialogFragment.RELEASE_REQUEST, viewLifecycleOwner,
@@ -405,9 +419,11 @@ class BackupConfigFragment : PreferenceFragment(),
 
     /** 点按先选择目标；显式 Boolean 入口仍保留旧调用语义。 */
     fun backup() {
-        if (isBusy() || pendingBackupTarget != null) return
-        if (childFragmentManager.findFragmentByTag(BackupTargetSheet.REQUEST_KEY) == null) {
-            BackupTargetSheet().show(childFragmentManager, BackupTargetSheet.REQUEST_KEY)
+        if (isBusy() || pendingBackupTarget != null || childFragmentManager.isStateSaved) return
+        if (childFragmentManager.findFragmentByTag(BackupTargetSheet.REQUEST_KEY) == null &&
+            childFragmentManager.findFragmentByTag(RestoreTargetSheet.REQUEST_KEY) == null
+        ) {
+            BackupTargetSheet.newInstance().show(childFragmentManager, BackupTargetSheet.REQUEST_KEY)
         }
     }
 
@@ -490,7 +506,17 @@ class BackupConfigFragment : PreferenceFragment(),
             .request()
     }
 
+    /** 先明确选择来源，未选择前不读取 WebDAV 配置或启动恢复。 */
     fun restore() {
+        if (isBusy() || pendingBackupTarget != null || childFragmentManager.isStateSaved) return
+        if (childFragmentManager.findFragmentByTag(RestoreTargetSheet.REQUEST_KEY) == null &&
+            childFragmentManager.findFragmentByTag(BackupTargetSheet.REQUEST_KEY) == null
+        ) {
+            RestoreTargetSheet.newInstance().show(childFragmentManager, RestoreTargetSheet.REQUEST_KEY)
+        }
+    }
+
+    private fun restoreFromNetwork() {
         if (isBusy()) return
         val taskContext = requireContext()
         val operation = showWaitDialog(getString(R.string.loading)) { restoreJob?.cancel() }
@@ -504,8 +530,8 @@ class BackupConfigFragment : PreferenceFragment(),
                 if (view != null) {
                     alert {
                         setTitle(R.string.restore)
-                        setMessage(getString(R.string.fvd_webdav_error, e.localizedMessage))
-                        okButton { restoreFromLocal() }
+                        setMessage(getString(R.string.restore_destination_webdav_error, e.localizedMessage.orEmpty()))
+                        positiveButton(R.string.restore_destination_choose_again) { restore() }
                         cancelButton()
                     }
                 }
@@ -540,7 +566,12 @@ class BackupConfigFragment : PreferenceFragment(),
     }
 
     private suspend fun showRestoreDialog(context: Context) {
-        val names = withContext(IO) { AppWebDav.getBackupNames() }
+        val names = withContext(IO) {
+            if (!AppWebDav.isOk) {
+                throw NoStackTraceException(context.getString(R.string.restore_destination_webdav_unconfigured))
+            }
+            AppWebDav.getBackupNames()
+        }
         if (AppWebDav.isJianGuoYun && names.size > 700) {
             context.toastOnUi(getString(R.string.fvd_jianguoyun_limit))
         }
@@ -559,7 +590,7 @@ class BackupConfigFragment : PreferenceFragment(),
                 }
             }
         } else {
-            throw NoStackTraceException("Web dav no back up file")
+            throw NoStackTraceException(context.getString(R.string.restore_destination_webdav_empty))
         }
     }
 
@@ -571,7 +602,7 @@ class BackupConfigFragment : PreferenceFragment(),
         restoreJob = viewLifecycleOwner.lifecycleScope.launch {
             try {
                 if (!AppWebDav.isOk) {
-                    throw NoStackTraceException(getString(R.string.backup_target_webdav_unconfigured))
+                    throw NoStackTraceException(getString(R.string.restore_destination_webdav_unconfigured))
                 }
                 if (showSelector) {
                     val preparedPath = Restore.prepareWebDavSelection(

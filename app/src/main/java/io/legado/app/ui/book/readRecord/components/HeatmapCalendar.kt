@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -15,22 +16,32 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
+import io.legado.app.help.config.AppConfig
+import io.legado.app.ui.book.readRecord.achievement.CichenAchievementDimens
+import io.legado.app.ui.book.readRecord.achievement.cichenAchievementAccentColor
+import io.legado.app.ui.book.readRecord.achievement.cichenAchievementCardColor
 import androidx.compose.ui.platform.LocalContext
 import io.legado.app.utils.formatReadDuration
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.time.temporal.TemporalAdjusters
 import java.util.*
 
@@ -83,7 +94,8 @@ fun HeatmapCalendarSection(
 ) {
     val context = LocalContext.current
     val today = LocalDate.now()
-    var currentYearMonth by remember { mutableStateOf(YearMonth.now()) }
+    var monthText by rememberSaveable { mutableStateOf(YearMonth.now().toString()) }
+    val currentYearMonth = remember(monthText) { YearMonth.parse(monthText) }
     val timesStr = stringResource(R.string.rr_heatmap_times)
     val dayUnitStr = stringResource(R.string.rr_heatmap_day_unit)
     val prevMonthStr = stringResource(R.string.rr_heatmap_prev_month)
@@ -96,7 +108,7 @@ fun HeatmapCalendarSection(
             (dailyReadCounts.values.maxOrNull() ?: 1).coerceAtLeast(HEATMAP_COUNT_BASELINE)
         } else {
             val maxTime = dailyReadTimes.values.maxOrNull() ?: 1L
-            ((maxTime / 60000).toInt()).coerceAtLeast(HEATMAP_TIME_BASELINE_MINUTES)
+            (maxTime / 60_000L).coerceIn(HEATMAP_TIME_BASELINE_MINUTES.toLong(), Int.MAX_VALUE.toLong()).toInt()
         }
     }
 
@@ -131,12 +143,13 @@ fun HeatmapCalendarSection(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     IconButton(
-                        onClick = { currentYearMonth = currentYearMonth.minusMonths(1) },
+                        onClick = { monthText = currentYearMonth.minusMonths(1).toString() },
                     ) {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = prevMonthStr)
                     }
 
                     Column(
+                        modifier = Modifier.weight(1f),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
@@ -152,7 +165,7 @@ fun HeatmapCalendarSection(
                     }
 
                     IconButton(
-                        onClick = { currentYearMonth = currentYearMonth.plusMonths(1) },
+                        onClick = { monthText = currentYearMonth.plusMonths(1).toString() },
                     ) {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = nextMonthStr)
                     }
@@ -181,40 +194,49 @@ fun HeatmapCalendarSection(
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            listOf(
-                stringResource(R.string.rr_heatmap_mon),
-                stringResource(R.string.rr_heatmap_tue),
-                stringResource(R.string.rr_heatmap_wed),
-                stringResource(R.string.rr_heatmap_thu),
-                stringResource(R.string.rr_heatmap_fri),
-                stringResource(R.string.rr_heatmap_sat),
-                stringResource(R.string.rr_heatmap_sun),
-            ).forEach { day ->
-                Text(
-                    text = day,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
-                    textAlign = TextAlign.Center,
-                )
+        // Seven 48dp targets cannot fit inside a narrow card. Scroll just the calendar
+        // horizontally; weekday labels and dates stay in the same coordinate space.
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val calendarWidth = maxOf(maxWidth, CichenAchievementDimens.calendarMinWidth)
+            Column(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                Column(modifier = Modifier.width(calendarWidth)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(CichenAchievementDimens.calendarCellGap),
+                    ) {
+                        listOf(
+                            stringResource(R.string.rr_heatmap_mon),
+                            stringResource(R.string.rr_heatmap_tue),
+                            stringResource(R.string.rr_heatmap_wed),
+                            stringResource(R.string.rr_heatmap_thu),
+                            stringResource(R.string.rr_heatmap_fri),
+                            stringResource(R.string.rr_heatmap_sat),
+                            stringResource(R.string.rr_heatmap_sun),
+                        ).forEach { day ->
+                            Text(
+                                text = day,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f),
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+
+                    MonthCalendarGrid(
+                        yearMonth = currentYearMonth,
+                        dailyReadCounts = dailyReadCounts,
+                        dailyReadTimes = dailyReadTimes,
+                        mode = currentMode,
+                        maxValue = maxValue,
+                        selectedDate = selectedDate,
+                        today = today,
+                        onDateSelected = onDateSelected,
+                    )
+                }
             }
         }
-
-        MonthCalendarGrid(
-            yearMonth = currentYearMonth,
-            dailyReadCounts = dailyReadCounts,
-            dailyReadTimes = dailyReadTimes,
-            mode = currentMode,
-            maxValue = maxValue,
-            selectedDate = selectedDate,
-            today = today,
-            onDateSelected = onDateSelected,
-        )
 
         HeatmapLegend()
 
@@ -241,13 +263,14 @@ fun MonthCalendarGrid(
     onDateSelected: (LocalDate?) -> Unit,
 ) {
     val firstDayOfMonth = yearMonth.atDay(1)
-    val lastDayOfMonth = yearMonth.atEndOfMonth()
     val firstDayOfWeek = firstDayOfMonth.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
 
-    val days = remember(firstDayOfWeek, lastDayOfMonth) {
-        generateSequence(firstDayOfWeek) { it.plusDays(1) }
-            .takeWhile { !it.isAfter(lastDayOfMonth) || it.dayOfWeek != DayOfWeek.SUNDAY }
-            .toList()
+    val days = remember(yearMonth, firstDayOfWeek) {
+        val cellCount = ((firstDayOfMonth.dayOfWeek.value - 1 + yearMonth.lengthOfMonth() + 6) / 7) * 7
+        (0 until cellCount).map { firstDayOfWeek.plusDays(it.toLong()) }
+    }
+    val dateFormatter = remember(Locale.getDefault()) {
+        DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL).withLocale(Locale.getDefault())
     }
 
     val weeks = days.chunked(7)
@@ -266,9 +289,10 @@ fun MonthCalendarGrid(
                     val value = if (mode == HeatmapMode.COUNT) {
                         dailyReadCounts[date] ?: 0
                     } else {
-                        ((dailyReadTimes[date] ?: 0L) / 60000).toInt()
+                        ((dailyReadTimes[date] ?: 0L) / 60_000L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
                     }
 
+                    val dateDescription = date.format(dateFormatter)
                     val isSelected = date == selectedDate
                     val isToday = date == today
                     val backgroundColor = heatmapCellColor(
@@ -287,7 +311,7 @@ fun MonthCalendarGrid(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .aspectRatio(1f)
+                            .heightIn(min = CichenAchievementDimens.minimumTouchTarget)
                             .clip(RoundedCornerShape(8.dp))
                             .background(backgroundColor)
                             .then(
@@ -307,7 +331,11 @@ fun MonthCalendarGrid(
                                     Modifier
                                 },
                             )
-                            .clickable(enabled = isCurrentMonth) {
+                            .semantics {
+                                contentDescription = dateDescription
+                                selected = isSelected
+                            }
+                            .clickable(enabled = isCurrentMonth, role = Role.Button) {
                                 onDateSelected(if (isSelected) null else date)
                             },
                         contentAlignment = Alignment.Center,
@@ -346,7 +374,7 @@ fun HeatmapWeekColumn(
             val value = if (mode == HeatmapMode.COUNT) {
                 dailyReadCounts[date] ?: 0
             } else {
-                ((dailyReadTimes[date] ?: 0L) / 60000).toInt()
+                ((dailyReadTimes[date] ?: 0L) / 60_000L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
             }
 
             val isSelected = date == selectedDate
@@ -404,17 +432,12 @@ fun HeatmapLegend() {
         Text(stringResource(R.string.rr_heatmap_less), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(modifier = Modifier.width(4.dp))
         repeat(5) { index ->
-            val color = if (index == 0) {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f)
-            } else {
-                val ratio = index / 4f
-                val intensity = ratio * ratio
-                lerp(
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
-                    MaterialTheme.colorScheme.primary,
-                    intensity,
-                )
-            }
+            val color = heatmapCellColor(
+                value = index,
+                maxValue = 4,
+                isCurrentMonth = true,
+                isSelected = false,
+            )
             Surface(
                 modifier = Modifier
                     .size(14.dp)
@@ -447,14 +470,12 @@ private fun MonthStatPill(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
             )
             Text(
                 text = value,
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
             )
         }
     }
@@ -509,6 +530,17 @@ private fun heatmapCellColor(
     isCurrentMonth: Boolean,
     isSelected: Boolean,
 ): Color {
+    if (AppConfig.isEInkMode) {
+        val surface = cichenAchievementCardColor()
+        val ink = cichenAchievementAccentColor()
+        val ratio = (value.toFloat() / maxValue.coerceAtLeast(1)).coerceIn(0f, 1f)
+        return when {
+            isSelected -> ink
+            !isCurrentMonth -> surface
+            value <= 0 -> lerp(surface, ink, 0.06f)
+            else -> lerp(surface, ink, 0.18f + ratio * 0.6f)
+        }
+    }
     if (isSelected) {
         return MaterialTheme.colorScheme.primary
     }
@@ -534,6 +566,11 @@ private fun heatmapTextColor(
     isCurrentMonth: Boolean,
     isSelected: Boolean,
 ): Color {
+    if (AppConfig.isEInkMode) {
+        val strongCell = isSelected || (isCurrentMonth && value > 0 &&
+            value.toFloat() / maxValue.coerceAtLeast(1) > 0.5f)
+        return if (strongCell) cichenAchievementCardColor() else cichenAchievementAccentColor()
+    }
     if (isSelected) {
         return MaterialTheme.colorScheme.onPrimary
     }

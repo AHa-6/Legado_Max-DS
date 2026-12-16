@@ -220,7 +220,11 @@ private fun ScrollbarThumbVisuals(
     val expansion = animateFloatAsState(
         targetValue = if (expanded) 1f else 0f,
         animationSpec = if (colors.isEInk) snap() else tween(
-            durationMillis = ScrollbarExpansionDurationMillis,
+            durationMillis = if (expanded) {
+                ScrollbarExpansionDurationMillis
+            } else {
+                ScrollbarCollapseDurationMillis
+            },
             easing = FastOutSlowInEasing,
         ),
         label = "TwoStageScrollbarExpansion",

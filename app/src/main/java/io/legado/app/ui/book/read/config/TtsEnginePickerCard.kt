@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -50,6 +51,7 @@ internal fun TtsEnginePickerCard(
     onClick: () -> Unit,
     previewState: VoicePreviewState = VoicePreviewState.IDLE,
     onPreview: (() -> Unit)? = null,
+    enabled: Boolean = true,
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -76,7 +78,9 @@ internal fun TtsEnginePickerCard(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .selectable(selected, role = Role.RadioButton, onClick = onClick)
+                    .heightIn(min = AppDimens.bookInfoTouchTarget)
+                    .wrapContentHeight()
+                    .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
                     .semantics(mergeDescendants = true) {},
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(AppDimens.cardSpacing),
@@ -98,10 +102,10 @@ internal fun TtsEnginePickerCard(
                         )
                     }
                 }
-                RadioButton(selected = selected, onClick = null)
+                RadioButton(selected = selected, onClick = null, enabled = enabled)
             }
             if (onPreview != null) {
-                VoicePreviewButton(state = previewState, onClick = onPreview)
+                VoicePreviewButton(state = previewState, onClick = onPreview, enabled = enabled)
             }
         }
     }
@@ -118,6 +122,7 @@ internal fun TtsEnginePickerCard(
 private fun VoicePreviewButton(
     state: VoicePreviewState,
     onClick: () -> Unit,
+    enabled: Boolean,
 ) {
     val description = stringResource(
         if (state == VoicePreviewState.PLAYING) R.string.tts_preview_stop
@@ -128,7 +133,7 @@ private fun VoicePreviewButton(
         modifier = Modifier.size(AppDimens.bookInfoTouchTarget),
         contentAlignment = Alignment.Center,
     ) {
-        IconButton(onClick = onClick, modifier = Modifier.size(AppDimens.bookInfoTouchTarget)) {
+        IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(AppDimens.bookInfoTouchTarget)) {
             when (state) {
                 VoicePreviewState.LOADING -> CircularProgressIndicator(
                     modifier = Modifier.size(AppDimens.panelRowIconSize),

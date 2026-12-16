@@ -22,6 +22,23 @@
         app:allowDividerBelow="false"
         app:iconSpaceReserved="false" />
 
+    <io.legado.app.lib.prefs.NameListPreference
+        android:defaultValue="custom"
+        android:key="updateMirrorSite"
+        android:title="@string/update_mirror_site"
+        android:summary="@string/update_mirror_site_summary"
+        app:entries="@array/update_mirror_site_entries"
+        app:entryValues="@array/update_mirror_site_values"
+        app:iconSpaceReserved="false" />
+
+    <io.legado.app.lib.prefs.EditTextPreference
+        android:defaultValue=""
+        android:inputType="textUri"
+        android:key="updateMirrorPrefix"
+        android:summary="@string/update_mirror_summary"
+        android:title="@string/update_mirror_prefix"
+        app:iconSpaceReserved="false" />
+
     <io.legado.app.lib.prefs.PreferenceCategory
         android:title="@string/other"
         app:allowDividerAbove="true"

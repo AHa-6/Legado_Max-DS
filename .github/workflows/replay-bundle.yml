@@ -1,0 +1,62 @@
+name: Replay Bundle
+
+# 一次性工作流：把 .operit-push.bundle 里的提交回放到 dieshu/dev
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: dieshu/dev
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Show current HEAD
+        run: |
+          echo "before: $(git rev-parse HEAD)"
+          git log --oneline -3
+
+      - name: Fetch bundle
+        run: |
+          git fetch ./.operit-push.bundle 'refs/heads/*:refs/remotes/bundle/*' || \
+          git fetch ./.operit-push.bundle HEAD
+          echo "--- bundle refs ---"
+          git for-each-ref refs/remotes/bundle || true
+          git bundle list-heads ./.operit-push.bundle
+
+      - name: Verify bundle
+        run: git bundle verify ./.operit-push.bundle
+
+      - name: Reset to bundled commit
+        run: |
+          TARGET=$(git bundle list-heads ./.operit-push.bundle | awk '{print $1}' | head -1)
+          echo "target=$TARGET"
+          git cat-file -t "$TARGET"
+          git reset --hard "$TARGET"
+          echo "after: $(git rev-parse HEAD)"
+          git log --oneline -3
+
+      - name: Remove bundle from worktree
+        run: |
+          git rm --cached .operit-push.bundle || true
+          rm -f .operit-push.bundle
+
+      - name: Commit and push
+        run: |
+          git config user.name 'AHa-6'
+          git config user.email '310578543+AHa-6@users.noreply.github.com'
+          git add -A
+          if git diff --cached --quiet; then
+            echo "no changes after removing bundle"
+          else
+            git commit -m 'fix(合并上游): 恢复误删的 JS 书源与定时任务，切回 HtmlUnit Rhino 引擎'
+          fi
+          git push origin HEAD:dieshu/dev --force-with-lease
+          echo "pushed: $(git rev-parse HEAD)"

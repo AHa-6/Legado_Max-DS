@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,6 +47,7 @@ import io.legado.app.R
 import io.legado.app.ui.book.storage.components.BatchActionButton
 import io.legado.app.ui.book.storage.components.CacheBatchBar
 import io.legado.app.ui.book.storage.components.CacheChapterDialog
+import io.legado.app.ui.book.storage.components.CacheQualityDialogs
 import io.legado.app.ui.book.storage.components.CacheItemCard
 import io.legado.app.ui.book.storage.components.CacheManageBookCard
 import io.legado.app.ui.book.storage.components.CacheSummaryCard
@@ -70,12 +72,14 @@ import io.legado.app.ui.widget.components.dialog.AppConfirmDialog
 @Composable
 fun CacheManageScreen(
     cacheViewModel: CacheManageViewModel,
+    qualityViewModel: CacheQualityViewModel,
     storageViewModel: StorageManageViewModel,
     onBackClick: () -> Unit,
     onOpenPath: (String) -> Unit,
     onEvent: (CacheManageEvent) -> Unit
 ) {
     val state by cacheViewModel.uiState.collectAsStateWithLifecycle()
+    val qualityState by qualityViewModel.uiState.collectAsStateWithLifecycle()
     val storageItems by storageViewModel.cacheItems.collectAsStateWithLifecycle()
     val storageTotalSize by storageViewModel.totalSize.collectAsStateWithLifecycle()
     val storageState by storageViewModel.uiState.collectAsStateWithLifecycle()
@@ -100,12 +104,18 @@ fun CacheManageScreen(
         }
     }
 
-    val hasDialog = state.chapterDialog != null || state.confirm != null || storageDialog != null
+    val hasDialog = state.chapterDialog != null || state.confirm != null || storageDialog != null || qualityState.visible
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
-    DisposableEffect(hasDialog, backDispatcher) {
+    DisposableEffect(
+        hasDialog, state.confirm != null, qualityState.visible,
+        qualityState.settingsDialog != null, qualityState.confirmDelete.isNotEmpty(), backDispatcher,
+    ) {
         val callback = object : OnBackPressedCallback(hasDialog) {
             override fun handleOnBackPressed() {
                 when {
+                    qualityState.confirmDelete.isNotEmpty() -> qualityViewModel.dismissDelete()
+                    qualityState.settingsDialog != null -> qualityViewModel.dismissSettings()
+                    qualityState.visible -> qualityViewModel.dismiss()
                     state.chapterDialog != null -> cacheViewModel.dismissChapterDialog()
                     state.confirm != null -> cacheViewModel.dismissConfirm()
                     else -> storageViewModel.dismissDialog()
@@ -125,6 +135,30 @@ fun CacheManageScreen(
     LaunchedEffect(storageState) {
         if (storageState !is StorageUiState.Clearing) cacheViewModel.invalidateCacheInfo()
     }
+
+    LaunchedEffect(qualityState.notice) {
+        if (qualityState.notice == CacheQualityNotice.DELETED) {
+            cacheViewModel.invalidateCacheInfo()
+            cacheViewModel.load()
+        }
+    }
+
+    CacheQualityDialogs(
+        state = qualityState,
+        onDismiss = qualityViewModel::dismiss,
+        onCheck = qualityViewModel::check,
+        onOpenSettings = qualityViewModel::openSettings,
+        onToggleSelection = qualityViewModel::toggleSelection,
+        onSelectAll = qualityViewModel::selectAll,
+        onRequestDelete = qualityViewModel::requestDelete,
+        onConfirmDelete = qualityViewModel::confirmDelete,
+        onDismissDelete = qualityViewModel::dismissDelete,
+        onRetry = qualityViewModel::retry,
+        onEditThreshold = qualityViewModel::editThreshold,
+        onEditRules = qualityViewModel::editRules,
+        onSaveSettings = qualityViewModel::saveSettings,
+        onDismissSettings = qualityViewModel::dismissSettings,
+    )
 
     state.chapterDialog?.let { dialog ->
         CacheChapterDialog(
@@ -216,6 +250,16 @@ fun CacheManageScreen(
                         modifier = Modifier.padding(end = AppDimens.manageRowSpacing),
                         strokeWidth = AppDimens.dividerThickness
                     )
+                }
+                if (!showStats && state.mode == CacheManageMode.BOOK) {
+                    IconButton(onClick = {
+                        qualityViewModel.open(state.items.mapTo(hashSetOf()) { it.book.bookUrl })
+                    }) {
+                        Icon(
+                            imageVector = Icons.Default.FactCheck,
+                            contentDescription = stringResource(R.string.cache_quality_title),
+                        )
+                    }
                 }
                 if (!showStats) {
                     //搜索当前分类的书籍：命中条件是书名/作者/书源
@@ -335,7 +379,9 @@ fun CacheManageScreen(
                     onUpload = cacheViewModel::uploadBookCache,
                     onUseCache = cacheViewModel::requestRestoreToBookshelf,
                     onDelete = cacheViewModel::requestDeleteBookCache,
-                    onRetry = { cacheViewModel.load() }
+                    onRetry = { cacheViewModel.load() },
+                    qualityCounts = qualityState.problemCounts,
+                    onQuality = { qualityViewModel.open(setOf(it.book.bookUrl)) },
                 )
             }
         }
@@ -350,7 +396,9 @@ private fun CacheBookList(
     onUpload: (CacheBookItem) -> Unit,
     onUseCache: (CacheBookItem) -> Unit,
     onDelete: (CacheBookItem) -> Unit,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    qualityCounts: Map<String, Int>,
+    onQuality: (CacheBookItem) -> Unit,
 ) {
     when {
         state.error != null -> Box(
@@ -419,7 +467,9 @@ private fun CacheBookList(
                         onOpenChapters = { onOpenChapters(item) },
                         onUpload = { onUpload(item) },
                         onUseCache = { onUseCache(item) },
-                        onDelete = { onDelete(item) }
+                        onDelete = { onDelete(item) },
+                        qualityCount = qualityCounts[item.book.bookUrl] ?: 0,
+                        onQuality = if (item.mode == CacheManageMode.BOOK) ({ onQuality(item) }) else null,
                     )
                 }
             }

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tts_parameters_v10_back">返回上一层</string>
+    <string name="tts_parameters_v10_mode">朗读模式</string>
+    <string name="tts_parameters_v10_speed">朗读速度</string>
+    <string name="tts_parameters_v10_timer">定时关闭</string>
+    <string name="tts_parameters_v10_single">单人朗读</string>
+    <string name="tts_parameters_v10_multi">多人朗读</string>
+    <string name="tts_parameters_v10_mode_hint">切回单人会保留人物配声，之后仍可切回多人。</string>
+    <string name="tts_parameters_v10_multi_unsupported">当前引擎不支持切入多人朗读。可更换支持多人配声的引擎；已有人物配声保留。</string>
+    <string name="tts_parameters_v10_current_engine">当前引擎：%1$s</string>
+    <string name="tts_parameters_v10_engine">选择朗读引擎</string>
+    <string name="tts_parameters_v10_follow_system">跟随系统速度</string>
+    <string name="tts_parameters_v10_speed_value">%1$.1f×</string>
+    <string name="tts_parameters_v10_speed_hint">0.5×–5.0×。拖动时预览，松手后应用；调整不会主动恢复暂停播放。</string>
+    <string name="tts_parameters_v10_minutes">按分钟</string>
+    <string name="tts_parameters_v10_chapters">按章节</string>
+    <string name="tts_parameters_v10_timer_off">当前未启用定时</string>
+    <string name="tts_parameters_v10_active_minutes">当前定时：%1$d 分钟</string>
+    <string name="tts_parameters_v10_active_chapters">当前定时：%1$d 章后关闭</string>
+    <string name="tts_parameters_v10_minutes_value">%1$d 分钟</string>
+    <string name="tts_parameters_v10_minutes_hint">0–180 分钟，0 为关闭。滑条松手即应用；输入数字后点“应用”。</string>
+    <string name="tts_parameters_v10_minutes_error">请输入 0–180 之间的整数，0 为关闭。</string>
+    <string name="tts_parameters_v10_chapters_hint">还可朗读 %1$d 章（包含当前章节），0 为关闭。</string>
+    <string name="tts_parameters_v10_chapters_error">请输入 0–%1$d 之间的整数，0 为关闭。</string>
+    <string name="tts_parameters_v10_apply">应用</string>
+    <string name="tts_parameters_v10_save_default">保存为默认时间</string>
+    <string name="tts_parameters_v10_default_hint">已存默认：%1$d 分钟。保存默认只影响下次预填，不启动或修改本次定时。</string>
+    <string name="tts_parameters_v10_submitting">正在应用设置…</string>
+</resources>

@@ -50,9 +50,9 @@ internal fun rememberVoicePreviewHost(): ReadAloudVoicePreviewHost {
 
 /** 音色面板只持有选择键；脚本及 assets 读取在 IO 调度器完成。 */
 @Composable
-internal fun rememberPreviewEngine(key: String): TtsEngineSetting? {
-    var engine by remember(key) { mutableStateOf<TtsEngineSetting?>(null) }
-    androidx.compose.runtime.LaunchedEffect(key) {
+internal fun rememberPreviewEngine(key: String, catalogGeneration: Long = 0L): TtsEngineSetting? {
+    var engine by remember(key, catalogGeneration) { mutableStateOf<TtsEngineSetting?>(null) }
+    androidx.compose.runtime.LaunchedEffect(key, catalogGeneration) {
         try {
             engine = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 TtsEngineStore.engineForKey(key)

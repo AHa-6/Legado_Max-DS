@@ -2,8 +2,6 @@ package io.legado.app.ui.book.readRecord.achievement
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,10 +9,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -23,12 +24,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
+import io.legado.app.ui.theme.AppDimens
 import io.legado.app.R
 
 /**
@@ -43,90 +42,80 @@ internal fun CichenAchievementHero(
     currentStreak: Int,
 ) {
     val context = LocalContext.current
-    val fontScale = LocalDensity.current.fontScale
     val progress = calculateCichenProgress(totalReadTime)
     val title = stringResource(cichenTierTitleRes(progress.currentTier.minimumLevel))
     val caption = stringResource(cichenTierCaptionRes(progress.currentTier.minimumLevel))
     val nextTierHint = progress.nextTier?.let { tier ->
         stringResource(
-            R.string.rr_cichen_next_tier_hint,
+            R.string.rr_feedback_next_title,
             tier.minimumLevel - progress.level,
             stringResource(cichenTierTitleRes(tier.minimumLevel)),
         )
-    } ?: stringResource(
-        R.string.rr_cichen_max_tier_hint,
-        title,
-    )
+    } ?: stringResource(R.string.rr_feedback_max_title)
     val nextLevelHint = stringResource(
         R.string.rr_cichen_next_level_hint,
         progress.nextLevel,
-        formatCichenDuration(context, progress.millisToNextLevel, roundUpSeconds = true),
+        formatCichenHeroDuration(context, progress.millisToNextLevel, roundUpMinutes = true),
     )
 
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = cichenAchievementPanelShape(),
+        modifier = modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+        shape = cichenAchievementHeroShape(),
         color = cichenAchievementCardColor(),
         border = cichenAchievementCardBorder(),
     ) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(CichenAchievementDimens.heroPanelPadding),
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(CichenAchievementDimens.heroPanelPadding),
+            verticalArrangement = Arrangement.spacedBy(CichenAchievementDimens.heroSectionGap),
         ) {
-            val compact = maxWidth < CichenAchievementDimens.narrowBreakpoint || fontScale >= 1.3f
-            Column(verticalArrangement = Arrangement.spacedBy(CichenAchievementDimens.heroSectionGap)) {
-                if (compact) {
-                    CichenHeroHeading(progress.level, title, caption)
-                    CichenLevelBadge(progress.level)
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        CichenHeroHeading(progress.level, title, caption, Modifier.weight(1f))
-                        CichenLevelBadge(progress.level)
-                    }
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(CichenAchievementDimens.heroTitleGap)) {
-                    LinearProgressIndicator(
-                        progress = { progress.progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(CichenAchievementDimens.heroProgressHeight)
-                            .clip(cichenAchievementActionShape()),
-                        color = cichenAchievementAccentColor(),
-                        trackColor = cichenAchievementTrackColor(),
-                    )
-                    Text(
-                        text = nextLevelHint,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = cichenAchievementSecondaryTextColor(),
-                    )
-                    Text(
-                        text = nextTierHint,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = cichenAchievementAccentColor(),
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-                CichenHeroStats(
-                    totalReadTime = totalReadTime,
-                    bookCount = bookCount,
-                    currentStreak = currentStreak,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(CichenAchievementDimens.heroTitleGap),
+                verticalAlignment = Alignment.Top,
+            ) {
+                CichenHeroHeading(
+                    modifier = Modifier.weight(1f),
+                    title = title,
+                    caption = caption,
+                )
+                CichenLevelBadge(level = progress.level)
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(CichenAchievementDimens.heroTitleGap)) {
+                LinearProgressIndicator(
+                    progress = { progress.progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(CichenAchievementDimens.heroProgressHeight)
+                        .clip(cichenAchievementHeroProgressShape()),
+                    color = cichenAchievementAccentColor(),
+                    trackColor = cichenAchievementTrackColor(),
+                )
+                Text(
+                    text = nextLevelHint,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cichenAchievementSecondaryTextColor(),
+                )
+                Text(
+                    text = nextTierHint,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = cichenAchievementAccentColor(),
+                    fontWeight = FontWeight.Medium,
                 )
             }
+            CichenHeroStats(
+                totalReadTime = totalReadTime,
+                bookCount = bookCount,
+                currentStreak = currentStreak,
+            )
         }
     }
 }
 
 @Composable
 private fun CichenHeroHeading(
-    level: Long,
+    modifier: Modifier = Modifier,
     title: String,
     caption: String,
-    modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier) {
         Text(
@@ -155,86 +144,28 @@ private fun CichenLevelBadge(level: Long) {
     Surface(
         shape = CircleShape,
         color = cichenAchievementBadgeColor(),
-        border = BorderStroke(1.dp, cichenAchievementBadgeBorder()),
+        border = BorderStroke(AppDimens.dividerThickness, cichenAchievementBadgeBorder()),
     ) {
         Column(
             modifier = Modifier
                 .padding(CichenAchievementDimens.heroBadgePadding)
-                .size(CichenAchievementDimens.heroBadgeSize),
+                .sizeIn(minWidth = CichenAchievementDimens.heroBadgeSize, minHeight = CichenAchievementDimens.heroBadgeSize),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Icon(
+            Image(
                 imageVector = Icons.Default.EmojiEvents,
                 contentDescription = null,
-                tint = cichenAchievementAccentColor(),
+                colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.primary),
                 modifier = Modifier.size(CichenAchievementDimens.heroBadgeIconSize),
             )
             Text(
                 text = stringResource(R.string.rr_ach_level_value, level),
                 style = MaterialTheme.typography.labelMedium,
-                color = cichenAchievementAccentColor(),
+                color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Bold,
             )
         }
     }
 }
 
-@Composable
-internal fun CichenHeroStats(
-    totalReadTime: Long,
-    bookCount: Int,
-    currentStreak: Int,
-) {
-    val context = LocalContext.current
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = cichenAchievementActionShape(),
-        color = cichenAchievementInsetColor(),
-    ) {
-        Row(
-            modifier = Modifier.padding(vertical = CichenAchievementDimens.heroInsetVerticalPadding),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-        ) {
-            CichenHeroStat(
-                label = stringResource(R.string.rr_cichen_hero_stat_total),
-                value = formatCichenDuration(context, totalReadTime),
-                modifier = Modifier.weight(1f),
-            )
-            CichenHeroStat(
-                label = stringResource(R.string.rr_cichen_hero_stat_books),
-                value = stringResource(R.string.rr_cichen_stat_books_value, bookCount.coerceAtLeast(0)),
-                modifier = Modifier.weight(1f),
-            )
-            CichenHeroStat(
-                label = stringResource(R.string.rr_cichen_hero_stat_streak),
-                value = stringResource(R.string.rr_cichen_stat_days_value, currentStreak.coerceAtLeast(0)),
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-}
-
-@Composable
-private fun CichenHeroStat(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier.padding(horizontal = CichenAchievementDimens.heroStatHorizontalPadding),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = cichenAchievementSecondaryTextColor(),
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleSmall,
-            color = cichenAchievementAccentColor(),
-            fontWeight = FontWeight.Bold,
-        )
-    }
-}

@@ -3,24 +3,32 @@ package io.legado.app.help.update
 import android.os.Build
 import androidx.annotation.Keep
 import androidx.annotation.StringRes
+import com.google.gson.GsonBuilder
+import com.google.gson.Strictness
 import io.legado.app.BuildConfig
 import io.legado.app.R
 import io.legado.app.constant.AppConst
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
-import io.legado.app.help.http.newCallResponse
-import io.legado.app.help.http.okHttpClient
-import io.legado.app.help.http.text
-import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 import splitties.init.appCtx
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
 
 /** 一次请求得到的检查结果。列表只保留选包字段，避免把每个架构相同的长日志塞进 Fragment 参数。 */
 internal sealed interface UpdateCheck {
@@ -60,23 +68,87 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
             else -> AppConst.appInfo.appVariant
         }
 
-    private suspend fun fetchPackages(): List<AppReleaseInfo> {
-        val error = appCtx.getString(R.string.update_apk_error)
-        val body = withTimeoutOrNull(10_000L) {
-            okHttpClient.newCallResponse {
-                url(DieshuReleases.API)
-            }.use { response ->
-                if (!response.isSuccessful) {
-                    throw NoStackTraceException("$error (HTTP ${response.code})")
-                }
-                response.body.text()
-            }
-        }
-        if (body.isNullOrBlank()) throw NoStackTraceException(error)
-        val releases = GSON.fromJsonArray<GithubRelease>(body)
-            .getOrElse { throw NoStackTraceException(error) }
-        return DieshuReleases.latestPackages(releases)
+    private const val CHECK_TIMEOUT_MS = 10_000L
+    private const val MIRROR_TIMEOUT_MS = 4_500L
+    private const val MAX_RESPONSE_BYTES = 4L * 1024 * 1024
+
+    // 更新检查使用系统证书和独立客户端，不继承书源的宽松 TLS 选项、Cookie 或跨协议跳转。
+    private val updateClient by lazy {
+        OkHttpClient.Builder()
+            .followSslRedirects(false)
+            .callTimeout(CHECK_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
     }
+    private val releaseJson by lazy { GsonBuilder().setStrictness(Strictness.STRICT).create() }
+
+    private suspend fun fetchPackages(): List<AppReleaseInfo> {
+        val message = appCtx.getString(R.string.update_apk_error)
+        return fetchPackages(UpdateMirror.resolvePrefix(), message) { url -> requestReleases(url, message) }
+    }
+
+    /** 解析和选包都在单次尝试中完成。镜像空列表交由 GitHub 确认，原站空列表仍是正常结果。 */
+    internal suspend fun fetchPackages(
+        prefix: String,
+        message: String,
+        request: suspend (String) -> String,
+    ): List<AppReleaseInfo> {
+        val candidates = UpdateMirror.urlCandidates(DieshuReleases.API, prefix)
+        return withTimeoutOrNull(CHECK_TIMEOUT_MS) {
+            for (candidate in candidates) {
+                currentCoroutineContext().ensureActive()
+                val direct = candidate == DieshuReleases.API
+                try {
+                    val packages = withTimeoutOrNull(if (direct) CHECK_TIMEOUT_MS else MIRROR_TIMEOUT_MS) {
+                        val body = request(candidate)
+                        currentCoroutineContext().ensureActive()
+                        val releases = releaseJson.fromJsonArray<GithubRelease>(body).getOrThrow()
+                        val parsed = DieshuReleases.latestPackages(releases, requireComplete = !direct)
+                        currentCoroutineContext().ensureActive()
+                        parsed
+                    }
+                    if (packages != null && (direct || packages.isNotEmpty())) {
+                        return@withTimeoutOrNull packages
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    if (direct) throw (failure as? NoStackTraceException ?: NoStackTraceException(message))
+                }
+            }
+            throw NoStackTraceException(message)
+        } ?: throw NoStackTraceException(message)
+    }
+
+    /** 读完响应再恢复协程，读正文时取消也能立即关闭 Call。限制解压后的实际字节数。 */
+    private suspend fun requestReleases(url: String, message: String): String =
+        suspendCancellableCoroutine { continuation ->
+            val request = Request.Builder().url(url)
+                .header("Accept", "application/vnd.github+json")
+                .header("Cache-Control", "no-cache")
+                .build()
+            val call = updateClient.newCall(request)
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    continuation.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = try {
+                        response.use {
+                            if (!it.isSuccessful) throw NoStackTraceException("$message (HTTP ${it.code})")
+                            val source = it.body.source()
+                            if (source.request(MAX_RESPONSE_BYTES + 1)) throw NoStackTraceException(message)
+                            Result.success(source.readUtf8())
+                        }
+                    } catch (failure: Exception) {
+                        Result.failure<String>(failure)
+                    }
+                    continuation.resumeWith(result)
+                }
+            })
+        }
 
     private suspend fun checkReleases(): UpdateCheck = evaluate(
         packages = fetchPackages(),
@@ -129,6 +201,8 @@ object AppUpdateGitHub : AppUpdate.AppUpdateInterface {
         appVariant = appVariant,
         abi = abi,
         isDebug = isDebug,
+        size = size,
+        digest = digest,
     )
 
     /** 仅对版本时间较新、长度一致且提供摘要的附件，在检查协程的 IO 线程分块核对本地 APK。 */

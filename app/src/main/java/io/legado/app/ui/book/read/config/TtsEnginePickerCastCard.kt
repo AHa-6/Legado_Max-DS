@@ -31,7 +31,7 @@ internal fun TtsEnginePickerCastAnalysisCard(castState: TtsEnginePickerCastState
             Text(stringResource(R.string.tts_cast_analyze_section), style = MaterialTheme.typography.titleMedium)
             Text(if (castState.modelConfigured) stringResource(R.string.tts_picker_cast_model, castState.modelName)
                 else stringResource(R.string.tts_cast_no_model), style = MaterialTheme.typography.bodySmall)
-            Text(stringResource(R.string.tts_picker_cast_progress, castState.cast.analyzedChapters.size),
+            Text(stringResource(R.string.tts_cast_cache_match_hint),
                 style = MaterialTheme.typography.bodySmall)
             if (castState.analyzing) Text(stringResource(R.string.tts_picker_cast_analyzing),
                 style = MaterialTheme.typography.bodySmall)
@@ -61,20 +61,21 @@ internal fun TtsEnginePickerCastSpeakerCard(
     preview: ReadAloudVoicePreviewHost,
     engine: io.legado.app.help.tts.TtsEngineSetting?,
 ) {
-    val editable = !castState.busy && !castState.analyzing
+    val editable = !castState.loading && !castState.busy && !castState.analyzing
     val voiceId = castState.cast.voiceFor(speaker)
     val voice = castState.voices.firstOrNull { it.id == voiceId }
     Surface(shape = composePanelShape(), color = pageCardContainerColor()) {
         Column(Modifier.fillMaxWidth().padding(AppDimens.panelSpacing),
             verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
             TtsEnginePickerCard(title = speaker.name,
+                enabled = editable,
                 detail = stringResource(ttsPickerKindLabel(speaker.kind)) + " · " +
                     ttsPickerVoiceName(voiceId, castState),
                 selected = castState.expandedSpeaker == speaker.name,
                 onClick = { actions.onExpand(speaker.name) },
                 previewState = preview.status?.takeIf { status -> engine != null && voice != null &&
                     status.key == previewKeyOf(engine, voice) }?.state ?: VoicePreviewState.IDLE,
-                onPreview = if (engine != null && voice != null) {
+                onPreview = if (editable && engine != null && voice != null) {
                     { preview.preview(engine, voice.toTtsVoice(), null) }
                 } else null)
             Row(Modifier.fillMaxWidth()) {
@@ -107,14 +108,21 @@ internal fun TtsEnginePickerCastFeedback(castState: TtsEnginePickerCastState, on
     val feedback = when (castState.feedback) {
         TtsEnginePickerCastFeedback.NONE -> null
         TtsEnginePickerCastFeedback.SAVED -> stringResource(R.string.tts_picker_cast_saved_hint)
+        TtsEnginePickerCastFeedback.VOICE_UNDONE -> stringResource(R.string.tts_picker_voice_undone)
         TtsEnginePickerCastFeedback.ENGINE_CHANGED -> stringResource(R.string.tts_picker_saved)
         TtsEnginePickerCastFeedback.UNAVAILABLE -> stringResource(R.string.tts_cast_analyze_skipped)
         TtsEnginePickerCastFeedback.NOTHING -> stringResource(R.string.tts_cast_analyze_nothing)
-        TtsEnginePickerCastFeedback.FAILED -> stringResource(R.string.tts_cast_analyze_failed)
+        TtsEnginePickerCastFeedback.FAILED -> if (castState.error == null)
+            stringResource(R.string.tts_cast_analyze_failed) else null
         TtsEnginePickerCastFeedback.ANALYZED -> castState.result?.let {
-            if (it.failedChunks > 0) stringResource(R.string.tts_picker_cast_partial,
-                it.addedSpeakers, it.resolvedLines, it.failedChunks)
-            else stringResource(R.string.tts_cast_analyze_done, it.addedSpeakers, it.resolvedLines)
+            when {
+                it.superseded -> stringResource(R.string.tts_cast_analysis_superseded)
+                !it.complete -> stringResource(R.string.tts_cast_analysis_pending,
+                    it.addedSpeakers, it.resolvedLines, it.remainingLines)
+                it.failedChunks > 0 -> stringResource(R.string.tts_picker_cast_partial,
+                    it.addedSpeakers, it.resolvedLines, it.failedChunks)
+                else -> stringResource(R.string.tts_cast_analyze_done, it.addedSpeakers, it.resolvedLines)
+            }
         }
     }
     if (feedback != null) Text(feedback, style = MaterialTheme.typography.bodySmall,
@@ -138,4 +146,33 @@ internal fun ttsPickerKindLabel(kind: TtsPickerSpeakerKind): Int = when (kind) {
     TtsPickerSpeakerKind.MALE -> R.string.tts_cast_kind_male
     TtsPickerSpeakerKind.FEMALE -> R.string.tts_cast_kind_female
     TtsPickerSpeakerKind.UNKNOWN -> R.string.tts_cast_kind_unknown
+}
+
+/** 两种声音页面共用的内联撤销入口；不持有或重建数据层凭据。 */
+@Composable
+internal fun TtsEnginePickerVoiceUndoCard(
+    castState: TtsEnginePickerCastState,
+    onUndo: () -> Unit,
+    onDismissUndo: () -> Unit,
+) {
+    if (castState.voiceUndo == null) return
+    val editable = !castState.loading && !castState.busy && !castState.analyzing
+    Surface(shape = composePanelShape(), color = MaterialTheme.colorScheme.secondaryContainer) {
+        Column(Modifier.fillMaxWidth().padding(AppDimens.panelSpacing),
+            verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
+            Text(stringResource(R.string.tts_picker_cast_saved_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer)
+            Row(Modifier.fillMaxWidth()) {
+                TextButton(onClick = onUndo, enabled = editable,
+                    modifier = Modifier.weight(1f).heightIn(min = AppDimens.bookInfoTouchTarget)) {
+                    Text(stringResource(R.string.tts_picker_voice_undo))
+                }
+                TextButton(onClick = onDismissUndo, enabled = editable,
+                    modifier = Modifier.weight(1f).heightIn(min = AppDimens.bookInfoTouchTarget)) {
+                    Text(stringResource(R.string.tts_picker_voice_undo_dismiss))
+                }
+            }
+        }
+    }
 }
