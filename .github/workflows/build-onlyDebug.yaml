@@ -80,4 +80,5 @@ jobs:
           chmod +x gradlew
           # 只编译 AppMaxDebug 源码，不执行 assemble，也不上传 APK artifact。
           ./gradlew :app:compileAppMaxDebugSources --no-daemon \
-            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+            --max-workers=1 \
+            -Pkotlin.daemon.jvmargs="-Xmx4096m -Xms768m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"

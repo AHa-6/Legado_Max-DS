@@ -88,12 +88,20 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Check Commit Messages
-        # 校验本次提交是否符合 Conventional Commits（本地 commit-msg 钩子的 CI 兜底）
+        # 只校验本次推送或 PR 新增的提交，避免历史提交阻塞当前验证
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          if git rev-parse --verify origin/main >/dev/null 2>&1; then
-            npx --no -- commitlint --from origin/main --to HEAD
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+            npx --no -- commitlint --from "$PUSH_BEFORE" --to "$GITHUB_SHA"
+          elif [ "$GITHUB_EVENT_NAME" = "pull_request" ] && \
+            git cat-file -e "$PR_BASE^{commit}" 2>/dev/null && \
+            git cat-file -e "$PR_HEAD^{commit}" 2>/dev/null; then
+            npx --no -- commitlint --from "$PR_BASE" --to "$PR_HEAD"
           else
-            echo "origin/main 不存在，跳过 commitlint 校验"
+            npx --no -- commitlint --last --verbose
           fi
 
       - name: Run Compile Check
@@ -102,7 +110,8 @@ jobs:
           # 本工程按 flavor 维度拆分，不存在裸 debug 变体：
           # 必须带模块前缀与完整变体名，否则任务不存在直接失败。
           ./gradlew :app:compileAppMaxDebugSources --no-daemon \
-            -Dorg.gradle.jvmargs="-Xmx4096m -XX:MaxMetaspaceSize=1024m"
+            --max-workers=1 \
+            -Pkotlin.daemon.jvmargs="-Xmx4096m -Xms768m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"
 
       - name: Kotlin Format Check (spotless/ktlint)
         # 可选检查：格式问题不阻塞 CI，仅警示；本地修正 ./gradlew spotlessApply
