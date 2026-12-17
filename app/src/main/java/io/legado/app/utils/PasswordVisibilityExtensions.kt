@@ -5,6 +5,7 @@ import android.text.method.PasswordTransformationMethod
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.LinearLayout
 import com.google.android.material.textfield.TextInputLayout
 import io.legado.app.R
 
@@ -45,7 +46,7 @@ fun EditText.addPasswordVisibilityToggle() {
         boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_NONE
     }
     parentView.removeView(this)
-    wrapper.addView(this, ViewGroup.LayoutParams(
+    wrapper.addView(this, LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT,
         ViewGroup.LayoutParams.WRAP_CONTENT,
     ))
