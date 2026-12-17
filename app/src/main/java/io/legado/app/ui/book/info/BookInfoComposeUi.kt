@@ -50,8 +50,8 @@ import io.legado.app.ui.theme.fadingEdge
 import io.legado.app.ui.widget.components.AppBookCover
 
 private const val BookInfoCoverDefaultAspectRatio = 5f / 7f
-// 与 XML 末尾 8dp 渐变保持 8dp 的间距，避免主题取色后头部与正文露缝。
-private val BookInfoHeaderBottomPadding = AppDimens.bookInfoHeaderBottomPadding
+// MD3 头部底部为 8dp；XML 的 8dp 渐变覆盖这段留白，底色仍由宿主运行时同步。
+private val BookInfoHeaderBottomPadding = AppDimens.bookInfoSectionSpacing
 
 private fun bookInfoCoverHeightDp(aspectRatio: Float): Dp {
     val ratio = aspectRatio.takeIf { it.isFinite() && it > 0f }
@@ -229,20 +229,19 @@ fun BookInfoHeader(
                 }
             }
         }
-        if (showTags && state.tags.isNotEmpty()) {
-            BookInfoTagRow(labels = state.tags.map { it to null }, keyPrefix = "tag")
-        }
         val groupLabel = state.groupNames?.takeIf { it.isNotBlank() }?.let {
             stringResource(R.string.group_s, it)
         }
-        val labels = remember(groupLabel, state.kinds) {
+        // 用户自定义标签优先，同一横行保留分组与书源分类，避免额外一行把四按钮下推。
+        val labels = remember(showTags, state.tags, groupLabel, state.kinds) {
             buildList {
+                if (showTags) addAll(state.tags.map { it to null })
                 groupLabel?.let { add(it to null) }
                 addAll(state.kinds.map { it to it })
             }
         }
         if (labels.isNotEmpty()) {
-            BookInfoTagRow(labels = labels, keyPrefix = "kind",
+            BookInfoTagRow(labels = labels, keyPrefix = "book-info-label",
                 onClick = onKindClick, onLongClick = onKindLongClick)
         }
     }
@@ -283,7 +282,7 @@ private fun BookInfoTagRow(
                 modifier = action.background(MaterialTheme.colorScheme.surfaceContainer, shape)
                     .padding(horizontal = AppDimens.bookInfoTagHorizontalPadding,
                         vertical = AppDimens.bookInfoSmallSpacing),
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,

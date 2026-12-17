@@ -21,6 +21,11 @@ interface TtsPickerGateway {
 /** Store 尚无订阅 API：冷流重订阅或显式刷新时读取，写操作返回最新配置。 */
 interface TtsPickerCastGateway {
     fun observeCast(bookUrl: String): Flow<TtsPickerCastSnapshot>
+    /**
+     * 换声成功的返回值携带 cast.voiceUndo；撤销只接受该成功凭据，不回写旧 cast。
+     * 后续同书修改或换引擎使凭据过期时抛 IllegalStateException，不覆盖新值。
+     * 凭据不属于 bookUrl 时抛 IllegalArgumentException；取消继续向调用方透传。
+     */
     suspend fun changeCast(bookUrl: String, change: TtsPickerCastChange): TtsPickerCast
     suspend fun useBuiltin(bookUrl: String): TtsPickerCast
 

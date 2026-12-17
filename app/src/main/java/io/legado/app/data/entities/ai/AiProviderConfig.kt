@@ -1,21 +1,12 @@
 package io.legado.app.data.entities.ai
 
 import com.google.gson.annotations.SerializedName
+import io.legado.app.help.ai.AiApiProtocol
 
 /**
- * AI 供应商配置。
- *
- * 一个供应商 = 一套 OpenAI 兼容的 `POST {baseUrl}/chat/completions` 端点 + 一把 apiKey。
- * 之所以统一走 OpenAI 兼容协议而不是给每家写适配器：国内主流服务（DeepSeek、
- * 通义、智谱、Moonshot、硅基流动、OpenRouter、自建 one-api）都暴露同一套 schema，
- * 一套代码就能覆盖，新增供应商只需填 baseUrl + modelId。
- *
- * @param id 稳定标识，配置项改名字也不变，用来在「朗读分角色」等引用处绑定
- * @param name 展示名，用户可改
- * @param baseUrl 形如 `https://api.deepseek.com/v1`，末尾不加斜杠
- * @param apiKey 明文存储，与书源等既有数据同级（都在本机 SharedPreferences/DB）
- * @param headers 额外请求头，逐行 `K: V`，给需要特殊头的代理网关用
- * @param models 该供应商下用户配置的模型
+ * 供应商端点、认证和模型配置，继续由原有 aiProviders JSON 保存。
+ * apiType 使用稳定协议 id；旧 Gson JSON 经 AiProviderConfigCodec 补齐后再构造配置。
+ * nullable 新字段仍通过安全 getter 兼容历史值；此实体不执行网络或存储 IO。
  */
 data class AiProviderConfig(
     @SerializedName("id") val id: String,
@@ -24,10 +15,16 @@ data class AiProviderConfig(
     @SerializedName("apiKey") val apiKey: String = "",
     @SerializedName("headers") val headers: String = "",
     @SerializedName("models") val models: List<AiModelConfig> = emptyList(),
+    @SerializedName("apiType") val apiType: String = "openai",
+    @SerializedName("requestTimeoutSeconds") val requestTimeoutSeconds: Int? = 120,
 ) {
     val displayName: String get() = name.ifBlank { baseUrl }
+    val protocol: AiApiProtocol get() = AiApiProtocol.fromId(apiType)
 
-    /** 该供应商是否配置到「能发请求」的程度。 */
+    /** 缺失、null 或非正的旧值采用两分钟；显式配置限制在一小时内。 */
+    val effectiveTimeoutSeconds: Int
+        get() = requestTimeoutSeconds?.takeIf { it > 0 }?.coerceAtMost(3600) ?: 120
+
     val isUsable: Boolean get() = baseUrl.isNotBlank() && models.isNotEmpty()
 
     fun model(modelId: String?): AiModelConfig? {
@@ -36,17 +33,7 @@ data class AiProviderConfig(
     }
 }
 
-/**
- * AI 模型配置。
- *
- * @param id 稳定标识（同一供应商内唯一），配置引用用它
- * @param name 展示名
- * @param modelId 真实模型名，例如 `deepseek-chat`
- * @param maxTokens 单次输出上限，null 表示不显式限制（交给服务端默认）
- * @param temperature 采样温度，null 用服务端默认
- * @param supportsReasoning 该模型是否输出思维链（决定是否要剥 think 块、是否压 maxTokens）
- * @param contextWindow 上下文窗口（字符估算法用），null 用全局默认
- */
+/** 模型的稳定引用、生成参数及能力；streaming 为 null 时兼容旧 JSON 并启用流式。 */
 data class AiModelConfig(
     @SerializedName("id") val id: String,
     @SerializedName("name") val name: String = "",
@@ -55,16 +42,14 @@ data class AiModelConfig(
     @SerializedName("temperature") val temperature: Float? = null,
     @SerializedName("supportsReasoning") val supportsReasoning: Boolean = false,
     @SerializedName("contextWindow") val contextWindow: Int? = null,
+    @SerializedName("streaming") val streaming: Boolean? = true,
 ) {
     val displayName: String get() = name.ifBlank { modelId }
     val isUsable: Boolean get() = modelId.isNotBlank()
+    val usesStreaming: Boolean get() = streaming != false
 }
 
-/**
- * 某项 AI 功能选定的供应商/模型。
- *
- * 用「引用」而不是把配置复制一份：用户在设置里改模型名，所有引用处自动跟着变。
- */
+/** 某项功能绑定的供应商/模型引用；保留旧字段与原 pref key。 */
 data class AiModelRef(
     @SerializedName("providerId") val providerId: String = "",
     @SerializedName("modelId") val modelId: String = "",

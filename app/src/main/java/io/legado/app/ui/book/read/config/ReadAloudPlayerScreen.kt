@@ -16,16 +16,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import io.legado.app.lib.theme.eInkGrayscale
 import io.legado.app.ui.theme.AppDimens
 
-/** 封面页 / 正文页交叉淡入时长（NG 260ms）。 */
-private const val PAGE_CROSSFADE_MS = 260
+/** 页面级交叉淡入使用项目 450ms 档位。 */
+private const val PAGE_CROSSFADE_MS = 450
 
 /**
  * 听书播放器主界面。
@@ -52,6 +52,19 @@ internal fun ReadAloudPlayerScreen(
     playerState: ReadAloudPlayerState,
     onAction: (ReadAloudPlayerAction) -> Unit,
 ) {
+    ReadAloudImmersiveTheme(playerState.coverPath, playerState.sourceOrigin) {
+        val immersiveContext = LocalReadAloudImmersiveContext.current
+        SideEffect { immersiveContext?.bindBook(playerState) }
+        ReadAloudPlayerContent(modifier, playerState, onAction)
+    }
+}
+
+@Composable
+private fun ReadAloudPlayerContent(
+    modifier: Modifier,
+    playerState: ReadAloudPlayerState,
+    onAction: (ReadAloudPlayerAction) -> Unit,
+) {
     val configuration = LocalConfiguration.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues()
@@ -69,7 +82,10 @@ internal fun ReadAloudPlayerScreen(
     val swipeThreshold = with(LocalDensity.current) { AppDimens.bookInfoTouchTarget.toPx() }
     val collapseThreshold = with(LocalDensity.current) { AppDimens.playerTopBarTouchSize.toPx() }
 
-    Surface(modifier = modifier.fillMaxSize(), color = Color.Black) {
+    Surface(
+        modifier = modifier.fillMaxSize(),
+        color = LocalReadAloudImmersiveColors.current.background,
+    ) {
         Box(modifier = Modifier.fillMaxSize().eInkGrayscale()) {
             ReadAloudPlayerBackdrop(playerState = playerState)
             Column(modifier = Modifier.fillMaxSize().padding(bottom = navBarBottom)) {

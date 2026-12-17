@@ -26,8 +26,10 @@ import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.has
 import io.legado.app.utils.isMainThread
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
 import org.intellij.lang.annotations.Language
+import kotlin.coroutines.CoroutineContext
 
 /**
  * 可在js里调用,source.xxx()
@@ -343,7 +345,17 @@ interface BaseSource : JsExtensions {
      */
     @Throws(Exception::class)
     fun evalJS(jsStr: String, bindingsConfig: ScriptBindings.() -> Unit = {}): Any? {
-        return evalJSInternal(jsStr, bindingsConfig, isolateSharedScope = false)
+        return evalJSInternal(jsStr, bindingsConfig, isolateSharedScope = false, coroutineContext = null)
+    }
+
+    /** 在保留本实体脚本绑定与共享作用域的同时，将调用协程 Job 交给 Rhino 指令检查器。 */
+    @Throws(Exception::class)
+    fun evalJS(
+        jsStr: String,
+        coroutineContext: CoroutineContext,
+        bindingsConfig: ScriptBindings.() -> Unit = {},
+    ): Any? {
+        return evalJSInternal(jsStr, bindingsConfig, isolateSharedScope = false, coroutineContext = coroutineContext)
     }
 
     /**
@@ -353,14 +365,16 @@ interface BaseSource : JsExtensions {
      */
     @Throws(Exception::class)
     fun evalJSInIsolatedScope(jsStr: String, bindingsConfig: ScriptBindings.() -> Unit = {}): Any? {
-        return evalJSInternal(jsStr, bindingsConfig, isolateSharedScope = true)
+        return evalJSInternal(jsStr, bindingsConfig, isolateSharedScope = true, coroutineContext = null)
     }
 
     private fun evalJSInternal(
         jsStr: String,
         bindingsConfig: ScriptBindings.() -> Unit,
         isolateSharedScope: Boolean,
+        coroutineContext: CoroutineContext?,
     ): Any? {
+        coroutineContext?.ensureActive()
         val bindings = buildScriptBindings { bindings ->
             bindings["java"] = this
             bindings["source"] = this
@@ -375,9 +389,9 @@ interface BaseSource : JsExtensions {
             bindings.apply(bindingsConfig)
         }
         val sharedScope = if (isolateSharedScope) {
-            SharedJsScope.createIsolatedScope(jsLib, null)
+            SharedJsScope.createIsolatedScope(jsLib, coroutineContext)
         } else {
-            getShareScope()
+            getShareScope(coroutineContext)
         }
         val scope = if (sharedScope == null) {
             // 没有 jsLib 时不能只给一个裸作用域：内置 TTS 脚本（微软翻译）依赖
@@ -387,7 +401,7 @@ interface BaseSource : JsExtensions {
             // 界面上表现为「内置引擎不能用」。
             val cryptoScope = SharedJsScope.getCryptoScope(
                 scopeNamespace = getKey(),
-                coroutineContext = null,
+                coroutineContext = coroutineContext,
                 bookSourceClassPolicy = this is BookSource,
                 bookSourceLabel = getTag(),
             )
@@ -406,6 +420,7 @@ interface BaseSource : JsExtensions {
                 chainTo(sharedScope)
             }
         }
-        return RhinoScriptEngine.eval(jsStr, scope)
+        coroutineContext?.ensureActive()
+        return RhinoScriptEngine.eval(jsStr, scope, coroutineContext)
     }
 }

@@ -152,6 +152,7 @@ private fun PlayerProgressTrack(
     onValueChange: (Int) -> Unit,
     onValueChangeFinished: () -> Unit,
 ) {
+    val colors = LocalReadAloudImmersiveColors.current
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val currentOnFinished by rememberUpdatedState(onValueChangeFinished)
     val safeMax = max.coerceAtLeast(1)
@@ -204,13 +205,13 @@ private fun PlayerProgressTrack(
             val corner = trackHeight / 2f
             // 轨道两端各让出拇指半径，拇指贴边时不会被裁掉一半
             drawRoundRect(
-                color = ReadAloudPlayerColors.track,
+                color = colors.track,
                 topLeft = Offset(trackStart, top),
                 size = Size(trackWidth.coerceAtLeast(trackHeight), trackHeight),
                 cornerRadius = CornerRadius(corner),
             )
             drawRoundRect(
-                color = ReadAloudPlayerColors.accent,
+                color = colors.accent,
                 topLeft = Offset(trackStart, top),
                 size = Size((trackWidth * fraction).coerceAtLeast(trackHeight), trackHeight),
                 cornerRadius = CornerRadius(corner),
@@ -218,17 +219,17 @@ private fun PlayerProgressTrack(
             val thumbX = trackStart + trackWidth * fraction
             val centerY = size.height / 2f
             drawCircle(
-                color = ReadAloudPlayerColors.accent.copy(alpha = 0.24f),
+                color = colors.accent.copy(alpha = 0.24f),
                 radius = thumbRadius,
                 center = Offset(thumbX, centerY),
             )
             drawCircle(
-                color = ReadAloudPlayerColors.onSurface,
+                color = colors.onSurface,
                 radius = innerRadius,
                 center = Offset(thumbX, centerY),
             )
             drawCircle(
-                color = ReadAloudPlayerColors.onSurface.copy(alpha = 0.45f),
+                color = colors.onSurface.copy(alpha = 0.45f),
                 radius = thumbRadius,
                 center = Offset(thumbX, centerY),
                 style = Stroke(width = 1.dp.toPx()),

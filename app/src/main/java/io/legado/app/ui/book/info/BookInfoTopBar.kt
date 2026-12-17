@@ -23,8 +23,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -41,8 +39,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -79,23 +79,21 @@ internal fun BookInfoTopBar(
             .padding(horizontal = AppDimens.bookInfoTopBarTouchEdge),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BookInfoTopBarButton(Icons.AutoMirrored.Filled.ArrowBack,
+        BookInfoTopBarButton(rememberVectorPainter(Icons.AutoMirrored.Filled.ArrowBack),
             stringResource(R.string.back), onBackClick)
         Spacer(Modifier.weight(1f))
         Row(horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoTopBarTouchGap),
             verticalAlignment = Alignment.CenterVertically) {
             if (hasCustomButton) {
-                BookInfoTopBarButton(Icons.Default.Tune, stringResource(R.string.custom_button),
+                BookInfoTopBarButton(painterResource(R.drawable.ic_custom), stringResource(R.string.custom_button),
                     onCustomButtonClick)
             }
             if (inBookshelf) {
-                BookInfoTopBarButton(Icons.Default.Edit, stringResource(R.string.edit),
+                BookInfoTopBarButton(rememberVectorPainter(Icons.Default.Edit), stringResource(R.string.edit),
                     { menu.findItem(R.id.menu_edit)?.let(onMenuItemClick) })
             }
-            BookInfoTopBarButton(Icons.Default.Share, stringResource(R.string.share),
-                { menu.findItem(R.id.menu_share_it)?.let(onMenuItemClick) })
             Box {
-                BookInfoTopBarButton(Icons.Default.MoreVert, stringResource(R.string.more), {
+                BookInfoTopBarButton(rememberVectorPainter(Icons.Default.MoreVert), stringResource(R.string.more), {
                     onPrepareMenu(menu)
                     currentMenu = menu
                     expanded = true
@@ -116,7 +114,6 @@ internal fun BookInfoTopBar(
                     for (index in 0 until currentMenu.size()) {
                         val item = currentMenu.getItem(index)
                         val isTopBarAction = item.itemId == R.id.menu_edit ||
-                            item.itemId == R.id.menu_share_it ||
                             item.itemId == R.id.menu_custom_btn
                         if (item.isVisible && !isTopBarAction) {
                             key(item.itemId) {
@@ -160,7 +157,7 @@ internal fun BookInfoTopBar(
 
 /** 可见边缘独立于命中区：所有图标都放进同一个正方形表面，避免随 Toolbar 单元变成椭圆。 */
 @Composable
-private fun BookInfoTopBarButton(icon: ImageVector, description: String, onClick: () -> Unit) {
+private fun BookInfoTopBarButton(icon: Painter, description: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier.size(AppDimens.bookInfoTouchTarget)
             .clickable(

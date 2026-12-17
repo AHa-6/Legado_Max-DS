@@ -6,20 +6,20 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
@@ -29,17 +29,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import io.legado.app.R
 import io.legado.app.ui.theme.AppDimens
 import io.legado.app.ui.widget.components.AppBookCover
-import kotlin.math.min
 
-/**
- * 封面页：一张大封面 + 书名 + 章节/摘要卡。
- *
- * 这是旧实现最缺的一块：旧版第一屏是「模式选择卡 + 小封面 + 章节预览 + 控制条」的竖列，
- * 看起来像设置表单。播放器第一屏应该让人一眼看到在听什么书，封面必须是主视觉。
- *
- * 高度全用 `weight` 分配而不是固定 dp：短屏时封面先缩到
- * [AppDimens.playerCoverMinWidth]，摘要卡再被压扁，控制区永远不会被挤出屏幕。
- */
+/** 封面与三段上下文共享剩余空间；底部控制区由外层先测量，短屏不撑出视口。 */
 @Composable
 internal fun ReadAloudPlayerCoverPage(
     modifier: Modifier = Modifier,
@@ -47,58 +38,70 @@ internal fun ReadAloudPlayerCoverPage(
     contentPadding: PaddingValues,
     dense: Boolean,
 ) {
-    Column(
-        modifier = modifier.fillMaxSize().padding(contentPadding),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        BoxWithConstraints(
-            modifier = Modifier.fillMaxWidth().weight(1f),
-            contentAlignment = Alignment.Center,
-        ) {
-            // 竖版书封按「可用高度」定尺寸，宽度不超过 152dp（NG 的封面宽度）
-            val heightBound = maxHeight * 0.78f
-            val widthFromHeight = heightBound * AppDimens.PLAYER_COVER_ASPECT
-            val coverWidth = widthFromHeight
-                .coerceIn(
-                    AppDimens.playerCoverMinWidth,
-                    minOf(AppDimens.playerCoverMaxWidth, maxWidth.coerceAtLeast(AppDimens.playerCoverMinWidth)),
-                )
-            ReadAloudPlayerCover(
-                playerState = playerState,
-                modifier = Modifier.size(
-                    width = coverWidth,
-                    height = coverWidth / AppDimens.PLAYER_COVER_ASPECT,
-                ),
-            )
-        }
-        Text(
-            text = playerState.bookName.ifBlank { stringResource(R.string.read_aloud_player_no_book) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = AppDimens.bookInfoSpacing)
-                .semantics(mergeDescendants = true) {},
-            style = MaterialTheme.typography.titleLarge,
-            color = ReadAloudPlayerColors.onSurface,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
+    BoxWithConstraints(modifier = modifier.fillMaxSize().padding(contentPadding)) {
+        val panelHeight = minOf(
+            AppDimens.playerInfoCardMaxHeight,
+            maxHeight * AppDimens.PLAYER_PREVIEW_HEIGHT_FRACTION,
         )
-        if (playerState.bookAuthor.isNotBlank() && !dense) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                contentAlignment = Alignment.Center,
+            ) {
+                val coverWidth = minOf(
+                    AppDimens.playerCoverMaxWidth, maxWidth,
+                    maxHeight * AppDimens.PLAYER_COVER_ASPECT,
+                )
+                ReadAloudPlayerCover(
+                    playerState = playerState,
+                    modifier = Modifier.size(
+                        width = coverWidth,
+                        height = coverWidth / AppDimens.PLAYER_COVER_ASPECT,
+                    ),
+                )
+            }
             Text(
-                text = playerState.bookAuthor,
-                modifier = Modifier.padding(top = AppDimens.bookInfoSmallSpacing),
-                style = MaterialTheme.typography.bodyMedium,
-                color = ReadAloudPlayerColors.onSurfaceMuted,
+                text = playerState.bookName.ifBlank { stringResource(R.string.read_aloud_player_no_book) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = AppDimens.bookInfoSpacing)
+                    .semantics(mergeDescendants = true) {},
+                style = MaterialTheme.typography.titleLarge,
+                color = ReadAloudPlayerColors.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = if (dense) 1 else 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (playerState.bookAuthor.isNotBlank() && !dense) {
+                Text(
+                    text = playerState.bookAuthor,
+                    modifier = Modifier.padding(top = AppDimens.bookInfoSmallSpacing),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = ReadAloudPlayerColors.onSurfaceMuted,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = playerState.chapterTitle.ifBlank { stringResource(R.string.read_aloud_player_preparing) },
+                modifier = Modifier.fillMaxWidth().padding(top = AppDimens.bookInfoSectionSpacing),
+                style = MaterialTheme.typography.titleSmall,
+                color = ReadAloudPlayerColors.onSurface,
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            ReadAloudPlayerInfoCard(
+                playerState = playerState,
+                modifier = Modifier
+                    .padding(top = AppDimens.bookInfoSmallSpacing)
+                    .heightIn(max = panelHeight),
+            )
         }
-        ReadAloudPlayerInfoCard(
-            playerState = playerState,
-            compact = dense,
-            modifier = Modifier.padding(top = AppDimens.bookInfoSectionSpacing),
-        )
     }
 }
 
@@ -126,83 +129,90 @@ internal fun ReadAloudPlayerTextPage(
 }
 
 /**
- * 章节 / 摘要卡。
- *
- * 卡片高度上下都有限：上限 200dp（摘要再长也内部省略），下限 96dp
- * （一行标题 + 一行正文，短章时不塌成一条线）。compact 模式只留标题与一行正文，
- * 给 < 640dp 高的短屏用。
+ * 封面页的三段式阅读上下文：前段与后段弱化，正在朗读的一段作为视觉锚点。
+ * 面板沿用半透明深色玻璃层；正文超过卡片高度时在面板内滚动，不裁掉内容。
  */
 @Composable
 private fun ReadAloudPlayerInfoCard(
     playerState: ReadAloudPlayerState,
-    compact: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val subtitle = when {
-        playerState.preparing -> stringResource(R.string.read_aloud_player_preparing)
-        playerState.previewText.isNotBlank() -> playerState.previewText
-        playerState.chapterTitle.isNotBlank() -> playerState.chapterTitle
-        else -> stringResource(R.string.read_aloud_player_preparing)
+    val window = readAloudPlayerParagraphWindow(
+        paragraphs = playerState.paragraphs,
+        currentParagraph = playerState.currentParagraph,
+        fallbackText = playerState.previewText,
+    )
+    val currentText = window.current ?: stringResource(R.string.read_aloud_player_preparing)
+    val listState = rememberLazyListState()
+    val currentItem = if (window.previous == null) 0 else 1
+    LaunchedEffect(playerState.bookUrl, playerState.chapterIndex, playerState.currentParagraph, currentItem) {
+        // 短屏先保证当前段可见；前段仍留在同一列表中，可向上查看。
+        if (!listState.isScrollInProgress) listState.scrollToItem(currentItem)
     }
     PlayerGlassSurface(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(
-                min = AppDimens.playerInfoCardMinHeight,
-                max = AppDimens.playerInfoCardMaxHeight,
-            ),
+        modifier = modifier.fillMaxWidth(),
         containerAlpha = AppDimens.PLAYER_GLASS_ALPHA_LIGHT,
         elevation = AppDimens.playerVoicePillElevation,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(
-                    horizontal = AppDimens.playerInfoCardPaddingHorizontal,
-                    vertical = AppDimens.playerInfoCardPaddingVertical,
-                ),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(
+                horizontal = AppDimens.playerInfoCardPaddingHorizontal,
+                vertical = AppDimens.playerInfoCardPaddingVertical,
+            ),
             verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
         ) {
-            Text(
-                text = playerState.chapterTitle.ifBlank {
-                    stringResource(R.string.read_aloud_player_preparing)
-                },
-                style = MaterialTheme.typography.titleSmall,
-                color = ReadAloudPlayerColors.onSurface,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = ReadAloudPlayerColors.onSurfaceMuted,
-                textAlign = TextAlign.Center,
-                maxLines = if (compact) 1 else 3,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!compact && playerState.chapterCount > 0) {
-                Text(
-                    text = stringResource(
-                        R.string.tts_cache_chapter_progress,
-                        playerState.chapterIndex + 1,
-                        playerState.chapterCount,
-                    ),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ReadAloudPlayerColors.onSurfaceSubtle,
+            window.previous?.let { text ->
+                item(key = "previous") {
+                    ReadAloudPlayerPreviewParagraph(
+                        text = text,
+                        emphasized = false,
+                    )
+                }
+            }
+            item(key = "current") {
+                ReadAloudPlayerPreviewParagraph(
+                    text = currentText,
+                    emphasized = true,
                 )
+            }
+            window.next?.let { text ->
+                item(key = "next") {
+                    ReadAloudPlayerPreviewParagraph(
+                        text = text,
+                        emphasized = false,
+                    )
+                }
             }
         }
     }
 }
 
+/** 摘要沿用 NG 的文本清理与 160 字上限；当前段突出，邻段只作轻量预览。 */
+@Composable
+private fun ReadAloudPlayerPreviewParagraph(
+    text: String,
+    emphasized: Boolean,
+) {
+    Text(
+        text = readAloudPlayerPreviewText(text),
+        modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+        style = if (emphasized) MaterialTheme.typography.bodyLarge else MaterialTheme.typography.bodySmall,
+        color = if (emphasized) ReadAloudPlayerColors.onSurface else ReadAloudPlayerColors.onSurfaceMuted,
+        fontWeight = if (emphasized) androidx.compose.ui.text.font.FontWeight.SemiBold
+            else androidx.compose.ui.text.font.FontWeight.Normal,
+        textAlign = TextAlign.Center,
+        maxLines = if (emphasized) Int.MAX_VALUE else 2,
+        overflow = TextOverflow.Ellipsis,
+    )
+}
+
 /**
  * 单张封面。
  *
- * 有真实封面时走 [AppBookCover]，沿用书源的取图优先级与图集回退；没有封面时
- * AppBookCover 会画默认书封（书名竖排叠在底图上），不会留下空白方块。
- * 圆角与外阴影由这里给，所以传 `cornerRadius = 0.dp` 避免组件内再裁一次把阴影切掉。
+ * AppBookCover 直接消费背景与取色共用的统一加载结果；默认封面叠字和动画仍由
+ * 统一组件维护。播放器只定义外层阴影与封面圆角。
  */
 @Composable
 private fun ReadAloudPlayerCover(
@@ -216,18 +226,15 @@ private fun ReadAloudPlayerCover(
                 shape = RoundedCornerShape(AppDimens.playerCoverCornerRadius),
                 ambientColor = Color.Black.copy(alpha = 0.32f),
                 spotColor = Color.Black.copy(alpha = 0.36f),
-            )
-            .clip(RoundedCornerShape(AppDimens.playerCoverCornerRadius)),
+            ),
     ) {
         AppBookCover(
             modifier = Modifier.fillMaxSize(),
+            artwork = LocalReadAloudCoverArtwork.current,
             name = playerState.bookName,
             author = playerState.bookAuthor,
-            coverPath = playerState.coverPath,
-            galleryIdentity = playerState.bookUrl,
             contentDescription = playerState.bookName.ifBlank { stringResource(R.string.img_cover) },
-            sourceOrigin = playerState.sourceOrigin,
-            cornerRadius = AppDimens.bookCoverCornerRadius,
+            cornerRadius = AppDimens.playerCoverCornerRadius,
         )
     }
 }
@@ -244,16 +251,14 @@ private fun ReadAloudPlayerTextHeader(playerState: ReadAloudPlayerState) {
         horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSpacing),
     ) {
         AppBookCover(
-            modifier = Modifier
-                .size(width = AppDimens.playerTextHeaderHeight * AppDimens.PLAYER_COVER_ASPECT,
-                    height = AppDimens.playerTextHeaderHeight),
+            modifier = Modifier.size(
+                width = AppDimens.playerTextHeaderHeight * AppDimens.PLAYER_COVER_ASPECT,
+                height = AppDimens.playerTextHeaderHeight,
+            ),
+            artwork = LocalReadAloudCoverArtwork.current,
             name = playerState.bookName,
             author = playerState.bookAuthor,
-            coverPath = playerState.coverPath,
-            galleryIdentity = playerState.bookUrl,
             contentDescription = null,
-            sourceOrigin = playerState.sourceOrigin,
-            cornerRadius = AppDimens.bookCoverCornerRadius,
         )
         Column(modifier = Modifier.weight(1f)) {
             Text(

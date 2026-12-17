@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.read.config
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,9 +19,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import io.legado.app.ui.theme.composePanelShape
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import io.legado.app.R
 import io.legado.app.ui.book.read.config.ReadAloudPlayerAction.Command
 import io.legado.app.ui.theme.AppDimens
@@ -46,11 +48,10 @@ internal fun ReadAloudPlayerText(
     onAction: (ReadAloudPlayerAction) -> Unit,
 ) {
     val listState = rememberLazyListState()
-    LaunchedEffect(playerState.bookUrl, playerState.chapterIndex, playerState.currentParagraph) {
-        if (playerState.currentParagraph >= 0 && !listState.isScrollInProgress) {
-            listState.scrollToItem(playerState.currentParagraph.coerceAtMost(
-                (playerState.paragraphs.size - 1).coerceAtLeast(0)
-            ))
+    val currentIndex = readAloudPlayerParagraphListIndex(playerState.paragraphs, playerState.currentParagraph)
+    LaunchedEffect(playerState.bookUrl, playerState.chapterIndex, currentIndex) {
+        if (currentIndex >= 0 && !listState.isScrollInProgress) {
+            listState.scrollToItem(currentIndex)
         }
     }
     if (playerState.textLoading) {
@@ -65,7 +66,10 @@ internal fun ReadAloudPlayerText(
     }
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .clip(composePanelShape())
+            .background(LocalReadAloudImmersiveColors.current.sheet.copy(alpha = AppDimens.PLAYER_TEXT_SURFACE_ALPHA)),
         contentPadding = PaddingValues(
             horizontal = AppDimens.playerParagraphPaddingHorizontal,
             vertical = AppDimens.playerParagraphPaddingVertical,
@@ -83,8 +87,6 @@ internal fun ReadAloudPlayerText(
                 style = if (active) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                 color = if (active) ReadAloudPlayerColors.onSurface else ReadAloudPlayerColors.onSurfaceSubtle,
-                maxLines = if (active) Int.MAX_VALUE else 4,
-                overflow = TextOverflow.Ellipsis,
             )
         }
     }

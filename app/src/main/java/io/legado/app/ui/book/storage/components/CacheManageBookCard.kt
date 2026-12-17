@@ -44,7 +44,9 @@ fun CacheManageBookCard(
     onUpload: () -> Unit,
     onUseCache: () -> Unit,
     onDelete: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    qualityCount: Int = 0,
+    onQuality: (() -> Unit)? = null,
 ) {
     val book = item.book
     val hasCache = item.cachedCount > 0
@@ -107,7 +109,21 @@ fun CacheManageBookCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(AppDimens.manageRowSpacing))
+                if (onQuality != null && qualityCount > 0) {
+                    Text(
+                        text = stringResource(R.string.cache_quality_problem_count, qualityCount),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    if (onQuality != null) {
+                        ManageActionButton(
+                            text = stringResource(R.string.cache_quality_title),
+                            onClick = onQuality,
+                        )
+                        Spacer(Modifier.width(AppDimens.manageActionSpacing))
+                    }
                     ManageActionButton(
                         text = stringResource(R.string.chapter_list),
                         onClick = onOpenChapters

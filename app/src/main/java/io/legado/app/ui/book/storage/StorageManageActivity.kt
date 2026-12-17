@@ -2,6 +2,10 @@ package io.legado.app.ui.book.storage
 
 import androidx.activity.viewModels
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import io.legado.app.data.appDb
+import io.legado.app.data.repository.CacheQualityRepository
 import io.legado.app.base.BaseComposeActivity
 import io.legado.app.constant.EventBus
 import io.legado.app.help.book.isLocal
@@ -15,8 +19,9 @@ import io.legado.app.utils.toastOnUi
 /**
  * 缓存管理页（入口：我的 - 精准管理 - 存储管理）
  *
- * 页面有两个数据源：本 Activity 的两个 ViewModel——按书的缓存管理（[CacheManageViewModel]）
- * 与按缓存类型清点的统计（[StorageManageViewModel]）。
+ * 按书缓存、缓存类型统计和质量报告分别由 [CacheManageViewModel]、
+ * [StorageManageViewModel] 与 [CacheQualityViewModel] 管理。
+ * 沿用缓存管理模块的 Factory 注入方式，Repository 构造注入遵循当前数据层规范。
  */
 class StorageManageActivity : BaseComposeActivity() {
 
@@ -26,6 +31,18 @@ class StorageManageActivity : BaseComposeActivity() {
 
     private val cacheViewModel: CacheManageViewModel by viewModels {
         CacheManageViewModel.Factory(cacheTaskStarter())
+    }
+
+    private val qualityViewModel: CacheQualityViewModel by viewModels {
+        viewModelFactory {
+            initializer {
+                CacheQualityViewModel(CacheQualityRepository(
+                    appDb.bookDao,
+                    appDb.bookChapterDao,
+                    cacheTaskStarter()::start,
+                ))
+            }
+        }
     }
 
     /**
@@ -66,6 +83,7 @@ class StorageManageActivity : BaseComposeActivity() {
     override fun ComposeContent() {
         CacheManageScreen(
             cacheViewModel = cacheViewModel,
+            qualityViewModel = qualityViewModel,
             storageViewModel = viewModel,
             onBackClick = { finish() },
             onOpenPath = { path ->

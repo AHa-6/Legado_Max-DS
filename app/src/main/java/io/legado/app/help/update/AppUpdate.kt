@@ -25,6 +25,8 @@ object AppUpdate {
         val appVariant: AppVariant = AppVariant.UNKNOWN,
         val abi: String? = null,
         val isDebug: Boolean = false,
+        val size: Long = 0L,
+        val digest: String? = null,
     ) : Parcelable
 
     interface AppUpdateInterface {

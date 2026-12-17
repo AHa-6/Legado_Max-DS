@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_destination_summary">Tap to choose local storage, network, or both.</string>
+    <string name="restore_destination_summary">Tap to choose a local ZIP archive or a network backup.</string>
+    <string name="restore_destination_title">Restore from</string>
+    <string name="restore_destination_local">Local ZIP archive</string>
+    <string name="restore_destination_webdav">Network backup</string>
+    <string name="restore_destination_webdav_unconfigured">Configure WebDAV before restoring a network backup.</string>
+    <string name="restore_destination_webdav_empty">No backups were found on WebDAV.</string>
+    <string name="restore_destination_webdav_error">Could not load the network backup list.\n%1$s\nChoose a source to try again.</string>
+    <string name="restore_destination_choose_again">Choose source</string>
+</resources>

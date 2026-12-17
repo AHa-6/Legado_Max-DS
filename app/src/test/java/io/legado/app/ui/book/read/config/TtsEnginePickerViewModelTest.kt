@@ -116,6 +116,28 @@ class TtsEnginePickerViewModelTest {
         }
     }
 
+    @Test
+    fun `同键目录刷新与管理返回都推进试听代次`() = runTest(main.dispatcher) {
+        val gateway = FakeEngineGateway()
+        val vm = create(gateway)
+        vm.state.test {
+            vm.load("book-a")
+            vm.loadVoices("script:engine")
+            runCurrent()
+            val first = expectMostRecentItem()
+            org.junit.Assert.assertTrue(first.catalogGeneration > 0)
+            vm.loadVoices("script:engine", force = true)
+            runCurrent()
+            val refreshed = expectMostRecentItem()
+            assertEquals(first.voiceEngineKey, refreshed.voiceEngineKey)
+            org.junit.Assert.assertTrue(refreshed.catalogGeneration > first.catalogGeneration)
+            vm.load("book-a")
+            runCurrent()
+            org.junit.Assert.assertTrue(expectMostRecentItem().catalogGeneration > refreshed.catalogGeneration)
+            assertEquals(3, gateway.voiceReads)
+        }
+    }
+
     // 与真 Gateway 同步：读取为冷流，写入可失败；不模拟 Android/DAO/Store 内部实现。
     private class FakeEngineGateway : TtsPickerGateway {
         val snapshot = MutableStateFlow(TtsPickerEngineSnapshot())
@@ -123,6 +145,12 @@ class TtsEnginePickerViewModelTest {
         var saveFailures = 0
         var saveGate: CompletableDeferred<Unit>? = null
         var savedBook: String? = null
+        var voiceReads = 0
+
+        override fun observeVoices(engineKey: String): Flow<io.legado.app.domain.model.TtsPickerVoiceSnapshot> = flow {
+            voiceReads++
+            emit(io.legado.app.domain.model.TtsPickerVoiceSnapshot(engineKey))
+        }
 
         override fun observeEngines(bookUrl: String?): Flow<TtsPickerEngineSnapshot> = flow {
             if (readFailures-- > 0) throw IOException("read failed")

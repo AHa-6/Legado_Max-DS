@@ -16,6 +16,7 @@ internal data class TtsLibraryState(
     val downloading: String? = null,
     val progress: Float? = null,
     val error: String? = null,
+    val installGeneration: Long = 0L,
 )
 
 /** 窗口级状态：配置、刷新和下载互斥；关闭窗口取消请求，旧进度不能覆盖新请求。 */
@@ -84,7 +85,7 @@ internal class TtsLibraryStateHolder(private val scope: CoroutineScope) {
                 val updatable = updates(catalog)
                 currentCoroutineContext().ensureActive()
                 if (token == generation) state = state.copy(downloading = null, progress = null,
-                    installed = installed, updatable = updatable)
+                    installed = installed, updatable = updatable, installGeneration = state.installGeneration + 1)
             } catch (cancel: CancellationException) { throw cancel }
             catch (error: Exception) { if (token == generation) fail(error) }
         }

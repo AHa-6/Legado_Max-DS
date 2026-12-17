@@ -1,6 +1,7 @@
 package io.legado.app.ui.association
 
 import android.graphics.Color
+import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import io.legado.app.help.config.ThemeConfig
 import com.google.gson.JsonParser
@@ -22,7 +23,7 @@ import java.util.zip.ZipFile
 
 internal enum class SharedImportPackageError {
     UNKNOWN, BINARY, DAMAGED, MIXED, VOLUMES, LIMIT,
-    APPLICATION_THEME, READING_THEME, BUBBLE, WELCOME, NAVIGATION, COMPONENT,
+    APPLICATION_THEME, READING_THEME, READING_CONFIG, BUBBLE, WELCOME, NAVIGATION, COMPONENT,
 }
 
 internal class SharedImportPackageException(
@@ -173,6 +174,17 @@ private suspend fun inspectSharedZip(file: File, displayName: String): SharedImp
             val isMd3Manifest = manifest?.let { it.has("formatVersion") && it.get("config")?.isJsonObject == true } == true
             if (isBackupManifest && isMd3Manifest) failPackage(SharedImportPackageError.MIXED)
             if (manifest != null && !isBackupManifest && !isMd3Manifest) failPackage(SharedImportPackageError.DAMAGED)
+            val readConfigEntry = byName["readConfig.json"]
+            val hasOtherBackupRoots = entries.any { entry ->
+                val root = entry.name.substringBefore('/')
+                entry.name != "readConfig.json" && (entry.name in backupFiles || root in backupDirectories)
+            }
+            if (readConfigEntry != null && !hasOtherBackupRoots && manifest == null) {
+                val readConfig = zip.getInputStream(readConfigEntry).use {
+                    readSharedJsonValue(it, SharedImportPackageError.READING_CONFIG)
+                }
+                if (readConfig.isJsonObject) failPackage(SharedImportPackageError.READING_CONFIG)
+            }
             val hasBackupRoots = entries.any { it.name in backupFiles || it.name.substringBefore('/') in backupDirectories }
             // Legacy zipped rule links often name their sole file bookSource.json/rssSources.json.
             // With no manifest and no assets, retain the existing source preview for those exports.
@@ -335,20 +347,27 @@ internal fun readSharedThemeConfig(data: JsonObject): ThemeConfig.Config {
     }
 }
 
-/** Parse markers with Gson's existing lenient grammar, but reject trailing garbage and huge markers. */
-internal fun readSharedObject(input: InputStream, reason: SharedImportPackageError): JsonObject {
+/** Parse one JSON value with Gson's existing lenient grammar and reject trailing garbage or huge markers. */
+internal fun readSharedJsonValue(input: InputStream, reason: SharedImportPackageError): JsonElement {
     try {
         val bytes = input.readHeader(SHARED_MANIFEST_LIMIT + 1)
         if (bytes.size > SHARED_MANIFEST_LIMIT) failPackage(reason)
         val reader = JsonReader(bytes.inputStream().reader(Charsets.UTF_8)).apply { strictness = Strictness.LENIENT }
         val value = JsonParser.parseReader(reader)
-        if (!value.isJsonObject || reader.peek() != JsonToken.END_DOCUMENT) failPackage(reason)
-        return value.asJsonObject
+        if (reader.peek() != JsonToken.END_DOCUMENT) failPackage(reason)
+        return value
     } catch (error: SharedImportPackageException) {
         throw error
     } catch (_: Exception) {
         failPackage(reason)
     }
+}
+
+/** Parse a JSON object marker with Gson's existing lenient grammar. */
+internal fun readSharedObject(input: InputStream, reason: SharedImportPackageError): JsonObject {
+    val value = readSharedJsonValue(input, reason)
+    if (!value.isJsonObject) failPackage(reason)
+    return value.asJsonObject
 }
 
 internal fun JsonObject.text(key: String): String = get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString.orEmpty()

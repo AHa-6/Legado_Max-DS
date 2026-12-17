@@ -1,39 +1,23 @@
 package io.legado.app.ui.config.backup
 
-import androidx.annotation.DrawableRes
-import androidx.annotation.StringRes
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextAlign
 import androidx.core.os.bundleOf
 import io.legado.app.R
 import io.legado.app.help.storage.BackupTarget
 import io.legado.app.ui.theme.AppDimens
-import io.legado.app.ui.theme.composePanelShape
-import io.legado.app.ui.theme.pageAccentColor
-import io.legado.app.ui.theme.pageCardElevatedContainerColor
 import io.legado.app.ui.widget.components.dialog.BaseComposeDialogFragment
 import io.legado.app.ui.widget.components.modalBottomSheet.AppModalBottomSheet
 
 /** 手动备份的目标选择；用 FragmentResult 回传，避免重建后丢失闭包回调。 */
 class BackupTargetSheet : BaseComposeDialogFragment() {
+
+    private var selectionSent = false
 
     @Composable
     override fun DialogContent() {
@@ -48,22 +32,22 @@ class BackupTargetSheet : BaseComposeDialogFragment() {
                     horizontalArrangement = Arrangement.spacedBy(AppDimens.cardSpacing),
                 ) {
                     BackupDestinationCard(
+                        modifier = Modifier.weight(1f),
                         label = R.string.backup_target_local,
                         icon = R.drawable.ic_save,
-                        modifier = Modifier.weight(1f),
                         onClick = { choose(BackupTarget.Local) },
                     )
                     BackupDestinationCard(
+                        modifier = Modifier.weight(1f),
                         label = R.string.backup_target_webdav,
                         icon = R.drawable.ic_network_check,
-                        modifier = Modifier.weight(1f),
                         onClick = { choose(BackupTarget.WebDav) },
                     )
                 }
                 BackupDestinationCard(
+                    modifier = Modifier.fillMaxWidth(),
                     label = R.string.backup_target_both,
                     icon = R.drawable.ic_backup,
-                    modifier = Modifier.fillMaxWidth(),
                     onClick = { choose(BackupTarget.Both) },
                 )
             }
@@ -72,48 +56,21 @@ class BackupTargetSheet : BaseComposeDialogFragment() {
 
     private fun choose(target: BackupTarget) {
         val manager = parentFragmentManager
+        if (selectionSent || manager.isStateSaved) return
+        selectionSent = true
+        val requestKey = arguments?.getString(ARG_REQUEST_KEY) ?: REQUEST_KEY
         dismiss()
-        manager.setFragmentResult(REQUEST_KEY, bundleOf(KEY_TARGET to target.name))
+        manager.setFragmentResult(requestKey, bundleOf(KEY_TARGET to target.name))
     }
 
     companion object {
         const val REQUEST_KEY = "backup_destination"
         const val KEY_TARGET = "target"
-    }
-}
+        private const val ARG_REQUEST_KEY = "request_key"
 
-@Composable
-private fun BackupDestinationCard(
-    @StringRes label: Int,
-    @DrawableRes icon: Int,
-    modifier: Modifier,
-    onClick: () -> Unit,
-) {
-    Card(
-        onClick = onClick,
-        modifier = modifier
-            .heightIn(min = AppDimens.backupTargetCardMinHeight)
-            .semantics(mergeDescendants = true) {},
-        shape = composePanelShape(),
-        colors = CardDefaults.cardColors(containerColor = pageCardElevatedContainerColor()),
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(AppDimens.screenPadding),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(AppDimens.panelRowTrailingSpacing),
-        ) {
-            Image(
-                painter = painterResource(icon),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(pageAccentColor()),
-                modifier = Modifier.size(AppDimens.backupTargetIconSize),
-            )
-            Text(
-                text = stringResource(label),
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Center,
-            )
+        // 回传契约放在 arguments，系统重建无需恢复宿主的回调实例。
+        fun newInstance(): BackupTargetSheet = BackupTargetSheet().apply {
+            arguments = bundleOf(ARG_REQUEST_KEY to REQUEST_KEY)
         }
     }
 }

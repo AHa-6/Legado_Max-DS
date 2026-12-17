@@ -204,6 +204,36 @@ class DownloadManageViewModelTest {
     }
 
     @Test
+    fun `更新下载复制实际落盘名称并保留原始附件名`() = runTest(mainDispatcherRule.dispatcher) {
+        val apk = task(8L, DownloadStatus.SUCCESSFUL, "dieshu.apk").copy(
+            isAppUpdate = true, destinationName = "dieshu-12345678.apk",
+            verifiedApk = io.legado.app.help.update.ApkFingerprint(123L, "sha256:" + "1".repeat(64)),
+        )
+        taskSource.tasks = listOf(apk)
+        withViewModel { viewModel ->
+            runCurrent()
+            viewModel.copyPath(apk.id)
+            viewModel.events.test {
+                assertEquals(DownloadEvent.CopyPath("/downloads/dieshu-12345678.apk"), awaitItem())
+            }
+            assertEquals("dieshu.apk", apk.fileName)
+        }
+    }
+
+    @Test
+    fun `校验中的更新无法通过过时菜单打开或复制路径`() = runTest(mainDispatcherRule.dispatcher) {
+        val apk = task(8L, DownloadStatus.RUNNING, "dieshu.apk").copy(isAppUpdate = true, isVerifying = true)
+        taskSource.tasks = listOf(apk)
+        withViewModel { viewModel ->
+            runCurrent()
+            viewModel.openFile(apk.id)
+            viewModel.copyPath(apk.id)
+            viewModel.events.test { expectNoEvents() }
+            viewModel.toasts.test { expectNoEvents() }
+        }
+    }
+
+    @Test
     fun `任务不存在时复制路径不发事件`() = runTest(mainDispatcherRule.dispatcher) {
         withViewModel { viewModel ->
             runCurrent()
@@ -228,7 +258,7 @@ private class FakeDownloadTaskSource : DownloadTaskSource {
     var tasks: List<DownloadTask> = emptyList()
     val removed = mutableListOf<Long>()
 
-    override fun queryAllTaskStatus(): List<DownloadTask> = tasks
+    override suspend fun queryAllTaskStatus(): List<DownloadTask> = tasks
 
     override fun getTask(id: Long): DownloadTask? = tasks.firstOrNull { it.id == id }
 

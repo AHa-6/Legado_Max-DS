@@ -1,0 +1,71 @@
+name: Cache Quality Compile Check
+
+on:
+  push:
+    branches:
+      - feature/cache-quality-check-20261216
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cache-quality-compile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    name: Compile AppMax Debug Sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Read compileSdk
+        id: sdk
+        run: |
+          set -eu
+          RAW=$(grep -m1 'compileSdk' app/build.gradle)
+          VER=$(echo "$RAW" | grep -oE '[0-9]+' | head -1)
+          echo "compile=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Install Android platform
+        run: |
+          set -eu
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NEED="${{ steps.sdk.outputs.compile }}"
+          if [ ! -d "$SDK/platforms/android-$NEED" ]; then
+            SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+            [ -x "$SM" ] || SM=$(command -v sdkmanager || true)
+            [ -x "$SM" ] || { echo "::error::sdkmanager not found"; exit 1; }
+            (yes | "$SM" --licenses > /dev/null 2>&1) || true
+            "$SM" --install "platforms;android-$NEED" 2>&1 | tail -40
+          fi
+          echo "sdk.dir=$SDK" > local.properties
+
+      - name: Cache Gradle dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/*.gradle.kts', '**/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
+          restore-keys: gradle-${{ runner.os }}-
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compile Android sources only
+        run: |
+          set -eu
+          chmod +x gradlew
+          ./gradlew :app:compileAppMaxDebugSources --no-daemon --max-workers=1 \
+            -Pkotlin.daemon.jvmargs="-Xmx4096m -Xms768m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"

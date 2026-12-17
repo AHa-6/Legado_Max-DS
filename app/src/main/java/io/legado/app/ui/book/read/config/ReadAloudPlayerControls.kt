@@ -46,7 +46,7 @@ import io.legado.app.ui.book.read.config.ReadAloudPlayerAction.Command
 import io.legado.app.ui.theme.AppDimens
 import java.util.Locale
 
-/** 播放、目录、模式各保留一处；音色胶囊始终打开同一个引擎管理器。 */
+/** 播放、目录、模式各保留一处；音色胶囊直达本书单人声音或多人角色页。 */
 @Composable
 internal fun ReadAloudPlayerControls(
     modifier: Modifier = Modifier,
@@ -332,7 +332,7 @@ private fun PlayerDockPlay(
 }
 
 /**
- * 底部音色胶囊：显示当前引擎/音色，点开是引擎与音色选择。
+ * 底部音色胶囊：显示当前引擎/音色，直达本书声音；引擎管理在同窗内进入。
  *
  * 多人模式时文案换成「N 个角色 · 配置音色」，让用户看出当前不是单音色在念。
  */
@@ -357,7 +357,7 @@ private fun ReadAloudPlayerVoicePill(
             .fillMaxWidth()
             .heightIn(min = AppDimens.playerTopBarTouchSize)
             .clickable(enabled = playerState.hasBook, role = Role.Button) {
-                onAction(Command.ENGINE)
+                onAction(Command.VOICE)
             },
         contentAlignment = Alignment.Center,
     ) {

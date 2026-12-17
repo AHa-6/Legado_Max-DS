@@ -2,11 +2,72 @@ package io.legado.app.ui.book.read.config
 
 import androidx.compose.runtime.Immutable
 import io.legado.app.service.ReadAloudProgress
+import io.legado.app.ui.book.read.page.provider.ChapterProvider.reviewChar
+import io.legado.app.ui.book.read.page.provider.ChapterProvider.srcReplaceChar
+
+private const val PLAYER_PREVIEW_TEXT_LIMIT = 160
+private val playerPreviewWhitespace = Regex("\\s+")
+
+/** 与 NG 的摘要文本规则一致；正文页仍保留原段全文，摘要不参与播放光标计算。 */
+internal fun readAloudPlayerPreviewText(text: String): String = text
+    .replace(reviewChar, ' ')
+    .replace(srcReplaceChar, ' ')
+    .replace(playerPreviewWhitespace, " ")
+    .trim()
+    .take(PLAYER_PREVIEW_TEXT_LIMIT)
 
 internal enum class ReadAloudPlayerPage { COVER, TEXT }
 
 @Immutable
 internal data class ReadAloudPlayerParagraph(val id: Int, val text: String)
+
+/** 封面页的相邻段落摘要；缺失的首尾邻段用 null 表示，不复制或推测正文。 */
+internal data class ReadAloudPlayerParagraphWindow(
+    val previous: String?,
+    val current: String?,
+    val next: String?,
+)
+
+/** 按服务当前段落 id 从正文列表取邻段；正文尚未载入时保留播放服务提供的当前文本。 */
+internal fun readAloudPlayerParagraphWindow(
+    paragraphs: List<ReadAloudPlayerParagraph>,
+    currentParagraph: Int,
+    fallbackText: String,
+): ReadAloudPlayerParagraphWindow {
+    val currentIndex = paragraphs.indexOfFirst { it.id == currentParagraph }
+    if (currentIndex < 0) {
+        return ReadAloudPlayerParagraphWindow(
+            previous = null,
+            current = fallbackText.takeIf { it.isNotBlank() },
+            next = null,
+        )
+    }
+    return ReadAloudPlayerParagraphWindow(
+        previous = paragraphs.getOrNull(currentIndex - 1)?.text,
+        current = paragraphs[currentIndex].text,
+        next = paragraphs.getOrNull(currentIndex + 1)?.text,
+    )
+}
+
+/** 把服务的朗读单元下标转换为正文 id；文本回退只接受唯一匹配，避免重复对白错位。 */
+internal fun readAloudPlayerCurrentParagraph(
+    paragraphs: List<ReadAloudPlayerParagraph>,
+    progress: ReadAloudProgress?,
+    previewText: String,
+): Int {
+    if (progress?.kind == ReadAloudProgress.Kind.PARAGRAPH && progress.total == paragraphs.size) {
+        return paragraphs.getOrNull(progress.position)?.id ?: -1
+    }
+    return if (previewText.isNotBlank()) {
+        paragraphs.filter { it.text.contains(previewText) }.singleOrNull()?.id ?: -1
+    } else -1
+}
+
+/** 滚动坐标属于列表；段落 id 不保证连续，不能直接作为 LazyColumn 的下标。 */
+internal fun readAloudPlayerParagraphListIndex(
+    paragraphs: List<ReadAloudPlayerParagraph>,
+    paragraphId: Int,
+): Int = paragraphs.indexOfFirst { it.id == paragraphId }
 
 /** ViewBinding 宿主把服务快照提升到这里；Compose 不另起播放光标或读写偏好。 */
 internal data class ReadAloudPlayerState(

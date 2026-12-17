@@ -74,11 +74,14 @@ abstract class BaseService : LifecycleService() {
         checkPermission()
     }
 
+    /** 有独立前台下载任务的服务可继续监控，其他服务保持划走即停的行为。 */
+    protected open val stopOnTaskRemoved: Boolean get() = true
+
     @CallSuper
     override fun onTaskRemoved(rootIntent: Intent?) {
         LogUtils.d(simpleName, "onTaskRemoved")
         super.onTaskRemoved(rootIntent)
-        stopSelf()
+        if (stopOnTaskRemoved) stopSelf()
     }
 
     override fun onBind(intent: Intent): IBinder? {

@@ -10,7 +10,7 @@ import splitties.init.appCtx
  */
 interface DownloadTaskSource {
 
-    fun queryAllTaskStatus(): List<DownloadTask>
+    suspend fun queryAllTaskStatus(): List<DownloadTask>
 
     fun getTask(id: Long): DownloadTask?
 
@@ -18,12 +18,12 @@ interface DownloadTaskSource {
 
     companion object Default : DownloadTaskSource {
 
-        override fun queryAllTaskStatus(): List<DownloadTask> =
+        override suspend fun queryAllTaskStatus(): List<DownloadTask> =
             DownloadState.queryAllTaskStatus()
 
         override fun getTask(id: Long): DownloadTask? = DownloadState.getTask(id)
 
-        override fun removeTask(id: Long) = DownloadState.removeTask(id)
+        override fun removeTask(id: Long) = DownloadService.forgetCompletedTask(id)
     }
 }
 

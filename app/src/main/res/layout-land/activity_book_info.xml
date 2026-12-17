@@ -4,7 +4,7 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
-    <!-- 与 MD3 一致：480dp 背景、整张封面居中裁切，模糊只在一个层级执行。 -->
+    <!-- MD3：480dp 显示高度；解码请求和单次模糊由 BookInfoBackdrop 按系统版本处理。 -->
     <ImageView
         android:id="@+id/bg_book"
         android:layout_width="match_parent"
@@ -51,7 +51,7 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content" />
 
-                        <!-- 8dp 与 BookInfoHeaderBottomPadding(16dp)联动，颜色只能运行时设置。 -->
+                        <!-- 8dp 与 BookInfoHeaderBottomPadding(8dp)联动，颜色只能运行时设置。 -->
                         <View
                             android:id="@+id/vw_backdrop_fade"
                             android:layout_width="match_parent"

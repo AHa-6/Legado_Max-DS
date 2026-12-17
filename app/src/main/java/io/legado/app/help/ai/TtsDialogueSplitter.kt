@@ -17,10 +17,10 @@ import io.legado.app.data.entities.ai.TtsSpeakerKind
  * 所以这里的策略是：
  * 1. 用引号切分（支持 `“”`、`「」`、`‘’`、`""`）；
  * 2. 用本地规则猜说话人（「某某说」「某某道」后置/前置归因、上一句说话人延续）；
- * 3. 猜不出的留给 AI——[TtsCastAnalyzer] 只在「有未知说话人」时才发请求，
- *    且只发有疑问的段落，不是整章。
+ * 3. [TtsCastAnalyzer] 按需分批核对尚未检查的对白，并携带有限上下文；
+ *    精确归属覆盖本地猜测。模型缺行或批次失败时仍可继续补齐。
  *
- * 这条链路的关键性质：**AI 不可用时功能仍然可用**，只是所有人都读旁白音色。
+ * 这条链路的关键性质：**AI 不可用时功能仍然可用**，继续使用本地归因与兜底音色。
  * 多角色是增强，不是前置依赖。
  */
 object TtsDialogueSplitter {
@@ -128,6 +128,8 @@ object TtsDialogueSplitter {
                         speaker = speaker,
                         paragraphIndex = paragraphIndex,
                         isDialogue = true,
+                        charStartInParagraph = open + 1 + dialogue.indexOf(dialogue.trim()),
+                        inheritedSpeaker = preSpeaker == null && postSpeaker == null && speaker != null,
                     )
                 )
                 lastSpeaker = speaker
@@ -136,7 +138,10 @@ object TtsDialogueSplitter {
             cursor = afterStart
         }
 
-        return segments.filter { it.text.isNotBlank() }
+        var dialogueIndex = 0
+        return segments.filter { it.text.isNotBlank() }.map { segment ->
+            if (segment.isDialogue) segment.copy(dialogueIndex = dialogueIndex++) else segment
+        }
     }
 
     /**
@@ -233,10 +238,10 @@ object TtsDialogueSplitter {
     /**
      * 判断一个片段是否需要 AI 帮忙定说话人。
      *
-     * 只有「是对白」且「没有 speaker」才算未知——旁白本来就不需要说话人。
+     * 未识别或仅继承前句的对白仍可疑；旁白不需要说话人。
      */
     fun isUnknownSpeaker(segment: TtsCastSegment): Boolean {
-        return segment.speaker == null && segment.text.isNotBlank() && segment.isDialogue
+        return (segment.speaker == null || segment.inheritedSpeaker) && segment.text.isNotBlank() && segment.isDialogue
     }
 }
 

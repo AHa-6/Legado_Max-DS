@@ -1,7 +1,7 @@
-name: Build Debug APK
+name: Compile Debug Sources
 
 on:
-  # 只有当代码推送到 test 分支，或者提交 PR 到 test 分支时才会触发
+  # 只在 test 分支推送或向 test 提交 PR 时执行源码编译检查
   push:
     branches:
       - test
@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build-debug:
+  compile-debug:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
@@ -29,29 +29,56 @@ jobs:
           distribution: 'temurin'
           java-version: 17
 
+      - name: Read compileSdk
+        id: sdk
+        run: |
+          set -eu
+          RAW=$(grep -m1 'compileSdk' app/build.gradle)
+          VER=$(echo "$RAW" | grep -oE '[0-9]+' | head -1)
+          echo "raw=$RAW parsed=$VER"
+          echo "compile=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Install required Android platform
+        run: |
+          set -eu
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NEED="${{ steps.sdk.outputs.compile }}"
+          if [ -d "$SDK/platforms/android-$NEED" ]; then
+            echo "android-$NEED is already installed"
+            exit 0
+          fi
+          SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          [ -x "$SM" ] || SM=$(command -v sdkmanager || true)
+          echo "Using sdkmanager: $SM"
+          [ -x "$SM" ] || { echo "::error::sdkmanager not found"; exit 1; }
+          (yes | "$SM" --licenses > /dev/null 2>&1) || true
+          "$SM" --install "platforms;android-$NEED" 2>&1 | tail -40
+
+      - name: Generate local.properties
+        run: |
+          set -eu
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "sdk.dir=$SDK" > local.properties
+          cat local.properties
+
       - name: Cache Gradle Dependencies
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties') }}
+            app/build/caches
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle-wrapper.properties', 'gradle/libs.versions.toml') }}
           restore-keys: |
             gradle-${{ runner.os }}-
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Build Debug APK
+      - name: Compile Debug Sources
         run: |
           chmod +x gradlew
-          # 在 Linux 环境下执行，精准打包 AppMaxDebug 变体，并跳过 Google Services 检查
-          ./gradlew assembleAppMaxDebug -x processAppSDebugGoogleServices --parallel --daemon
-
-      - name: Upload Debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: debug-apk
-          # 指定打包后的 APK 路径，如果你的输出路径不同请自行修改
-          path: app/build/outputs/apk/appMax/debug/*.apk
-          retention-days: 7 # 保留 7 天，过期自动清理
+          # 只编译 AppMaxDebug 源码，不执行 assemble，也不上传 APK artifact。
+          ./gradlew :app:compileAppMaxDebugSources --no-daemon \
+            --max-workers=1 \
+            -Pkotlin.daemon.jvmargs="-Xmx4096m -Xms768m -XX:MaxMetaspaceSize=512m -Dfile.encoding=UTF-8"

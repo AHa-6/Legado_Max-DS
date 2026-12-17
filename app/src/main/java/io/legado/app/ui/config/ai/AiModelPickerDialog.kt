@@ -1,113 +1,84 @@
 package io.legado.app.ui.config.ai
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import io.legado.app.R
-import io.legado.app.data.entities.ai.AiModelRef
-import io.legado.app.data.entities.ai.AiProviderConfig
+import io.legado.app.domain.model.AiConfigModelRef
+import io.legado.app.domain.model.AiConfigProvider
+import io.legado.app.lib.theme.eInkGrayscale
+import io.legado.app.ui.theme.AppDimens
 
-/**
- * 模型选择弹窗。
- *
- * 只列「已配置的模型」，不做搜索：一家供应商撑死十来个模型，
- * 加搜索框反而把简单事弄复杂。
- *
- * 底部有「不指定」选项——功能绑定允许清空，比如暂时不想用 AI 净化时，
- * 没有这个入口用户只能去删模型，那代价太大了。
- */
+@Immutable
+private data class AiPickerOption(val ref: AiConfigModelRef, val name: String, val providerName: String, val modelId: String)
+
+/** 共用原模型选择入口；列表使用稳定 ID，长列表按需组合并保留“不指定”。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AiModelPickerDialog(
-    providers: List<AiProviderConfig>,
-    selected: AiModelRef,
+    providers: List<AiConfigProvider>,
+    selected: AiConfigModelRef,
     onDismissRequest: () -> Unit,
-    onPick: (AiModelRef) -> Unit,
+    onPick: (AiConfigModelRef) -> Unit,
+    enabled: Boolean = true,
 ) {
-    val hasAnyModel = providers.any { it.models.isNotEmpty() }
-    BasicAlertDialog(onDismissRequest = onDismissRequest) {
-        Surface(
-            shape = MaterialTheme.shapes.large,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = stringResource(R.string.ai_pick_model),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
+    val options = remember(providers) { providers.flatMap { provider -> provider.models.map { model ->
+        AiPickerOption(AiConfigModelRef(provider.id, model.id), model.displayName, provider.displayName, model.modelId)
+    } } }
+    val maxDialogHeight = (LocalConfiguration.current.screenHeightDp * 0.85f).dp
+    BasicAlertDialog(onDismissRequest = onDismissRequest, modifier = Modifier.eInkGrayscale()) {
+        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+            Column(Modifier.fillMaxWidth().heightIn(max = maxDialogHeight)) {
+                Text(stringResource(R.string.ai_pick_model), style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(
-                        start = 20.dp, end = 20.dp, top = 18.dp, bottom = 10.dp,
-                    ),
-                )
-                Column(
-                    modifier = Modifier
-                        .heightIn(max = 420.dp)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    if (!hasAnyModel) {
-                        Text(
-                            text = stringResource(R.string.ai_provider_empty),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                        )
+                    modifier = Modifier.padding(AppDimens.panelRowHorizontalPadding))
+                LazyColumn(Modifier.weight(1f, fill = false).selectableGroup()) {
+                    if (options.isEmpty()) item(key = "empty") {
+                        AiFormHint(text = stringResource(R.string.ai_provider_empty),
+                            modifier = Modifier.padding(AppDimens.panelRowHorizontalPadding))
                     }
-                    providers.forEach { provider ->
-                        provider.models.forEachIndexed { index, model ->
-                            val ref = AiModelRef(provider.id, model.id)
-                            AiPickerRow(
-                                title = model.displayName,
-                                subtitle = "${provider.displayName} · ${model.modelId}",
-                                checked = ref == selected,
-                                showDivider = index != provider.models.lastIndex,
-                                onClick = { onPick(ref) },
-                            )
-                        }
+                    items(options, key = { "${it.ref.providerId}:${it.ref.modelId}" }) { option ->
+                        AiPickerRow(option = option, checked = option.ref == selected,
+                            enabled = enabled, onClick = { onPick(option.ref) })
                     }
                 }
-                HorizontalDivider(
-                    thickness = 0.6.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(end = 12.dp, bottom = 6.dp),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(onClick = { onPick(AiModelRef.NONE) }) {
-                        Text(stringResource(R.string.ai_binding_clear))
-                    }
-                    TextButton(onClick = onDismissRequest) {
-                        Text(stringResource(R.string.cancel))
-                    }
+                HorizontalDivider(thickness = AppDimens.panelRowDividerThickness,
+                    color = MaterialTheme.colorScheme.outlineVariant)
+                Row(Modifier.fillMaxWidth().padding(end = AppDimens.panelHorizontalPadding),
+                    horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { onPick(AiConfigModelRef.NONE) }, enabled = enabled,
+                        modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.ai_binding_clear)) }
+                    TextButton(onClick = onDismissRequest, enabled = enabled,
+                        modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.cancel)) }
                 }
             }
         }
@@ -115,60 +86,21 @@ internal fun AiModelPickerDialog(
 }
 
 @Composable
-private fun AiPickerRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
-    showDivider: Boolean,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .clickableText(onClick)
-            .background(
-                if (checked) {
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                }
-            )
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                fontSize = 14.sp,
-                fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal,
-                color = if (checked) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-            )
-            Text(
-                text = subtitle,
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+private fun AiPickerRow(option: AiPickerOption, checked: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .selectable(selected = checked, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+        .background(if (checked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh)
+        .semantics(mergeDescendants = true) { }
+        .padding(horizontal = AppDimens.panelRowHorizontalPadding, vertical = AppDimens.panelRowVerticalPadding),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(option.name, style = MaterialTheme.typography.bodyMedium,
+                color = if (checked) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface)
+            Text(stringResource(R.string.ai_config_binding_value, option.providerName, option.modelId),
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Spacer(Modifier.padding(horizontal = 4.dp))
-        if (checked) {
-            Icon(
-                painter = painterResource(R.drawable.ic_check),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-    }
-    if (showDivider) {
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 20.dp, end = 20.dp),
-            thickness = 0.6.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-        )
+        if (checked) Image(painterResource(R.drawable.ic_check), contentDescription = null,
+            modifier = Modifier.size(AppDimens.panelRowIconSize),
+            colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.primary))
     }
 }

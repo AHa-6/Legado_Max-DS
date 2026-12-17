@@ -136,10 +136,9 @@ private class ScrollbarGestureNode(
             if (config.expanded) {
                 activate()
             } else {
-                val timeout = viewConfiguration.longPressTimeoutMillis
                 val expectedId = down.id
                 holdJob = coroutineScope.launch {
-                    delay(timeout)
+                    delay(ScrollbarEnterHoldMillis)
                     if (pointerId == expectedId && !dragging) activate()
                 }
             }

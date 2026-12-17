@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="tts_parameters_v10_back">Back to previous panel</string>
+    <string name="tts_parameters_v10_mode">Reading mode</string>
+    <string name="tts_parameters_v10_speed">Reading speed</string>
+    <string name="tts_parameters_v10_timer">Sleep timer</string>
+    <string name="tts_parameters_v10_single">Single voice</string>
+    <string name="tts_parameters_v10_multi">Multiple voices</string>
+    <string name="tts_parameters_v10_mode_hint">Switching to a single voice preserves character voices for the next switch back.</string>
+    <string name="tts_parameters_v10_multi_unsupported">This engine cannot switch to multiple voices. Choose a compatible engine; existing character voices are preserved.</string>
+    <string name="tts_parameters_v10_current_engine">Current engine: %1$s</string>
+    <string name="tts_parameters_v10_engine">Choose reading engine</string>
+    <string name="tts_parameters_v10_follow_system">Follow system speed</string>
+    <string name="tts_parameters_v10_speed_value">%1$.1f×</string>
+    <string name="tts_parameters_v10_speed_hint">0.5×–5.0×. Preview while dragging, apply on release. Changes do not resume paused playback.</string>
+    <string name="tts_parameters_v10_minutes">Minutes</string>
+    <string name="tts_parameters_v10_chapters">Chapters</string>
+    <string name="tts_parameters_v10_timer_off">No timer is active</string>
+    <string name="tts_parameters_v10_active_minutes">Active timer: %1$d minutes</string>
+    <string name="tts_parameters_v10_active_chapters">Active timer: stop after %1$d chapters</string>
+    <string name="tts_parameters_v10_minutes_value">%1$d minutes</string>
+    <string name="tts_parameters_v10_minutes_hint">0–180 minutes; 0 turns the timer off. Release the slider to apply, or enter a number and tap Apply.</string>
+    <string name="tts_parameters_v10_minutes_error">Enter a whole number from 0 to 180; 0 turns the timer off.</string>
+    <string name="tts_parameters_v10_chapters_hint">Up to %1$d chapters remain, including the current chapter; 0 turns the timer off.</string>
+    <string name="tts_parameters_v10_chapters_error">Enter a whole number from 0 to %1$d; 0 turns the timer off.</string>
+    <string name="tts_parameters_v10_apply">Apply</string>
+    <string name="tts_parameters_v10_save_default">Save as default duration</string>
+    <string name="tts_parameters_v10_default_hint">Saved default: %1$d minutes. Saving changes the next initial value only; it does not start or change the active timer.</string>
+    <string name="tts_parameters_v10_submitting">Applying settings…</string>
+</resources>

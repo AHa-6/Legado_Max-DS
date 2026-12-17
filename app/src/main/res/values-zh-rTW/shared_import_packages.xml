@@ -31,6 +31,7 @@
     <string name="shared_package_limit">此壓縮包超過匯入安全限額。</string>
     <string name="shared_package_application_invalid">應用主題套件格式錯誤或版本不受支援。</string>
     <string name="shared_package_reading_invalid">閱讀主題套件格式錯誤或缺少背景資源。</string>
+    <string name="shared_package_reading_config_unsupported">暫不支援單獨的閱讀排版套件分享；請分享完整備份，或從閱讀設定中匯入排版。</string>
     <string name="shared_package_bubble_invalid">氣泡套件格式錯誤，無法解析其中的 bubble.json。</string>
     <string name="shared_package_welcome_unsupported">暫不支援獨立開屏 ZIP 匯入；請透過含 welcomePackages 的備份套件選擇還原。</string>
     <string name="shared_package_navigation_unsupported">暫不支援獨立底欄 ZIP 匯入；請匯入完整應用主題套件。</string>

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="backup_destination_summary">輕觸選擇本機、網路或同時備份至兩處。</string>
+    <string name="restore_destination_summary">輕觸選擇本機 ZIP 檔案或網路備份。</string>
+    <string name="restore_destination_title">從哪裡還原</string>
+    <string name="restore_destination_local">本機 ZIP 檔案</string>
+    <string name="restore_destination_webdav">網路備份</string>
+    <string name="restore_destination_webdav_unconfigured">請先設定 WebDAV，再從網路備份還原。</string>
+    <string name="restore_destination_webdav_empty">WebDAV 中找不到備份。</string>
+    <string name="restore_destination_webdav_error">無法讀取網路備份清單。\n%1$s\n請重新選擇來源後再試一次。</string>
+    <string name="restore_destination_choose_again">重新選擇來源</string>
+</resources>

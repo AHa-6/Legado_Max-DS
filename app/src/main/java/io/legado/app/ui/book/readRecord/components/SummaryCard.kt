@@ -5,7 +5,7 @@ import androidx.compose.ui.Modifier
 import io.legado.app.data.entities.readRecord.ReadRecord
 import io.legado.app.ui.book.readRecord.achievement.CichenAchievementSummary
 
-/** Primary entry; the original overview now lives in the secondary achievement page. */
+/** Pinned Cichen summary entry; the secondary page uses the same reference section sequence. */
 @Composable
 fun SummaryCard(
     modifier: Modifier = Modifier,

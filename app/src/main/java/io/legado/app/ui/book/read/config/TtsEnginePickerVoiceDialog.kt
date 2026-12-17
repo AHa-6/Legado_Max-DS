@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -48,6 +49,9 @@ internal fun TtsEnginePickerVoicePanel(
     previewKeyOf: ((TtsPickerVoice) -> String)? = null,
     onPreview: ((TtsPickerVoice) -> Unit)? = null,
     onPreviewText: ((TtsPickerVoice, String) -> Unit)? = null,
+    saving: Boolean = false,
+    error: String? = null,
+    onRetry: (() -> Unit)? = null,
 ) {
     var draft by rememberSaveable(selectedVoiceId, voices.isEmpty(), stateSaver = TtsVoicePickerDraft.Saver) {
         mutableStateOf(TtsVoicePickerDraft(showManual = voices.isEmpty(), manual = selectedVoiceId))
@@ -72,9 +76,18 @@ internal fun TtsEnginePickerVoicePanel(
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleMedium,
             )
-            TextButton(onClick = onBack) { Text(stringResource(R.string.cancel)) }
+            TextButton(onClick = onBack, enabled = !saving) { Text(stringResource(R.string.cancel)) }
+        }
+        if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+        error?.let {
+            Text(it, color = MaterialTheme.colorScheme.error)
+            if (onRetry != null) TextButton(onClick = onRetry, enabled = !saving,
+                modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget)) {
+                Text(stringResource(R.string.retry))
+            }
         }
         OutlinedTextField(
+            enabled = !saving,
             value = draft.query,
             onValueChange = { draft = draft.copy(query = it) },
             singleLine = true,
@@ -82,13 +95,13 @@ internal fun TtsEnginePickerVoicePanel(
             modifier = Modifier.fillMaxWidth(),
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
-            FilterChip(selected = draft.gender.isBlank(), onClick = { draft = draft.copy(gender = "") },
+            FilterChip(enabled = !saving, selected = draft.gender.isBlank(), onClick = { draft = draft.copy(gender = "") },
                 label = { Text(stringResource(R.string.tts_voice_all)) })
-            FilterChip(selected = draft.gender == "Male", onClick = { draft = draft.copy(gender = "Male") },
+            FilterChip(enabled = !saving, selected = draft.gender == "Male", onClick = { draft = draft.copy(gender = "Male") },
                 label = { Text(stringResource(R.string.tts_cast_kind_male)) })
-            FilterChip(selected = draft.gender == "Female", onClick = { draft = draft.copy(gender = "Female") },
+            FilterChip(enabled = !saving, selected = draft.gender == "Female", onClick = { draft = draft.copy(gender = "Female") },
                 label = { Text(stringResource(R.string.tts_cast_kind_female)) })
-            FilterChip(selected = draft.chineseOnly, onClick = { draft = draft.copy(chineseOnly = !draft.chineseOnly) },
+            FilterChip(enabled = !saving, selected = draft.chineseOnly, onClick = { draft = draft.copy(chineseOnly = !draft.chineseOnly) },
                 label = { Text(stringResource(R.string.tts_voice_chinese)) })
         }
         if (onPreviewText != null || onPreview != null) Text(stringResource(R.string.tts_preview_pauses_reading),
@@ -96,7 +109,8 @@ internal fun TtsEnginePickerVoicePanel(
         previewStatus?.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
             style = MaterialTheme.typography.bodySmall) }
         TextButton(
-            onClick = { onSelect("") },
+            onClick = { if (!saving) onSelect("") },
+            enabled = !saving,
             modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget),
         ) {
             Text(stringResource(R.string.tts_picker_voice_inherit))
@@ -112,7 +126,8 @@ internal fun TtsEnginePickerVoicePanel(
                     detail = listOf(voice.language.orEmpty(), voice.gender.orEmpty(), voice.style.orEmpty(), voice.tags.joinToString(" · "))
                         .filter { it.isNotBlank() }.joinToString(" · "),
                     selected = selectedVoiceId == voice.id,
-                    onClick = { onSelect(voice.id) },
+                    onClick = { if (!saving) onSelect(voice.id) },
+                    enabled = !saving,
                     previewState = when {
                         key == null || previewStatus?.key != key -> VoicePreviewState.IDLE
                         else -> previewStatus.state
@@ -130,13 +145,14 @@ internal fun TtsEnginePickerVoicePanel(
                 }
             }
         }
-        TextButton(onClick = { draft = draft.copy(showManual = !draft.showManual) }) {
+        TextButton(onClick = { draft = draft.copy(showManual = !draft.showManual) }, enabled = !saving) {
             Text(stringResource(R.string.tts_picker_voice_manual))
         }
         if (draft.showManual) {
         if (onPreviewText != null) OutlinedTextField(draft.sample, { draft = draft.copy(sample = it) }, singleLine = true,
-            label = { Text(stringResource(R.string.tts_voice_sample)) }, modifier = Modifier.fillMaxWidth())
+            enabled = !saving, label = { Text(stringResource(R.string.tts_voice_sample)) }, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(
+            enabled = !saving,
             value = draft.manual,
             onValueChange = { draft = draft.copy(manual = it) },
             singleLine = true,
@@ -144,8 +160,8 @@ internal fun TtsEnginePickerVoicePanel(
             modifier = Modifier.fillMaxWidth(),
         )
         Button(
-            onClick = { onSelect(draft.manual.trim()) },
-            enabled = draft.manual.isNotBlank(),
+            onClick = { if (!saving) onSelect(draft.manual.trim()) },
+            enabled = !saving && draft.manual.isNotBlank(),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(stringResource(R.string.tts_picker_voice_use))

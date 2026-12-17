@@ -4,18 +4,23 @@ import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.text.InputType
 import android.view.View
 import androidx.annotation.StringRes
 import androidx.lifecycle.lifecycleScope
+import androidx.preference.EditTextPreference
+import androidx.preference.ListPreference
 import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 import io.legado.app.R
 import io.legado.app.constant.AppConst.appInfo
 import io.legado.app.constant.AppLog
+import io.legado.app.constant.PreferKey
 import io.legado.app.help.CrashHandler
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.update.AppUpdate
+import io.legado.app.help.update.UpdateMirror
 import io.legado.app.help.update.UpdateCheck
 import io.legado.app.ui.widget.dialog.TextDialog
 import io.legado.app.ui.widget.dialog.WaitDialog
@@ -47,6 +52,36 @@ class AboutFragment : PreferenceFragmentCompat() {
         addPreferencesFromResource(R.xml.about)
         findPreference<Preference>("update_log")?.summary =
             "${getString(R.string.version)} ${appInfo.versionName}"
+        findPreference<ListPreference>(PreferKey.updateMirrorSite)?.apply {
+            val prefixPreference = findPreference<EditTextPreference>(PreferKey.updateMirrorPrefix)
+            prefixPreference?.isVisible = AppConfig.updateMirrorSite == "custom"
+            setOnPreferenceChangeListener { _, value ->
+                prefixPreference?.isVisible = value == "custom"
+                true
+            }
+        }
+        findPreference<EditTextPreference>(PreferKey.updateMirrorPrefix)?.apply {
+            setOnBindEditTextListener { input ->
+                input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                input.setSingleLine(true)
+            }
+            setOnPreferenceChangeListener { _, value ->
+                val raw = value?.toString().orEmpty()
+                val prefix = raw.trim()
+                when {
+                    !UpdateMirror.isValidPrefix(prefix) -> {
+                        toastOnUi(R.string.update_mirror_invalid)
+                        false
+                    }
+                    raw != prefix -> {
+                        // AndroidX 在监听器返回 true 时会保存未经 trim 的原始值。
+                        text = prefix
+                        false
+                    }
+                    else -> true
+                }
+            }
+        }
     }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {

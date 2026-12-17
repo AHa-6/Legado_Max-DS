@@ -6,6 +6,9 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.putPrefString
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import splitties.init.appCtx
 
 /**
@@ -106,16 +109,37 @@ object TtsEngineStore {
         return map
     }
 
-    /** 音色列表（带内存缓存，脚本内目录是常量，不必每次重算）。 */
-    @Volatile
-    private var voicesCache: List<TtsVoice>? = null
-
-    fun voices(forceReload: Boolean = false): List<TtsVoice> {
-        if (!forceReload) voicesCache?.let { return it }
-        val list = TtsScriptEngineClient.fetchVoices(builtinEngine())
-        voicesCache = list
-        return list
+    // 目录只维护这一份缓存；声音页、人物校验、播放与预缓存读取相同代次。
+    private val voiceCatalogues = TtsVoiceCatalogueCache { engine, context ->
+        context[Job]?.ensureActive()
+        if (engine.script.isBlank()) emptyList() else TtsVoiceCatalogueResolver.parseVoices(
+            engine.evalJS(
+                TtsVoiceCatalogueResolver.catalogueScript(engine.script),
+                context,
+            )?.toString(),
+        )
     }
+
+    internal val catalogueGeneration: Long get() = voiceCatalogues.generation
+
+    /** 只清内存；调用方可以在短锁内使用，脚本随后在锁外加载。 */
+    internal fun invalidateVoiceCatalogue(engineId: String) {
+        voiceCatalogues.invalidate(engineId)
+    }
+
+    /** 按捕获的完整定义读取；强制刷新对全部目录消费者可见，异常交还各自错误出口。 */
+    internal fun catalogueForEngine(
+        engine: TtsEngineSetting,
+        forceReload: Boolean = false,
+        context: kotlin.coroutines.CoroutineContext = kotlin.coroutines.EmptyCoroutineContext,
+    ): List<TtsVoice> = voiceCatalogues.voices(engine, forceReload, context)
+
+    /** 活动请求使用当前协程 Job 运行目录脚本，取消时在 Rhino 指令点中断并向调用方还原取消。 */
+    internal suspend fun catalogueForEngineCancellable(engine: TtsEngineSetting): List<TtsVoice> =
+        catalogueForEngine(engine, context = currentCoroutineContext())
+
+    fun voices(forceReload: Boolean = false): List<TtsVoice> =
+        catalogueForEngine(builtinEngine(), forceReload)
 
     /** 当前选中的音色对象；没选过时取列表第一个，列表为空时返回 null。 */
     fun selectedVoice(): TtsVoice? {
@@ -179,7 +203,7 @@ object TtsEngineStore {
                 current.map { if (it.id == existing.id) saved else it }
             } else current + saved
             writeImported(next)
-            importedVoicesCache.remove(saved.id)
+            invalidateVoiceCatalogue(saved.id)
             return Result.success(saved)
         }
     }
@@ -216,7 +240,7 @@ object TtsEngineStore {
             require(current.any { it.id == id }) { "引擎已不存在" }
             val updated = parsed.copy(id = id, script = withScriptId(parsed.script, id))
             writeImported(current.map { if (it.id == id) updated else it })
-            importedVoicesCache.remove(id)
+            invalidateVoiceCatalogue(id)
             return Result.success(updated)
         }
     }
@@ -241,7 +265,7 @@ object TtsEngineStore {
         }
         // 顺带清掉该引擎的音色选择：引擎删了还留着 pref 会在下次同名导入时串音色
         appCtx.putPrefString("${PREF_SELECTED_VOICE}_$id", "")
-        importedVoicesCache.remove(id)
+        invalidateVoiceCatalogue(id)
         return true
     }
 
@@ -255,18 +279,11 @@ object TtsEngineStore {
 
     fun setImportedSelectedVoiceId(engineId: String, voiceId: String) {
         appCtx.putPrefString("${PREF_SELECTED_VOICE}_$engineId", voiceId)
-        voicesCache = null
     }
 
-    /** 导入引擎的音色目录（各引擎独立缓存，避免切换引擎时互相覆盖）。 */
-    fun importedVoices(engine: TtsEngineSetting, forceReload: Boolean = false): List<TtsVoice> {
-        if (!forceReload) importedVoicesCache[engine.id]?.let { return it }
-        val list = TtsScriptEngineClient.fetchVoices(engine)
-        importedVoicesCache[engine.id] = list
-        return list
-    }
-
-    private val importedVoicesCache = java.util.concurrent.ConcurrentHashMap<String, List<TtsVoice>>()
+    /** 导入引擎沿用统一目录入口，完整脚本定义隔离覆盖前后，同定义强刷也能失效。 */
+    fun importedVoices(engine: TtsEngineSetting, forceReload: Boolean = false): List<TtsVoice> =
+        catalogueForEngine(engine, forceReload)
 
     private fun writeImported(engines: List<ImportedEngine>) {
         appCtx.putPrefString(

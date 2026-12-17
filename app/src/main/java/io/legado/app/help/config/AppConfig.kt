@@ -1141,6 +1141,15 @@ object AppConfig : SharedPreferences.OnSharedPreferenceChangeListener {
 
     val updateToVariant get() = appCtx.getPrefString(PreferKey.updateToVariant, "default_version")
 
+    /** 旧版本没有镜像站选择时，继续使用已保存的自定义前缀。 */
+    val updateMirrorSite: String
+        get() = appCtx.getPrefString(PreferKey.updateMirrorSite, "custom").orEmpty()
+
+    /** 应用更新用的 GitHub 自定义镜像前缀；空值保持直连。 */
+    var updateMirrorPrefix: String
+        get() = appCtx.getPrefString(PreferKey.updateMirrorPrefix).orEmpty()
+        set(value) = appCtx.putPrefString(PreferKey.updateMirrorPrefix, value.trim())
+
     val streamReadAloudAudio get() = appCtx.getPrefBoolean(PreferKey.streamReadAloudAudio, false)
 
     /**

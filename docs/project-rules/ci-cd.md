@@ -13,7 +13,7 @@
 | `cronet.yml`           | Update Cronet          | schedule / workflow_dispatch                           | 更新 Cronet 原生库                                                                                          |
 | `lint.yaml`            | Quick Lint and Compile | push / pull_request                                    | commit 规范(commitlint) + 编译 + spotless 格式检查(可选) + Android lint + 帮助文档映射校验                  |
 | `unit-test.yaml`       | Unit Test              | push / pull_request                                    | 单元测试                                                                                                    |
-| `build-onlyDebug.yaml` | Build Debug APK        | push / pull_request                                    | 构建 Debug APK                                                                                              |
+| `build-onlyDebug.yaml` | Compile Debug Sources | push / pull_request to `test` | 只编译 AppMaxDebug 源码，不执行 APK 打包或上传 |
 | `release.yml`          | Release Build 双包打包 | workflow_dispatch                                      | 手动触发，打双包发布（同样带自动生成的贡献者章节）                                                          |
 | `stale.yml`            | closeStaleIssue        | schedule / workflow_dispatch                           | 清理 stale issue                                                                                            |
 

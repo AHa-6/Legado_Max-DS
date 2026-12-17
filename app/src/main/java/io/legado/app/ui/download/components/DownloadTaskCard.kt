@@ -110,12 +110,16 @@ fun DownloadTaskCard(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         // 状态文本
                         Text(
-                            text = getStatusText(task.status),
+                            text = if (task.isVerifying) {
+                                stringResource(R.string.update_apk_verifying)
+                            } else {
+                                getStatusText(task.status)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = getStatusColor(task.status),
                         )
                         // 下载中显示进度百分比
-                        if (task.status == DownloadStatus.RUNNING) {
+                        if (task.status == DownloadStatus.RUNNING && !task.isVerifying) {
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "${task.progress}%",
@@ -128,7 +132,7 @@ fun DownloadTaskCard(
                         if (task.totalSize > 0) {
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = ConvertUtils.formatFileSize(task.totalSize.toLong()),
+                                text = ConvertUtils.formatFileSize(task.totalSize),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -177,23 +181,29 @@ fun DownloadTaskCard(
             // 下载中或等待中显示进度条
             if (task.status == DownloadStatus.RUNNING || task.status == DownloadStatus.PENDING) {
                 Spacer(modifier = Modifier.height(12.dp))
-                LinearProgressIndicator(
-                    progress = { task.progress / 100f },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                )
+                if (task.isVerifying || task.isReplacing) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                } else {
+                    LinearProgressIndicator(
+                        progress = { task.progress / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    )
+                }
             }
 
             // 下载中显示速度 + 已下载/总大小
-            if (task.status == DownloadStatus.RUNNING && task.downloadedSize > 0 && task.totalSize > 0) {
+            if (!task.isVerifying && task.status == DownloadStatus.RUNNING &&
+                task.downloadedSize > 0 && task.totalSize > 0
+            ) {
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "${ConvertUtils.formatFileSize(task.downloadedSize.toLong())} / ${ConvertUtils.formatFileSize(task.totalSize.toLong())}",
+                        text = "${ConvertUtils.formatFileSize(task.downloadedSize)} / ${ConvertUtils.formatFileSize(task.totalSize)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

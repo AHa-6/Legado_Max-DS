@@ -6,6 +6,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.HttpTTS
+import io.legado.app.data.entities.ai.TtsCastConfig
 import io.legado.app.help.ai.TtsCastPlaybackPlanner
 import io.legado.app.help.ai.TtsCastStore
 import io.legado.app.help.config.AppConfig
@@ -184,9 +185,11 @@ object TtsCacheManager {
                         is TtsChapterUnits.Result.Ok -> result.units
                         else -> return@forEach
                     }
-                    val speechUnits = synthesisUnits(book, units)
+                    val config = TtsCastStore.get(book.bookUrl)
+                    val synthesis = TtsCacheParams.freezeSynthesis(book, config, currentCoroutineContext())
+                    val speechUnits = synthesisUnits(book, chapter, units, config)
                     if (speechUnits.isEmpty()) return@forEach
-                    synthesizeChapter(book, chapter, httpTts, speechUnits) { }
+                    synthesizeChapter(book, chapter, httpTts, speechUnits, synthesis) { }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -237,7 +240,9 @@ object TtsCacheManager {
                     return@forEachIndexed
                 }
             }
-            val speechUnits = synthesisUnits(book, units)
+            val config = TtsCastStore.get(book.bookUrl)
+            val synthesis = TtsCacheParams.freezeSynthesis(book, config, currentCoroutineContext())
+            val speechUnits = synthesisUnits(book, chapter, units, config)
             if (speechUnits.isEmpty()) return@forEachIndexed
             totalCount += speechUnits.size
             _state.value = _state.value.copy(
@@ -246,7 +251,7 @@ object TtsCacheManager {
                 totalUnits = totalCount,
                 doneUnits = totalDone
             )
-            val done = synthesizeChapter(book, chapter, httpTts, speechUnits) { finished ->
+            val done = synthesizeChapter(book, chapter, httpTts, speechUnits, synthesis) { finished ->
                 _state.value = _state.value.copy(doneUnits = totalDone + finished)
             }
             totalDone += done
@@ -268,11 +273,16 @@ object TtsCacheManager {
     private data class SpeechUnit(val text: String, val voiceName: String? = null)
 
     /** The playback queue and pre-cache share exactly the same multi-speaker split. */
-    private fun synthesisUnits(book: Book, paragraphs: List<String>): List<SpeechUnit> {
-        val config = TtsCastStore.get(book.bookUrl)
+    private suspend fun synthesisUnits(book: Book, chapter: BookChapter, paragraphs: List<String>,
+        config: TtsCastConfig): List<SpeechUnit> {
+        val identity = io.legado.app.help.ai.TtsCastChapterIdentity.create(book.bookUrl, chapter.index,
+            paragraphs, book.origin, io.legado.app.help.ai.TtsCastAnalyzer.modelFingerprint(), config.attributionRevision)
+        val attribution = if (config.enabled) io.legado.app.help.ai.TtsCastAttributionStore.read(identity) else null
         val plan = TtsCastPlaybackPlanner.plan(
             paragraphs = paragraphs,
             config = config,
+            attribution = attribution,
+            identity = identity,
             speakFilter = { it.replace(AppPattern.notReadAloudRegex, "") },
         )
         val units = if (!plan.isEmpty) {
@@ -293,17 +303,12 @@ object TtsCacheManager {
         chapter: BookChapter,
         httpTts: HttpTTS?,
         units: List<SpeechUnit>,
+        synthesis: TtsSynthesisSnapshot,
         onProgress: (Int) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
-        val concurrency = when (TtsCacheParams.kind(book)) {
-            // 并发上限由脚本自己声明：内置与导入脚本都可能被服务端限速
-            TtsCacheParams.Kind.BUILTIN ->
-                TtsEngineStore.builtinEngine().maxConcurrency.coerceIn(1, MAX_CONCURRENCY)
-
-            TtsCacheParams.Kind.SCRIPT ->
-                (TtsCacheParams.scriptEngine(book)?.maxConcurrency ?: 1)
-                    .coerceIn(1, MAX_CONCURRENCY)
-
+        val concurrency = when (synthesis.kind) {
+            TtsCacheParams.Kind.BUILTIN, TtsCacheParams.Kind.SCRIPT ->
+                (synthesis.engine?.maxConcurrency ?: 1).coerceIn(1, MAX_CONCURRENCY)
             else -> MAX_CONCURRENCY
         }
         val semaphore = Semaphore(concurrency)
@@ -312,7 +317,7 @@ object TtsCacheManager {
             async {
                 semaphore.withPermit {
                     currentCoroutineContext().ensureActive()
-                    val ok = synthesizeUnit(book, chapter, httpTts, raw, index)
+                    val ok = synthesizeUnit(book, chapter, httpTts, raw, index, synthesis)
                     if (ok) {
                         val finished = counter.incrementAndGet()
                         if (finished % PROGRESS_LOG_STEP == 0) {
@@ -331,31 +336,28 @@ object TtsCacheManager {
         httpTts: HttpTTS?,
         unit: SpeechUnit,
         index: Int,
+        synthesis: TtsSynthesisSnapshot,
     ): Boolean {
         val speakText = unit.text.replace(AppPattern.notReadAloudRegex, "")
         if (speakText.isBlank()) return false
-        val requestedEngine = TtsCacheParams.engineKey(book)
+        val requestedEngine = synthesis.engineKey
         // 允许的三种引擎键：内置脚本（builtin:）、导入脚本（script:）、HTTP 规则（数字 id）
         if (!requestedEngine.startsWith("builtin:") &&
             !requestedEngine.startsWith("script:") &&
             requestedEngine != httpTts?.id?.toString()
         ) return false
-        val key = TtsCacheParams.playbackUnitKey(
-            book, chapter, speakText, unit.voiceName,
-        )
+        val key = synthesis.unitKey(chapter, speakText, unit.voiceName)
         val target = TtsCacheStore.unitFile(book, key)
         if (TtsCacheStore.has(book, key)) return true
         val tempFile = File(target.parentFile, "${target.name}.$index.tmp")
         return try {
-            val bytes = requestAudio(httpTts, speakText, key, unit.voiceName)
+            val bytes = requestAudio(httpTts, speakText, key, unit.voiceName, synthesis)
             if (bytes == null || bytes.isEmpty()) {
                 false
             } else {
                 currentCoroutineContext().ensureActive()
-                if (key != TtsCacheParams.playbackUnitKey(
-                        book, chapter, speakText, unit.voiceName,
-                    ) || requestedEngine != TtsCacheParams.engineKey(book)
-                ) {
+                // key 与请求已经冻结；路由切走时仍丢弃，不能把新声音重新解释进旧 key。
+                if (requestedEngine != TtsCacheParams.engineKey(book)) {
                     false
                 } else {
                     tempFile.parentFile?.mkdirs()
@@ -390,19 +392,20 @@ object TtsCacheManager {
         speakText: String,
         key: TtsCacheStore.UnitKey,
         speakVoice: String?,
+        synthesis: TtsSynthesisSnapshot,
     ): ByteArray? {
         if (key.engineKey.startsWith("builtin:")) {
             val (stream, _) = TtsScriptEngineClient.synthesize(
-                engine = TtsEngineStore.builtinEngine(),
+                engine = synthesis.engine ?: return null,
                 text = speakText,
-                voice = TtsCacheParams.builtinVoice(speakVoice),
-                params = TtsCacheParams.builtinSynthesisParams(),
+                voice = synthesis.voice(speakVoice),
+                params = TtsCacheParams.builtinSynthesisParams(synthesis.speechRate),
             )
             return readBytesCancellable(stream)
         }
         if (key.engineKey.startsWith("script:")) {
             // 导入脚本：引擎与音色目录都取自本书的选择，不能沿用内置那套
-            val engine = TtsCacheParams.scriptEngineFor(key.engineKey)
+            val engine = synthesis.engine
             if (engine == null) {
                 AppLog.put("预缓存：找不到脚本引擎 ${key.engineKey}，跳过该单元")
                 return null
@@ -410,8 +413,8 @@ object TtsCacheManager {
             val (stream, _) = TtsScriptEngineClient.synthesize(
                 engine = engine,
                 text = speakText,
-                voice = TtsCacheParams.scriptVoiceFor(engine, speakVoice),
-                params = TtsCacheParams.scriptSynthesisParams(),
+                voice = synthesis.voice(speakVoice),
+                params = TtsCacheParams.scriptSynthesisParams(synthesis.speechRate),
             )
             return readBytesCancellable(stream)
         }
@@ -419,7 +422,7 @@ object TtsCacheManager {
         val analyzeUrl = AnalyzeUrl(
             httpTts.url,
             speakText = speakText,
-            speakSpeed = AppConfig.speechRatePlay + 5,
+            speakSpeed = synthesis.speechRate,
             speakVoice = speakVoice?.takeIf { it.isNotBlank() },
             source = httpTts,
             readTimeout = 300 * 1000L,

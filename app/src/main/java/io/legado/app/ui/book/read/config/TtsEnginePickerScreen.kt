@@ -13,6 +13,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
@@ -27,14 +29,19 @@ internal class TtsEnginePickerActions(
     val onRetry: () -> Unit,
     val onClose: () -> Unit,
     val onVoices: (String, Boolean) -> Unit,
+    val onBack: () -> Unit = onClose,
+    val onNestedBack: ((() -> Unit)?) -> Unit = {},
 )
 
 /** 选择与管理使用同一个列表；引擎库安装后回到此列表继续选音色。 */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TtsEnginePickerScreen(
     pickerState: TtsEnginePickerState,
     book: TtsPickerBook?,
     actions: TtsEnginePickerActions,
+    modifier: Modifier = Modifier,
+    embedded: Boolean = false,
 ) {
     val identity = book?.bookUrl ?: "global"
     var draft by rememberSaveable(identity, stateSaver = TtsEnginePickerDraft.Saver) {
@@ -63,17 +70,41 @@ internal fun TtsEnginePickerScreen(
             it.detail.contains(draft.query.trim(), true) }
     }
     val previewHost = rememberVoicePreviewHost()
-    val previewEngine = rememberPreviewEngine(draft.engineKey)
-    DisposableEffect(draft.engineKey, draft.route) { onDispose { previewHost.stop() } }
-    BackHandler(draft.route != "engines") { draft = draft.copy(route = "engines") }
+    val previewEngine = rememberPreviewEngine(draft.engineKey, pickerState.catalogGeneration)
+    DisposableEffect(draft.engineKey, draft.route, pickerState.catalogGeneration) { onDispose { previewHost.stop() } }
+    LaunchedEffect(pickerState.saving) { if (pickerState.saving) previewHost.stop() }
+    DisposableEffect(draft.route, pickerState.saving) {
+        actions.onNestedBack(if (draft.route == "engines" || pickerState.saving) null else ({
+            draft = draft.copy(route = "engines")
+            actions.onRetry()
+        }))
+        onDispose { actions.onNestedBack(null) }
+    }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    val imeVisible = WindowInsets.isImeVisible
+    val requestBack: () -> Unit = {
+        if (!pickerState.saving) {
+            keyboard?.hide()
+            focus.clearFocus()
+            if (!imeVisible) {
+                if (draft.route != "engines") {
+                    draft = draft.copy(route = "engines")
+                    actions.onRetry()
+                } else actions.onBack()
+            }
+        }
+    }
+    BackHandler(!pickerState.saving, onBack = requestBack)
     Surface(shape = composePanelShape(), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Column(Modifier.fillMaxWidth()
-            .height((LocalConfiguration.current.screenHeightDp * 0.86f).dp)
+        Column(modifier.fillMaxWidth()
+            .then(if (embedded) Modifier.fillMaxSize() else Modifier.height((LocalConfiguration.current.screenHeightDp * 0.86f).dp))
             .padding(AppDimens.screenPadding),
             verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
             when (draft.route) {
                 "library" -> ReadAloudEngineLibraryPanel(
-                    onBack = { draft = draft.copy(route = "engines"); actions.onRetry() },
+                    onBack = requestBack,
+                    onInstalled = actions.onRetry,
                     onUse = { key ->
                         draft = draft.copy(engineKey = key, voiceId = "", voiceEdited = false)
                         draft = draft.copy(route = "engines"); actions.onRetry(); actions.onVoices(key, true)
@@ -83,7 +114,7 @@ internal fun TtsEnginePickerScreen(
                     if (pickerState.voicesLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
                     pickerState.voiceError?.let { message ->
                         Text(message, color = MaterialTheme.colorScheme.error)
-                        TextButton(onClick = { actions.onVoices(draft.engineKey, true) }) {
+                        TextButton(onClick = { actions.onVoices(draft.engineKey, true) }, enabled = !pickerState.saving) {
                             Text(stringResource(R.string.tts_picker_retry))
                         }
                     }
@@ -91,10 +122,12 @@ internal fun TtsEnginePickerScreen(
                         voices = pickerState.voices.takeIf { pickerState.voiceEngineKey == draft.engineKey }.orEmpty(),
                         selectedVoiceId = draft.voiceId,
                         onSelect = { draft = draft.copy(voiceId = it, voiceEdited = true, route = "engines") },
-                        onBack = { draft = draft.copy(route = "engines") },
+                        onBack = requestBack,
                         previewStatus = previewHost.status,
                         previewKeyOf = previewEngine?.let { engine -> { voice -> previewKeyOf(engine, voice) } },
-                        onPreviewText = previewEngine?.let { engine ->
+                        saving = pickerState.saving,
+                        error = pickerState.error,
+                        onPreviewText = previewEngine?.takeUnless { pickerState.saving }?.let { engine ->
                             { voice, text -> previewHost.preview(engine, voice.toTtsVoice(), text) }
                         },
                     )
@@ -106,23 +139,23 @@ internal fun TtsEnginePickerScreen(
                         TextButton(onClick = { actions.onManage(null) }, enabled = !pickerState.saving) {
                             Text(stringResource(R.string.more))
                         }
-                        TextButton(onClick = actions.onClose, enabled = !pickerState.saving) {
+                        if (!embedded) TextButton(onClick = actions.onClose, enabled = !pickerState.saving) {
                             Text(stringResource(R.string.close))
                         }
                     }
                     Row(Modifier.fillMaxWidth()) {
-                        TextButton(onClick = { draft = draft.copy(route = "library") }, modifier = Modifier.weight(1f)) {
+                        TextButton(onClick = { draft = draft.copy(route = "library") }, enabled = !pickerState.saving, modifier = Modifier.weight(1f)) {
                             Text(stringResource(R.string.tts_resource_center))
                         }
                         if (book != null) {
-                            FilterChip(selected = !draft.global, onClick = { draft = draft.copy(global = false) },
+                            FilterChip(selected = !draft.global, enabled = !pickerState.saving, onClick = { draft = draft.copy(global = false) },
                                 label = { Text(stringResource(R.string.book)) })
                             Spacer(Modifier.width(AppDimens.bookInfoSmallSpacing))
-                            FilterChip(selected = draft.global, onClick = { draft = draft.copy(global = true) },
+                            FilterChip(selected = draft.global, enabled = !pickerState.saving, onClick = { draft = draft.copy(global = true) },
                                 label = { Text(stringResource(R.string.general)) })
                         }
                     }
-                    OutlinedTextField(value = draft.query, onValueChange = { draft = draft.copy(query = it) },
+                    OutlinedTextField(value = draft.query, enabled = !pickerState.saving, onValueChange = { draft = draft.copy(query = it) },
                         label = { Text(stringResource(R.string.tts_picker_search)) },
                         singleLine = true, modifier = Modifier.fillMaxWidth())
                     if (pickerState.loading || pickerState.saving) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -130,7 +163,7 @@ internal fun TtsEnginePickerScreen(
                         verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
                         pickerState.error?.let { message -> item(key = "error") {
                             Text(message, color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = actions.onRetry) { Text(stringResource(R.string.tts_picker_retry)) }
+                            TextButton(onClick = actions.onRetry, enabled = !pickerState.saving) { Text(stringResource(R.string.tts_picker_retry)) }
                         } }
                         items(filtered, key = { it.key }) { entry ->
                             val type = stringResource(when (entry.kind) {
@@ -181,7 +214,7 @@ internal fun TtsEnginePickerScreen(
                                                 Text(stringResource(R.string.tts_manager_manage))
                                             }
                                         }
-                                        entry.loginId?.let { id -> TextButton(onClick = { actions.onLogin(id) }) {
+                                        entry.loginId?.let { id -> TextButton(onClick = { actions.onLogin(id) }, enabled = !pickerState.saving) {
                                             Text(stringResource(R.string.tts_picker_login))
                                         } }
                                     }
@@ -191,7 +224,7 @@ internal fun TtsEnginePickerScreen(
                         if (filtered.isEmpty()) item(key = "empty") { Text(stringResource(R.string.tts_picker_empty)) }
                     }
                     if (selected?.kind == TtsPickerEngineKind.SCRIPT || selected?.kind == TtsPickerEngineKind.BUILTIN) {
-                        TextButton(onClick = { draft = draft.copy(route = "voices") }, modifier = Modifier.fillMaxWidth()) {
+                        TextButton(onClick = { draft = draft.copy(route = "voices") }, enabled = !pickerState.saving, modifier = Modifier.fillMaxWidth()) {
                             Text(stringResource(R.string.tts_picker_default_voice,
                                 pickerState.voices.firstOrNull { it.id == draft.voiceId }?.name
                                     ?: draft.voiceId.ifBlank { stringResource(R.string.tts_cast_voice_engine_default) }))

@@ -23,6 +23,8 @@ data class ReadAloudPlayerSnapshot(
     val multiVoice: Boolean,
     val multiVoiceSupported: Boolean,
     val speakerCount: Int,
+    /** 书级声音命令的实际选择键；engineKey 仍是带脚本版本的音频缓存键。 */
+    val selectionEngineKey: String = "",
 )
 
 /** 正文朗读单元；[index] 是段落下标，与服务端进度用同一坐标系。 */

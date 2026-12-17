@@ -38,6 +38,7 @@ data class TtsCastSpeaker(
     @SerializedName("kind") val kind: TtsSpeakerKind = TtsSpeakerKind.UNKNOWN,
     @SerializedName("voiceId") val voiceId: String = "",
     @SerializedName("occurrenceCount") val occurrenceCount: Int = 0,
+    @SerializedName("kindManuallySet") val kindManuallySet: Boolean = false,
 ) {
     /** 是否使用类型兜底音色（用户没单独指定）。 */
     val usesFallbackVoice: Boolean get() = voiceId.isBlank()
@@ -71,7 +72,20 @@ data class TtsCastConfig(
     @SerializedName("femaleVoiceId") val femaleVoiceId: String = "",
     @SerializedName("unknownVoiceId") val unknownVoiceId: String = "",
     @SerializedName("analyzedChapters") val analyzedChapters: List<Int> = emptyList(),
+    @SerializedName("attributionRevision") val attributionRevision: String = "",
+    /** 按实际选择键隔离；可空以兼容 Gson 读取旧备份缺字段/显式 null。 */
+    @SerializedName("singleVoiceIds") val singleVoiceIds: Map<String, String?>? = null,
 ) {
+    /** 本书在该实际脚本引擎的覆盖；不接受带版本的缓存键。 */
+    fun singleVoiceId(engineKey: String): String = singleVoiceIds?.get(engineKey).orEmpty()
+
+    /** 空 id 清除本引擎覆盖；归一化空 map 为 null，旧配置写回保持缺字段语义。 */
+    fun withSingleVoice(engineKey: String, voiceId: String): TtsCastConfig {
+        val next = singleVoiceIds.orEmpty().toMutableMap()
+        if (voiceId.isEmpty()) next.remove(engineKey) else next[engineKey] = voiceId
+        return copy(singleVoiceIds = next.takeIf { it.isNotEmpty() }?.toMap())
+    }
+
     /** 该章节是否已分析过。 */
     fun isChapterAnalyzed(chapterIndex: Int): Boolean = chapterIndex in analyzedChapters
 
@@ -100,7 +114,7 @@ data class TtsCastConfig(
     /**
      * 解析某个说话人该用哪个音色。
      *
-     * 优先级：角色指定 → 类型兜底 → 空（引擎默认）。
+     * 优先级：角色指定 → 类型兜底 → 空（由播放准备接本书单人声音，再接引擎默认）。
      * 中间这一层是为了「用户只配了男女音色，没逐个配角色」时也能生效。
      */
     fun voiceFor(speaker: TtsCastSpeaker?): String {
@@ -136,6 +150,9 @@ data class TtsCastSegment(
     @SerializedName("speaker") val speaker: TtsCastSpeaker? = null,
     @SerializedName("paragraphIndex") val paragraphIndex: Int = 0,
     @SerializedName("isDialogue") val isDialogue: Boolean = false,
+    @SerializedName("charStartInParagraph") val charStartInParagraph: Int = -1,
+    @SerializedName("dialogueIndex") val dialogueIndex: Int = -1,
+    @SerializedName("inheritedSpeaker") val inheritedSpeaker: Boolean = false,
 ) {
     val voiceKey: String get() = speaker?.name ?: TtsCastSpeaker.NARRATOR_NAME
 }
