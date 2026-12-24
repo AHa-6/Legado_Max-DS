@@ -3,11 +3,20 @@ package io.legado.app.help
 import android.webkit.JavascriptInterface
 import androidx.annotation.Keep
 import androidx.collection.LruCache
+import com.script.rhino.RhinoScriptEngine
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Cache
 import io.legado.app.model.analyzeRule.QueryTTF
 import io.legado.app.utils.ACache
 import io.legado.app.utils.memorySize
+import kotlinx.coroutines.CancellationException
+import org.htmlunit.corejs.javascript.Context
+import org.htmlunit.corejs.javascript.NativeJSON
+import org.htmlunit.corejs.javascript.Scriptable
+import org.htmlunit.corejs.javascript.ScriptableObject
+import org.htmlunit.corejs.javascript.TopLevel
+import org.htmlunit.corejs.javascript.Wrapper
+import org.htmlunit.corejs.javascript.json.JsonParser
 
 private val queryTTFMap = LruCache<String, QueryTTF>(4)
 
@@ -20,6 +29,59 @@ private val memoryLruCache = object : LruCache<String, Any>(1024 * 1024 * 50) {
         return value.toString().memorySize()
     }
 
+}
+
+/**
+ * 专门承载内存缓存中 JS 对象的干净标准作用域：只含 Rhino 内建对象，
+ * 不挂入 java/source/cache 等书源脚本绑定，避免缓存值经 parentScope 反向持有脚本运行时。
+ */
+private val memoryCacheJsScope: TopLevel by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+    RhinoScriptEngine.newStandardTopLevel()
+}
+
+/**
+ * Rhino 的 NativeObject/NativeArray 会把 parentScope 指向执行书源脚本的 ScriptBindings，
+ * 作用域上的 java/source 等绑定持有 AnalyzeUrl.coroutineContext；直接放进全局 LruCache 会
+ * 把未结束的搜索协程、回调与 ViewModel 一并钉在内存中。
+ * 存入前把脚本对象深拷贝到干净作用域；无法 JSON 序列化的（函数、循环引用）和包装了 Java 对象的
+ * Wrapper 退化为字符串，保证缓存值不携带脚本作用域或 Java 实例引用。Kotlin 内部对象原样保留。
+ */
+private fun sanitizeMemoryCacheValue(value: Any): Any {
+    return when (value) {
+        is CharSequence -> value.toString()
+        is Wrapper -> {
+            val unwrapped = value.unwrap()
+            if (unwrapped is String || unwrapped is Number || unwrapped is Boolean) {
+                unwrapped
+            } else {
+                value.toString()
+            }
+        }
+
+        is Scriptable -> detachScriptableForMemory(value)
+        else -> value
+    }
+}
+
+private fun detachScriptableForMemory(value: Scriptable): Any {
+    return try {
+        val parentScope = value.parentScope ?: return value.toString()
+        val topScope = runCatching { ScriptableObject.getTopLevelScope(parentScope) }.getOrNull()
+            ?: return value.toString()
+        val cx = Context.enter()
+        try {
+            val json = NativeJSON.stringify(cx, topScope, value, null, null) as? String
+                ?: return value.toString()
+            // NativeJSON.parse 的 reviver 不接受 null；JsonParser 走纯 Java 解析，不触发脚本运行闸门
+            JsonParser(cx, memoryCacheJsScope).parseValue(json) ?: value.toString()
+        } finally {
+            Context.exit()
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        value.toString()
+    }
 }
 
 object AppCacheManager {
@@ -77,7 +139,7 @@ object CacheManager {
     }
 
     fun putMemory(key: String, value: Any) {
-        memoryLruCache.put(key, value)
+        memoryLruCache.put(key, sanitizeMemoryCacheValue(value))
     }
 
     //从内存中获取数据 使用lruCache

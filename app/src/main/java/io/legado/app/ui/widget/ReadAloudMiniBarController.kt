@@ -159,6 +159,16 @@ class ReadAloudMiniBarController(
 
     fun hide() {
         binding.readAloudMiniBar.invisible()
+        stopAnimation(reset = true)
+        miniBarVisible = false
+    }
+
+    /** Activity 销毁时取消旋转与位移动画并摘除视图，避免动画回调经 View 强引用已销毁的 Activity。 */
+    fun onDestroy() {
+        stopAnimation(reset = false)
+        binding.readAloudMiniBar.animate().cancel()
+        (binding.root.parent as? ViewGroup)?.removeView(binding.root)
+        miniBarVisible = false
     }
 
     private fun bindEvents() {

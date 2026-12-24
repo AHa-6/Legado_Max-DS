@@ -140,6 +140,8 @@ abstract class BaseActivity<VB : ViewBinding>(
     }
 
     override fun onDestroy() {
+        readAloudMiniBarController?.onDestroy()
+        readAloudMiniBarController = null
         super.onDestroy()
         DebugFloatingBallManager.onActivityDestroyed(this)
         DebugLogPanelDialog.onActivityDestroyed(this)

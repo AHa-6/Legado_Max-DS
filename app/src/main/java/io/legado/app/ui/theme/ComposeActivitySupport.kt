@@ -285,6 +285,8 @@ private class ComposeGlobalUiController(
     }
 
     override fun onDestroy(owner: LifecycleOwner) {
+        readAloudMiniBarController?.onDestroy()
+        readAloudMiniBarController = null
         DebugFloatingBallManager.onActivityDestroyed(activity)
         DebugLogPanelDialog.onActivityDestroyed(activity)
     }
