@@ -425,7 +425,6 @@ class BookSourceEditActivity :
         } ?: return
 
         val entity = entities.find { it.key == fieldKey } ?: return
-        value?.let { entity.value = it }
 
         if (binding.tabLayout.selectedTabPosition != tabPosition) {
             binding.tabLayout.selectTab(binding.tabLayout.getTabAt(tabPosition))
