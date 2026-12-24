@@ -3182,6 +3182,7 @@
     <string name="login_ui_v2_action_error">登录操作失败：%1$s</string>
     <string name="login_ui_v2_invalid_action">loginAction 返回了无效的命令对象</string>
     <string name="login_ui_v2_save_error">登录信息保存失败</string>
+    <string name="login_ui_web_invalid">登录页面 useweb 内容无效，详情见日志</string>
     <string name="source_edit_truncate_long_text">源编辑长代码截断</string>
     <string name="source_edit_truncate_long_text_summary">默认关闭，书源/订阅源编辑页超长字段直接显示全文；开启后超过 1000 字符的字段改为只读预览，可避免超大文本排版卡顿</string>
     <string name="edit_js_script">编辑 JS 脚本</string>

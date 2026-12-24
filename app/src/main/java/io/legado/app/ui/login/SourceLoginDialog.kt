@@ -55,9 +55,12 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatSpinner
 import io.legado.app.data.entities.rule.RowUi.Type
+import io.legado.app.model.login.LoginUiUseWeb
+import io.legado.app.model.login.LoginUiUseWebScriptEngine
 import io.legado.app.model.login.LoginUiV2
 import io.legado.app.model.login.evalLoginActionV2
 import io.legado.app.model.login.evalLoginUiV2
+import io.legado.app.model.login.isLoginUiScriptCancellation
 import io.legado.app.model.login.isLoginUiV2
 import io.legado.app.ui.widget.text.TextInputLayout
 import io.legado.app.utils.buildMainHandler
@@ -84,6 +87,9 @@ class SourceLoginDialog :
     private var stateJson = "{}"
     private var v2ActionRunning = false
     private val v2Countdowns = hashMapOf<String, Int>()
+    private var isUseWeb = false
+    private var useWebHost: LoginUseWebHost? = null
+    private var useWebScriptEngine: LoginUiUseWebScriptEngine? = null
     private val sourceLoginJsExtensions by lazy {
         SourceLoginJsExtensions(
             activity as AppCompatActivity,
@@ -101,8 +107,23 @@ class SourceLoginDialog :
 
     override fun upUiData(data: Map<String, Any?>?) {
         try {
+            if (isUseWeb) {
+                // 同步先写入会话 overlay，保证脚本内 upLoginData 先于随后到达的 getData 生效
+                useWebHost?.mergeExternalData(data)
+                activity?.runOnUiThread {
+                    if (!isUseWeb) return@runOnUiThread
+                    data?.forEach { (key, value) ->
+                        if (value != null) {
+                            viewModel.loginInfo[key] = value.toString()
+                        } else {
+                            viewModel.loginInfo.remove(key)
+                        }
+                    }
+                    hasChange = true
+                }
+                return
+            }
             activity?.runOnUiThread {
-                // 在主线程中更新 UI
                 handleUpUiData(data)
             }
         } catch (e: Exception) {
@@ -118,26 +139,41 @@ class SourceLoginDialog :
 
     private fun handleReUiView(deltaUp: Boolean) {
         val source = viewModel.source ?: return
+        if (isUseWeb) {
+            renderUseWebFromSource(source)
+            return
+        }
         if (isV2) {
             renderV2()
             return
         }
         val loginUiStr = source.loginUi ?: return
-        val codeStr = loginUiStr.let {
-            when {
-                it.startsWith("@js:") -> it.substring(4)
-                it.startsWith("<js>") -> it.substring(4, it.lastIndexOf("<"))
-                else -> null
-            }
+        if (LoginUiUseWeb.classifySource(loginUiStr) == LoginUiUseWeb.SourceKind.INLINE_HTML) {
+            renderUseWeb(loginUiStr)
+            return
         }
+        val codeStr = LoginUiUseWeb.scriptBody(loginUiStr)
         if (codeStr != null) {
             hasChange = true
-            lifecycleScope.launch(Main) {
-                withContext(IO) {
-                    val loginUiJson = evalUiJs(codeStr)
-                    rowUis = loginUi(loginUiJson)
+            // 与原生 evalUiJs 一致：在非 IO 线程先取当前界面实时表单
+            val liveResult = rowUis?.let { getLoginData(it) } ?: viewModel.loginInfo.toMutableMap()
+            viewLifecycleOwner.lifecycleScope.launch(Main) {
+                val loginUiJson = withContext(IO) {
+                    evalUseWebLoginUi(codeStr, source, liveResult)
                 }
-                rowUiBuilder(source, rowUis, deltaUp)
+                if (!isAdded || view == null) return@launch
+                val html = LoginUiUseWeb.unwrapHtml(loginUiJson)
+                if (html != null) {
+                    renderUseWeb(loginUiJson)
+                } else if (loginUiJson?.trim()?.startsWith(LoginUiUseWeb.OPEN_TAG) == true) {
+                    context?.toastOnUi(R.string.login_ui_web_invalid)
+                } else {
+                    // 非 useweb 回退：严格沿用原生 evalUiJs 的 java=BaseSource 环境求值
+                    val rowJson = withContext(IO) { evalLegacyRowUiLoginUi(codeStr, source, liveResult) }
+                    rowUis = withContext(IO) { loginUi(rowJson) }
+                    if (!isAdded || view == null) return@launch
+                    rowUiBuilder(source, rowUis, deltaUp)
+                }
             }
         } else {
             rowUis = loginUi(loginUiStr)
@@ -715,20 +751,31 @@ class SourceLoginDialog :
             return
         }
         val loginUiStr = source.loginUi ?: return
-        val codeStr = loginUiStr.let {
-            when {
-                it.startsWith("@js:") -> it.substring(4)
-                it.startsWith("<js>") -> it.substring(4, it.lastIndexOf("<"))
-                else -> null
-            }
+        if (LoginUiUseWeb.classifySource(loginUiStr) == LoginUiUseWeb.SourceKind.INLINE_HTML) {
+            renderUseWeb(loginUiStr)
+            return
         }
+        val codeStr = LoginUiUseWeb.scriptBody(loginUiStr)
         if (codeStr != null) {
-            lifecycleScope.launch(Main) {
-                withContext(IO) {
-                    val loginUiJson = evalUiJs(codeStr)
-                    rowUis = loginUi(loginUiJson)
+            val initialResult = viewModel.loginInfo.toMutableMap()
+            viewLifecycleOwner.lifecycleScope.launch(Main) {
+                val loginUiJson = withContext(IO) {
+                    evalUseWebLoginUi(codeStr, source, initialResult)
                 }
-                buttonUi(source, rowUis)
+                if (!isAdded || this@SourceLoginDialog.view == null) return@launch
+                val html = LoginUiUseWeb.unwrapHtml(loginUiJson)
+                if (html != null) {
+                    renderUseWeb(loginUiJson)
+                } else if (loginUiJson?.trim()?.startsWith(LoginUiUseWeb.OPEN_TAG) == true) {
+                    context?.toastOnUi(R.string.login_ui_web_invalid)
+                } else {
+                    val rowJson = withContext(IO) {
+                        evalLegacyRowUiLoginUi(codeStr, source, initialResult)
+                    }
+                    rowUis = withContext(IO) { loginUi(rowJson) }
+                    if (!isAdded || this@SourceLoginDialog.view == null) return@launch
+                    buttonUi(source, rowUis)
+                }
             }
         } else {
             rowUis = loginUi(loginUiStr)
@@ -736,9 +783,150 @@ class SourceLoginDialog :
         }
     }
 
+    /** 使用登录会话共享 Rhino 作用域执行 loginUi 脚本（jsLib 与 loginUrl、loginUi 同词法作用域） */
+    private suspend fun evalUseWebLoginUi(
+        codeStr: String,
+        source: BaseSource,
+        initialResult: Map<String, String>,
+    ): String? {
+        return try {
+            getOrCreateUseWebScriptEngine(source)
+                .eval(codeStr, initialResult, kotlinx.coroutines.currentCoroutineContext())
+                ?.toString()
+        } catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException || e.isLoginUiScriptCancellation()) throw e
+            AppLog.put(source.getTag() + " loginUi useweb err:" + (e.localizedMessage ?: e.toString()), e)
+            null
+        }
+    }
+
+    /** 非 `<useweb>` 的脚本型 RowUi 回退：完全复刻原 evalUiJs（实时表单 result、默认 java 绑定） */
+    private suspend fun evalLegacyRowUiLoginUi(
+        codeStr: String,
+        source: BaseSource,
+        liveResult: Map<String, String>,
+    ): String? {
+        val loginJS = loginUrl ?: ""
+        return try {
+            runScriptWithContext {
+                source.evalJS("$loginJS\n$codeStr") {
+                    put("result", liveResult)
+                    put("book", viewModel.book)
+                    put("chapter", viewModel.chapter)
+                }?.toString()
+            }
+        } catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException || e.isLoginUiScriptCancellation()) throw e
+            AppLog.put(source.getTag() + " loginUi err:" + (e.localizedMessage ?: e.toString()), e)
+            null
+        }
+    }
+
+    private fun getOrCreateUseWebScriptEngine(source: BaseSource): LoginUiUseWebScriptEngine {
+        return useWebScriptEngine ?: LoginUiUseWebScriptEngine(
+            jsLib = source.jsLib,
+            loginJs = loginUrl,
+            configureBindings = {
+                put("java", sourceLoginJsExtensions)
+                put("source", source)
+                put("book", viewModel.book)
+                put("chapter", viewModel.chapter)
+                put("isLongClick", false)
+            },
+        ).also { useWebScriptEngine = it }
+    }
+
+    private fun renderUseWebFromSource(source: BaseSource) {
+        val loginUiStr = source.loginUi ?: return
+        if (LoginUiUseWeb.classifySource(loginUiStr) == LoginUiUseWeb.SourceKind.INLINE_HTML) {
+            renderUseWeb(loginUiStr)
+            return
+        }
+        val codeStr = LoginUiUseWeb.scriptBody(loginUiStr) ?: return
+        val currentValues = viewModel.loginInfo.toMutableMap()
+        viewLifecycleOwner.lifecycleScope.launch(Main) {
+            val result = withContext(IO) {
+                evalUseWebLoginUi(codeStr, source, currentValues)
+            }
+            if (!isAdded || view == null) return@launch
+            if (LoginUiUseWeb.unwrapHtml(result) != null) {
+                renderUseWeb(result)
+            } else {
+                AppLog.put(source.getTag() + " loginUi useweb 刷新结果不是有效的 <useweb> HTML")
+            }
+        }
+    }
+
+    /** 渲染 `<useweb>` 登录页：沿用原工具栏菜单，把页面表单交互交给 [LoginUseWebHost] */
+    private fun renderUseWeb(rawUseWeb: String?) {
+        val source = viewModel.source ?: return
+        if (LoginUiUseWeb.unwrapHtml(rawUseWeb) == null) {
+            context?.toastOnUi(R.string.login_ui_web_invalid)
+            return
+        }
+        isUseWeb = true
+        hasChange = true
+        binding.flexbox.removeAllViews()
+        setupToolBar(source)
+        binding.toolBar.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                R.id.menu_ok -> useWebHost?.submitFromToolbar()
+                R.id.menu_show_login_header -> alert {
+                    setTitle(R.string.login_header)
+                    source.getLoginHeader()?.let { loginHeader ->
+                        setMessage(loginHeader)
+                        positiveButton(R.string.copy_text) {
+                            appCtx.sendToClip(loginHeader)
+                        }
+                    }
+                }
+                R.id.menu_del_login_header -> source.removeLoginHeader()
+                R.id.menu_log -> showDialogFragment<AppLogDialog>()
+            }
+            true
+        }
+        val host = useWebHost ?: LoginUseWebHost(
+            activity = activity as? AppCompatActivity,
+            binding = binding,
+            source = source,
+            loginJs = loginUrl,
+            book = viewModel.book,
+            chapter = viewModel.chapter,
+            headerMap = viewModel.headerMap,
+            bookType = viewModel.bookType,
+            scriptEngine = getOrCreateUseWebScriptEngine(source),
+            scope = viewLifecycleOwner.lifecycleScope,
+            initialValues = viewModel.loginInfo,
+            callbacks = object : LoginUseWebHost.Callbacks {
+                override fun onLoginSuccessDismiss() {
+                    oKToClose = true
+                    dismissAllowingStateLoss()
+                }
+
+                override fun onRequestClose() {
+                    oKToClose = true
+                    dismissAllowingStateLoss()
+                }
+
+                override fun onRequestUseWebReload() {
+                    if (!isAdded || view == null || !isUseWeb) return
+                    renderUseWebFromSource(source)
+                }
+
+                override fun onExternalLoginData(data: Map<String, Any?>?) {
+                    data?.forEach { (key, value) ->
+                        if (value != null) viewModel.loginInfo[key] = value.toString()
+                    }
+                }
+            },
+        ).also { useWebHost = it }
+        host.render(rawUseWeb)
+    }
+
     private fun setupToolBar(source: BaseSource) {
         binding.toolBar.setBackgroundColor(primaryColor)
         binding.toolBar.title = getString(R.string.login_source, source.getTag())
+        binding.toolBar.menu.clear()
         binding.toolBar.inflateMenu(R.menu.source_login)
         binding.toolBar.menu.applyTint(requireContext())
     }
@@ -961,14 +1149,26 @@ class SourceLoginDialog :
         }
     }
 
+    override fun onDestroyView() {
+        useWebHost?.destroy()
+        useWebHost = null
+        useWebScriptEngine?.close()
+        useWebScriptEngine = null
+        super.onDestroyView()
+    }
+
     override fun onDismiss(dialog: DialogInterface) {
-        if (!oKToClose && hasChange && !isV2) {
+        if (!oKToClose && hasChange && !isV2 && !isUseWeb) {
             val loginInfo = viewModel.loginInfo
             if (loginInfo.isEmpty()) {
                 viewModel.source?.removeLoginInfo()
             } else {
                 viewModel.source?.putLoginInfo(GSON.toJson(loginInfo))
             }
+        } else if (!oKToClose && hasChange && isUseWeb) {
+            // 页面 setData 已实时落盘；这里只补写未落盘的 upLoginData 会话值，
+            // 不拿 ViewModel 快照整体覆盖脚本直接 putLoginInfo 写入的键（如 token）
+            useWebHost?.persistOnClose()
         }
         if (initHandler) {
             handler.removeCallbacksAndMessages(null)

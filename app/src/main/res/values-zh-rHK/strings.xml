@@ -2635,6 +2635,7 @@
     <string name="login_ui_v2_action_error">登錄操作失敗：%1$s</string>
     <string name="login_ui_v2_invalid_action">loginAction 回傳了無效的指令物件</string>
     <string name="login_ui_v2_save_error">登錄資訊儲存失敗</string>
+    <string name="login_ui_web_invalid">登錄頁面 useweb 內容無效，詳情見日誌</string>
     <string name="source_edit_preview_truncated">内容过长（%1$d 字符），已截断显示，点击全屏编辑</string>
     <string name="source_edit_truncate_long_text">源编辑长代码截断</string>
     <string name="source_edit_truncate_long_text_summary">默认关闭，书源/订阅源编辑页超长字段直接显示全文；开启后超过 1000 字符的字段改为只读预览，可避免超大文本排版卡顿</string>

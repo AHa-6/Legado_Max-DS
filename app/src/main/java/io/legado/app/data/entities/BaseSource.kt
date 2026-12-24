@@ -20,6 +20,7 @@ import io.legado.app.help.source.getShareScope
 import io.legado.app.model.AutoTask
 import io.legado.app.model.SharedJsScope
 import io.legado.app.model.SharedJsScope.remove
+import io.legado.app.model.login.LoginUiUseWeb
 import io.legado.app.utils.GSON
 import io.legado.app.utils.GSONStrict
 import io.legado.app.utils.fromJsonArray
@@ -193,22 +194,33 @@ interface BaseSource : JsHttpExtensions {
         val json = getLoginInfo() ?: if (loginUi.isNullOrBlank()) {
             return mutableMapOf()
         } else {
-            val loginUiJson = loginUi?.let {
-                when {
-                    it.startsWith("@js:") -> evalJS(
-                        "${getLoginJs() ?: ""}\n${it.substring(4)}",
-                        configureScriptBindings()
-                    ).toString()
-
-                    it.startsWith("<js>") -> evalJS(
-                        "${getLoginJs() ?: ""}\n${it.substring(4, it.lastIndexOf("<"))}",
-                        configureScriptBindings()
-                    ).toString()
-
-                    else -> it
-                }
+            if (!LoginUiUseWeb.shouldParseRowUiDefaults(loginUi)) {
+                return mutableMapOf()
             }
-            val longinInfo = GSON.fromJsonArray<RowUi>(loginUiJson).getOrNull()
+            // loginUi 脚本也可能返回 <useweb> HTML 或执行失败；此处只求 RowUi 默认值，异常不能阻断登录页打开
+            val loginUiJson = runCatching {
+                loginUi?.let {
+                    when {
+                        it.startsWith("@js:") -> evalJS(
+                            "${getLoginJs() ?: ""}\n${it.substring(4)}",
+                            configureScriptBindings()
+                        ).toString()
+
+                        it.startsWith("<js>") -> evalJS(
+                            "${getLoginJs() ?: ""}\n${it.substring(4, it.lastIndexOf("<"))}",
+                            configureScriptBindings()
+                        ).toString()
+
+                        else -> it
+                    }
+                }
+            }.onFailure {
+                AppLog.put("获取登录 UI 默认表单值失败: ${it.localizedMessage ?: it}", it)
+            }.getOrNull()
+            val longinInfo = loginUiJson
+                ?.trim()
+                ?.takeIf { it.startsWith("[") }
+                ?.let { json -> GSON.fromJsonArray<RowUi>(json).getOrNull() }
                 ?.filter { it.type != "button" }
                 ?.associate { it.name to (it.default ?: "") }
                 ?.takeIf { it.isNotEmpty() }?.also {
