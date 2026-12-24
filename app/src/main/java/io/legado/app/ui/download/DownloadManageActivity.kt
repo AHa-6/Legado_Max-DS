@@ -70,7 +70,7 @@ class DownloadManageActivity : AppCompatActivity() {
     private fun collectEvents() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                launch { viewModel.toasts.collect { toastOnUi(it.msgRes) } }
+                launch { viewModel.toasts.collect { showToast(it) } }
                 var opening: Job? = null
                 viewModel.events.collect { event ->
                     when (event) {
@@ -83,10 +83,18 @@ class DownloadManageActivity : AppCompatActivity() {
                             openFolder()
                         }
                         is DownloadEvent.CopyPath -> copyPathToClipboard(event.path)
-                        is DownloadEvent.Toast -> toastOnUi(event.msgRes)
+                        is DownloadEvent.Toast -> showToast(event)
                     }
                 }
             }
+        }
+    }
+
+    private fun showToast(event: DownloadEvent.Toast) {
+        if (event.args.isEmpty()) {
+            toastOnUi(event.msgRes)
+        } else {
+            toastOnUi(getString(event.msgRes, *event.args.toTypedArray()))
         }
     }
 

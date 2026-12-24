@@ -8,6 +8,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import io.legado.app.R
 import io.legado.app.service.DownloadStatus
+import io.legado.app.service.isInProgress
 import io.legado.app.service.DownloadTask
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -23,9 +24,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class DownloadTab(@StringRes val labelRes: Int) {
-    ALL(R.string.all),
-    DOWNLOADING(R.string.download_tab_downloading),
-    PAUSED(R.string.download_tab_paused),
+    IN_PROGRESS(R.string.download_tab_in_progress),
     COMPLETED(R.string.download_tab_completed),
     FAILED(R.string.download_tab_failed)
 }
@@ -38,7 +37,7 @@ sealed interface DownloadEvent {
     data class OpenFile(val taskId: Long) : DownloadEvent
     data object OpenFolder : DownloadEvent
     data class CopyPath(val path: String) : DownloadEvent
-    data class Toast(@StringRes val msgRes: Int) : DownloadEvent
+    data class Toast(@StringRes val msgRes: Int, val args: List<Any> = emptyList()) : DownloadEvent
 }
 
 /**
@@ -68,19 +67,19 @@ class DownloadManageViewModel(
     val tasks: StateFlow<List<DownloadTask>> = _tasks.asStateFlow()
 
     // 当前选中的 Tab
-    private val _selectedTab = MutableStateFlow(DownloadTab.ALL)
+    private val _selectedTab = MutableStateFlow(DownloadTab.IN_PROGRESS)
     val selectedTab: StateFlow<DownloadTab> = _selectedTab.asStateFlow()
+
+    // 下载目录路径，供空状态页展示
+    private val _downloadsDirPath = MutableStateFlow(downloadsDir())
+    val downloadsDirPath: StateFlow<String> = _downloadsDirPath.asStateFlow()
 
     // 过滤后的任务列表
     val filteredTasks: StateFlow<List<DownloadTask>> = combine(
         _tasks, _selectedTab
     ) { tasks, tab ->
         when (tab) {
-            DownloadTab.ALL -> tasks
-            DownloadTab.DOWNLOADING -> tasks.filter {
-                it.status == DownloadStatus.RUNNING || it.status == DownloadStatus.PENDING
-            }
-            DownloadTab.PAUSED -> tasks.filter { it.status == DownloadStatus.PAUSED }
+            DownloadTab.IN_PROGRESS -> tasks.filter { it.status.isInProgress }
             DownloadTab.COMPLETED -> tasks.filter { it.status == DownloadStatus.SUCCESSFUL }
             DownloadTab.FAILED -> tasks.filter { it.status == DownloadStatus.FAILED }
         }
@@ -142,15 +141,21 @@ class DownloadManageViewModel(
     }
 
     /**
-     * 清除已完成的任务
-     * 包括成功和失败的任务
+     * 清除已完成的任务（含成功与失败）。
+     * taskSource.removeTask 默认走 DownloadService.forgetCompletedTask，会同步移除记录并按正确 tag 取消通知。
      */
     fun clearCompletedTasks() {
-        _tasks.value.filter {
+        val completed = _tasks.value.filter {
             it.status == DownloadStatus.SUCCESSFUL || it.status == DownloadStatus.FAILED
-        }.forEach {
-            taskSource.removeTask(it.id)
         }
+        if (completed.isEmpty()) return
+        completed.forEach { taskSource.removeTask(it.id) }
+        _toasts.trySend(
+            DownloadEvent.Toast(
+                R.string.download_clear_completed_done,
+                listOf(completed.size)
+            )
+        )
     }
 
     /**

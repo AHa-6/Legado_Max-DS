@@ -167,6 +167,12 @@ internal suspend fun readDownloads(ids: LongArray): List<DownloadProgress>? = wi
     }
 }
 
+/** 是否属于「进行中」：等待、下载中、暂停都算未完成，统一口径避免各处重复罗列状态。 */
+val DownloadStatus.isInProgress: Boolean
+    get() = this == DownloadStatus.PENDING ||
+        this == DownloadStatus.RUNNING ||
+        this == DownloadStatus.PAUSED
+
 /**
  * 下载列表的唯一状态源。系统查询及文件校验在锁外完成，回调只更新仍存在的任务。
  * 更新包的系统成功状态需要经 [beginVerification] 和 [finishVerification] 两步提交。
