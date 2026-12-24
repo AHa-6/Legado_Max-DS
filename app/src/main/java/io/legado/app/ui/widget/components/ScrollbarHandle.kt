@@ -168,6 +168,7 @@ private fun ScrollbarThumb(
             .offset { IntOffset(0, geometry.targetTop(displayFraction).roundToInt()) }
             .size(AppDimens.scrollbarTouchTarget)
             // 读屏可直接展开/调节，不强迫用户完成长按；闲置淡出也保留该入口。
+            // 淡出后的触控候选先让短点和普通滑动穿透，只有长按成功才接管。
             .semantics {
                 contentDescription = controlLabel
                 stateDescription = stateLabel

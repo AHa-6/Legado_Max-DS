@@ -163,8 +163,8 @@ object AppDimens {
     val bookInfoSourceIconSize: Dp = 14.dp
     val bookInfoFabIconSize: Dp = 18.dp
     val bookInfoFabSpacer: Dp = 88.dp
-    /** 与 activity_book_info.xml 的 vw_backdrop_fade(8dp) 联动：8 + 8。 */
-    val bookInfoHeaderBottomPadding: Dp = 16.dp
+    /** 与详情页 XML 的 vw_backdrop_fade(4dp) 联动，缩短信息区与动作区之间的留白。 */
+    val bookInfoHeaderBottomPadding: Dp = 4.dp
 
     // ── 书架条目（列表 / 网格，尺寸对齐原 item_bookshelf_* 布局）──
 

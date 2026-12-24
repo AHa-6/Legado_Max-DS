@@ -53,8 +53,11 @@ private data class ScrollbarGestureElement(
 }
 
 /**
- * pending 时只屏蔽点击/条目长按，不消费移动；越过 touchSlop 后由下层 scrollable 接管。
- * 长按成功才消费移动。锚点在激活时固定，重组和列表估算变化不能反向移动手指锚点。
+ * pending 时只屏蔽可见指示块上的点击/条目长按，不消费隐藏状态的 down；越过 touchSlop 后由下层
+ * scrollable 接管。长按成功才消费移动。锚点在激活时固定，重组和列表估算变化不能反向移动手指锚点。
+ *
+ * 隐藏状态仍监听当前进度位置，但在长按成功前不消费任何事件。这样指示条淡出后，短点和普通滑动
+ * 仍然穿透到目录内容，按住当前位置达到进入时长则可以把二层唤回。
  */
 private class ScrollbarGestureNode(
     private var element: ScrollbarGestureElement,
@@ -66,6 +69,7 @@ private class ScrollbarGestureNode(
     private var anchorFraction = 0f
     private var touchSlop = 0f
     private var dragging = false
+    private var consumesPointer = false
     private var ignoreUntilUp = false
     private var consumedInInitial = false
     private var holdJob: Job? = null
@@ -73,7 +77,7 @@ private class ScrollbarGestureNode(
     fun update(updated: ScrollbarGestureElement) {
         val previous = element.config
         element = updated
-        if (!updated.config.enabled || !updated.config.visible ||
+        if (!updated.config.enabled ||
             previous.geometry != updated.config.geometry ||
             (previous.expanded && !updated.config.expanded)
         ) {
@@ -91,8 +95,10 @@ private class ScrollbarGestureNode(
     ) {
         if (pass == PointerEventPass.Final) {
             // pending移动不由本节点消费；下层/同层在Main接管后，及时撤销长按候选。
+            // 隐藏状态的 down 可以被条目 clickable 消费，这本身不应取消候选；移动或抬手之后
+            // 的消费才表示下层已经接管了这次手势。
             val change = pointerEvent.changes.firstOrNull { it.id == pointerId }
-            if (!consumedInInitial && change?.isConsumed == true) {
+            if (!consumedInInitial && change?.isConsumed == true && change.previousPressed) {
                 finish(cancelled = true)
                 ignoreUntilUp = pointerEvent.changes.any { it.pressed }
             }
@@ -110,7 +116,7 @@ private class ScrollbarGestureNode(
             return
         }
         val config = element.config
-        if (!config.enabled || !config.visible) return
+        if (!config.enabled) return
         val activeId = pointerId
         if (activeId == null) {
             val down = pointerEvent.changes.firstOrNull {
@@ -129,9 +135,12 @@ private class ScrollbarGestureNode(
             lastPosition = down.position
             val viewConfiguration = currentValueOf(LocalViewConfiguration)
             touchSlop = viewConfiguration.touchSlop
-            // scrollable 接受已消费的 down，点击控件则不会启动点击/长按识别。
-            down.consume()
-            consumedInInitial = true
+            // 可见指示块优先抑制条目点击；淡出后先让短点/普通滑动穿透，只有长按成功才接管。
+            consumesPointer = config.visible
+            if (consumesPointer) {
+                down.consume()
+                consumedInInitial = true
+            }
             element.onPress(config.fraction)
             if (config.expanded) {
                 activate()
@@ -150,8 +159,10 @@ private class ScrollbarGestureNode(
             return
         }
         if (!change.pressed) {
-            change.consume()
-            consumedInInitial = true
+            if (consumesPointer) {
+                change.consume()
+                consumedInInitial = true
+            }
             finish(cancelled = false)
             return
         }
@@ -174,6 +185,7 @@ private class ScrollbarGestureNode(
         holdJob?.cancel()
         holdJob = null
         dragging = true
+        consumesPointer = true
         anchorY = lastPosition.y
         anchorFraction = element.config.fraction
         // 激活只改变交互状态；这里绝不触发 onDrag，以免展开瞬间跳页。
@@ -186,6 +198,7 @@ private class ScrollbarGestureNode(
         val hadPointer = pointerId != null
         pointerId = null
         dragging = false
+        consumesPointer = false
         if (hadPointer) element.onFinish(cancelled)
     }
 

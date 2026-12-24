@@ -51,11 +51,11 @@
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content" />
 
-                        <!-- 8dp 与 BookInfoHeaderBottomPadding(8dp)联动，颜色只能运行时设置。 -->
+                        <!-- 4dp 与 BookInfoHeaderBottomPadding(4dp)联动，颜色只能运行时设置。 -->
                         <View
                             android:id="@+id/vw_backdrop_fade"
                             android:layout_width="match_parent"
-                            android:layout_height="8dp"
+                            android:layout_height="4dp"
                             android:layout_alignBottom="@id/compose_header"
                             android:importantForAccessibility="no" />
                     </RelativeLayout>

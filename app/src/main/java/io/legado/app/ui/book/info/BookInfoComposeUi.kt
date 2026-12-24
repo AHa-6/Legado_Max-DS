@@ -50,8 +50,8 @@ import io.legado.app.ui.theme.fadingEdge
 import io.legado.app.ui.widget.components.AppBookCover
 
 private const val BookInfoCoverDefaultAspectRatio = 5f / 7f
-// MD3 头部底部为 8dp；XML 的 8dp 渐变覆盖这段留白，底色仍由宿主运行时同步。
-private val BookInfoHeaderBottomPadding = AppDimens.bookInfoSectionSpacing
+// 头部留白与 XML 渐变同步，避免信息区与正文按钮之间出现额外空隙。
+private val BookInfoHeaderBottomPadding = AppDimens.bookInfoHeaderBottomPadding
 
 private fun bookInfoCoverHeightDp(aspectRatio: Float): Dp {
     val ratio = aspectRatio.takeIf { it.isFinite() && it > 0f }
@@ -202,7 +202,7 @@ fun BookInfoHeader(
                 )
                 if (showAuthor && state.author.isNotBlank()) {
                     Text(
-                        text = stringResource(R.string.author_show, state.author),
+                        text = state.author,
                         modifier = Modifier.fillMaxWidth()
                             .heightIn(min = AppDimens.bookInfoTouchTarget)
                             .wrapContentHeight(Alignment.CenterVertically)
@@ -215,7 +215,7 @@ fun BookInfoHeader(
                 }
                 if (showOrigin && state.originName.isNotBlank()) {
                     Text(
-                        text = stringResource(R.string.origin_show, state.originName) + " ⇄",
+                        text = state.originName,
                         modifier = Modifier.fillMaxWidth()
                             .heightIn(min = AppDimens.bookInfoTouchTarget)
                             .wrapContentHeight(Alignment.CenterVertically)

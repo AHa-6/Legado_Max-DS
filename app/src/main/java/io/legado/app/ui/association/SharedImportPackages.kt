@@ -1,6 +1,7 @@
 package io.legado.app.ui.association
 
 import android.graphics.Color
+import android.net.Uri
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import io.legado.app.help.config.ThemeConfig
@@ -98,7 +99,7 @@ internal suspend fun readSharedImportFile(file: File, displayName: String): Shar
             }
             val type = file.bufferedReader().use { readSharedImportType(it) }
                 ?: failPackage(SharedImportPackageError.UNKNOWN)
-            SharedImportPreview(type, file.toURI().toString(), displayName)
+            SharedImportPreview(type, Uri.fromFile(file).toString(), displayName)
         }
     }
 }
