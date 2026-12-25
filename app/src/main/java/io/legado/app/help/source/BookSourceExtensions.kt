@@ -13,7 +13,10 @@ import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.fromJsonArray
 import io.legado.app.utils.isJsonArray
 import io.legado.app.utils.printOnDebug
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -23,7 +26,7 @@ import java.util.concurrent.ConcurrentHashMap
  * 采用md5作为key可以在分类修改后自动重新计算,不需要手动刷新
  */
 
-private val mutexMap by lazy { hashMapOf<String, Mutex>() }
+private val mutexMap = ConcurrentHashMap<String, Mutex>()
 private val exploreKindsMap by lazy { ConcurrentHashMap<String, List<ExploreKind>>() }
 private val aCache by lazy { ACache.get("explore") }
 
@@ -46,37 +49,17 @@ suspend fun BookSource.exploreKinds(): List<ExploreKind> {
     if (exploreUrl.isNullOrBlank()) {
         return emptyList()
     }
-    val mutex = mutexMap[bookSourceUrl] ?: Mutex().apply { mutexMap[bookSourceUrl] = this }
+    val mutex = mutexMap.getOrPut(bookSourceUrl) { Mutex() }
     mutex.withLock {
         exploreKindsMap[exploreKindsKey]?.let { return it }
         val kinds = arrayListOf<ExploreKind>()
         withContext(Dispatchers.IO) {
             kotlin.runCatching {
                 val ruleStr = when {
-                    exploreUrl.startsWith("@js:", true) -> {
-                        aCache.getAsString(exploreKindsKey)?.takeIf { it.isNotBlank() } ?: run {
-                            val exploreInfoMap = obtainExploreInfoMap(bookSourceUrl)
-                            runScriptWithContext {
-                                evalJS(exploreUrl.substring(4)) {
-                                    put("infoMap", exploreInfoMap)
-                                }.toString().trim()
-                            }.also {
-                                aCache.put(exploreKindsKey, it)
-                            }
-                        }
-                    }
-                    exploreUrl.startsWith("<js>", true) -> {
-                        aCache.getAsString(exploreKindsKey)?.takeIf { it.isNotBlank() } ?: run {
-                            val exploreInfoMap = obtainExploreInfoMap(bookSourceUrl)
-                            runScriptWithContext {
-                                evalJS(exploreUrl.substring(4, exploreUrl.lastIndexOf("<"))) {
-                                    put("infoMap", exploreInfoMap)
-                                }.toString().trim()
-                            }.also {
-                                aCache.put(exploreKindsKey, it)
-                            }
-                        }
-                    }
+                    exploreUrl.startsWith("@js:", true) ->
+                        exploreKindsByJs(exploreKindsKey, exploreUrl.substring(4))
+                    exploreUrl.startsWith("<js>", true) ->
+                        exploreKindsByJs(exploreKindsKey, exploreUrl.substring(4, exploreUrl.lastIndexOf('<')))
                     else -> exploreUrl
                 }
                 val trimRule = ruleStr.trim()
@@ -102,6 +85,7 @@ suspend fun BookSource.exploreKinds(): List<ExploreKind> {
                     }
                 }
             }.onFailure {
+                if (it is CancellationException) throw it
                 kinds.add(ExploreKind("ERROR:${it.localizedMessage}", it.stackTraceToString()))
                 it.printOnDebug()
             }
@@ -109,6 +93,24 @@ suspend fun BookSource.exploreKinds(): List<ExploreKind> {
         exploreKindsMap[exploreKindsKey] = kinds
         return kinds
     }
+}
+
+/** 分类脚本生成网页时也可能写入筛选对照表，不能只恢复 HTML 而丢掉地址规则依赖的 infoMap。 */
+private suspend fun BookSource.exploreKindsByJs(cacheKey: String, js: String): String {
+    val info = obtainExploreInfoMap(bookSourceUrl)
+    if (info.hasPersisted) {
+        aCache.getAsString(cacheKey)?.takeIf { it.isNotBlank() }?.let { return it }
+    }
+    val result = runScriptWithContext {
+        evalJS(js) {
+            put("infoMap", info)
+            bindExploreCaches(bookSourceUrl)
+        }.toString().trim()
+    }
+    currentCoroutineContext().ensureActive()
+    info.saveNow()
+    aCache.put(cacheKey, result)
+    return result
 }
 
 suspend fun BookSourcePart.clearExploreKindsCache() {

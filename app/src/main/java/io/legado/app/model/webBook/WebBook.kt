@@ -12,8 +12,8 @@ import io.legado.app.help.book.addType
 import io.legado.app.help.book.removeAllBookType
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.http.StrResponse
-import io.legado.app.help.source.exploreInfoMapList
 import io.legado.app.help.source.getBookType
+import io.legado.app.help.source.obtainExploreInfoMap
 import io.legado.app.model.Debug
 import io.legado.app.model.analyzeRule.AnalyzeRule
 import io.legado.app.model.analyzeRule.AnalyzeRule.Companion.setCoroutineContext
@@ -196,7 +196,8 @@ object WebBook {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "发现")
         val ruleData = RuleData()
         val sourceUrl = bookSource.bookSourceUrl
-        val exploreInfoMap = exploreInfoMapList[sourceUrl]
+        // 直接打开网页书单、混合分类首屏或 LRU 淘汰后，不能假定分类 UI 已初始化筛选上下文。
+        val exploreInfoMap = obtainExploreInfoMap(sourceUrl)
         val analyzeUrl = AnalyzeUrl(
             mUrl = url,
             page = page,

@@ -13,12 +13,14 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.domain.model.BookShelfState
 import io.legado.app.help.book.BookshelfMatcher
+import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.model.blockrule.BlockRule
 import io.legado.app.model.blockrule.BlockRuleStore
 import io.legado.app.model.SharedJsScope
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.utils.printOnDebug
 import io.legado.app.utils.stackTraceStr
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -71,7 +73,9 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
      * 在途的 explore 响应回调据此作废——否则清空列表后旧分类的数据回来会把内容回填
      * （对齐参考分支 discoverRequestVersion 的防串语义）
      */
+    @Volatile
     private var loadGeneration = 0
+    private var sourceLoad: Coroutine<Unit>? = null
 
     //订阅 BookshelfMatcher 刷新信号，转发为 upAdapterLiveData
     init {
@@ -86,7 +90,10 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
      * ViewModel初始化数据
      */
     fun initData(intent: Intent) {
-        initData(intent.getStringExtra("sourceUrl"), intent.getStringExtra("exploreUrl"))
+        val sourceUrl = intent.getStringExtra("sourceUrl")
+        val url = intent.getStringExtra("exploreUrl")
+        val initialPage = intent.getIntExtra(ExplorePageRequest.EXTRA_INITIAL_PAGE, 0).takeIf { it > 0 }
+        loadSourceData(sourceUrl, url, initialPage)
     }
 
     /**
@@ -94,7 +101,7 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
      * exploreUrl 传 null 时取源的第一个分类作为初始分类。
      */
     fun initData(sourceUrl: String?, newExploreUrl: String?) {
-        execute { loadSourceData(sourceUrl, newExploreUrl) }
+        loadSourceData(sourceUrl, newExploreUrl)
     }
 
     /**
@@ -109,53 +116,44 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
     fun refreshCurrent() {
         val sourceUrl = currentSourceUrl
         if (sourceUrl.isBlank()) return
-        execute {
-            bookSource = appDb.bookSourceDao.getBookSource(sourceUrl)
-            SharedJsScope.prefetch(bookSource?.jsLib)
-            loadSourceData(sourceUrl, currentKindBaseUrl)
-        }
+        loadSourceData(sourceUrl, currentKindBaseUrl, webInitialPage)
     }
 
-    /** 按源装载分类与首屏数据（[initData] 与 [refreshCurrent] 共用） */
-    private suspend fun loadSourceData(sourceUrl: String?, newExploreUrl: String?) {
-        loadGeneration++
-        currentSourceUrl = sourceUrl ?: ""
-        // 新版发现复用常驻 VM 按源切换：先清上一源的数据，避免新旧源串流
+    /** 切源后，慢速分类脚本不能再把旧 URL 或空书单覆盖到新源。 */
+    private fun loadSourceData(sourceUrl: String?, newExploreUrl: String?, initialPage: Int? = null) {
+        sourceLoad?.cancel()
+        val generation = ++loadGeneration
+        currentSourceUrl = sourceUrl.orEmpty()
+        webInitialPage = if (newExploreUrl == null) null else initialPage
+        currentKindBaseUrl = newExploreUrl
+        bookSource = null
+        exploreUrl = null
         books.clear()
         allBooks.clear()
         preloadCache.clear()
-        if (bookSource == null && sourceUrl != null) {
-            bookSource = appDb.bookSourceDao.getBookSource(sourceUrl)
-        } else if (sourceUrl != null && bookSource?.bookSourceUrl != sourceUrl) {
-            bookSource = appDb.bookSourceDao.getBookSource(sourceUrl)
-        }
-        // 后台异步预下载 jsLib URL，避免首次 useweb 渲染时主线程 runBlocking 卡住
-        SharedJsScope.prefetch(bookSource?.jsLib)
-        if (newExploreUrl != null) {
-            exploreUrl = newExploreUrl
-            // 记住分类的基准 URL：explore() 会把 exploreUrl 原地改写成带页码的请求地址，
-            // 刷新必须回到未改写的基准，否则字面 ?page=N 的源会从第 N 页起载
-            currentKindBaseUrl = newExploreUrl
-            page = parsePageFromUrl(newExploreUrl)
-            pageLiveData.postValue(page)
-            // 加载所有发现分类（用于Tab显示）
-            loadExploreKinds()
-            explore()
-        } else {
-            val kinds = runCatching {
-                withContext(IO) {
-                    bookSource?.exploreKinds().orEmpty().filter { !it.url.isNullOrBlank() }
-                }
-            }.getOrDefault(emptyList())
-            exploreKindsData.postValue(kinds)
-            // 初始分类必须是可直接访问的 url 类：select/button 类的 url 是模板/脚本，
-            // 依赖 infoMap 求值，不能直接当 exploreUrl 加载
-            val firstUrl = kinds.firstOrNull { it.type == ExploreKind.Type.url }?.url
-            exploreUrl = firstUrl
-            currentKindBaseUrl = firstUrl
-            page = parsePageFromUrl(firstUrl)
-            pageLiveData.postValue(page)
-            explore()
+        sourceLoad = execute {
+            val source = sourceUrl?.let { appDb.bookSourceDao.getBookSource(it) }
+            SharedJsScope.prefetch(source?.jsLib)
+            val kinds = try {
+                source?.exploreKinds().orEmpty().filter { it.type != ExploreKind.Type.html && !it.url.isNullOrBlank() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                e.printOnDebug()
+                emptyList()
+            }
+            // 仅 url 分类能自动打开；纯网页源没有原生书单请求。
+            val url = newExploreUrl ?: kinds.firstOrNull { it.type == ExploreKind.Type.url }?.url
+            withContext(Dispatchers.Main) {
+                if (generation != loadGeneration) return@withContext
+                bookSource = source
+                exploreUrl = url
+                currentKindBaseUrl = url
+                page = webInitialPage ?: parsePageFromUrl(url)
+                exploreKindsData.value = kinds
+                pageLiveData.value = page
+                if (url != null) explore()
+            }
         }
     }
 
@@ -166,26 +164,7 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
 
     /** 当前分类的基准 URL（未经页码改写）：刷新用它，避免页码漂移 */
     private var currentKindBaseUrl: String? = null
-
-    /**
-     * 加载书源的所有发现分类
-     */
-    private suspend fun loadExploreKinds() {
-        val source = bookSource
-        if (source == null) {
-            exploreKindsData.postValue(emptyList())
-            return
-        }
-        withContext(IO) {
-            kotlin.runCatching {
-                source.exploreKinds().filter { !it.url.isNullOrBlank() }
-            }.onSuccess { kinds ->
-                exploreKindsData.postValue(kinds)
-            }.onFailure {
-                exploreKindsData.postValue(emptyList())
-            }
-        }
-    }
+    private var webInitialPage: Int? = null
 
     /**
      * 上滑触发的增量更新
@@ -280,6 +259,8 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
     private fun buildExploreUrl(page: Int): String? {
         val safePage = page.coerceAtLeast(1)
         val currentUrl = exploreUrl ?: return null
+        // 网页入口已将固定页码转换成模板，交给 AnalyzeUrl 代入本次页码，不能再改写整个请求。
+        if (webInitialPage != null) return currentUrl
         val updatedUrl = pageQueryRegex.replace(currentUrl) {
             "${it.groupValues[1]}$safePage"
         }
@@ -364,8 +345,16 @@ class ExploreShowViewModel(application: Application) : BaseViewModel(application
         preload: Boolean = false,
         allKinds: List<ExploreKind>? = null
     ) {
+        // 新版发现的分类区可能先于内容区就绪，用户选择优先于自动加载的首项。
+        if (bookSource == null) {
+            loadSourceData(currentSourceUrl, newUrl)
+            return
+        }
+        val generation = ++loadGeneration
         execute {
-            loadGeneration++
+            if (generation != loadGeneration) return@execute
+            webInitialPage = null
+            currentKindBaseUrl = newUrl
             // 检查是否有预加载缓存
             val cachedData = preloadCache[newUrl]
             if (cachedData != null) {

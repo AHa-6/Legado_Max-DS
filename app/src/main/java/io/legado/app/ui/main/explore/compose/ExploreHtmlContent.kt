@@ -6,8 +6,8 @@ import android.widget.FrameLayout
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
@@ -38,30 +38,29 @@ internal fun ExploreHtmlContent(
     controller: ExploreKindsController,
     onShowPhoto: (url: String, sourceUrl: String) -> Unit,
 ) {
-    val content by produceState<String?>(
-        initialValue = null,
-        key1 = sourceUrl,
-        key2 = kind,
-    ) {
-        value = controller.resolveHtmlContent(kind, sourceUrl)
-    }
-    val payload = content?.trim().orEmpty()
-    when {
-        payload.startsWith(HTML_KIND_USE_WEB) -> ExploreUseWebContent(
-            modifier = modifier,
-            payload = payload,
-            sourceUrl = sourceUrl,
-            controller = controller,
-        )
+    // produceState 更换键时会暂留前一个值；换源必须同时替换宿主，不能把旧页面绑定到新源。
+    key(sourceUrl, kind, kind.viewName) {
+        val content by produceState<String?>(initialValue = null, key1 = controller) {
+            value = controller.resolveHtmlContent(kind, sourceUrl)
+        }
+        val payload = content?.trim().orEmpty()
+        when {
+            payload.startsWith(HTML_KIND_USE_WEB) -> ExploreUseWebContent(
+                modifier = modifier,
+                payload = payload,
+                sourceUrl = sourceUrl,
+                controller = controller,
+            )
 
-        payload.startsWith(HTML_KIND_USE_HTML) -> ExploreUseHtmlText(
-            modifier = modifier,
-            payload = payload,
-            kindTitle = kind.title,
-            sourceUrl = sourceUrl,
-            controller = controller,
-            onShowPhoto = onShowPhoto,
-        )
+            payload.startsWith(HTML_KIND_USE_HTML) -> ExploreUseHtmlText(
+                modifier = modifier,
+                payload = payload,
+                kindTitle = kind.title,
+                sourceUrl = sourceUrl,
+                controller = controller,
+                onShowPhoto = onShowPhoto,
+            )
+        }
     }
 }
 

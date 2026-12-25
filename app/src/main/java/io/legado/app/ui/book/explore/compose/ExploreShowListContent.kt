@@ -36,7 +36,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import io.legado.app.data.entities.SearchBook
 import io.legado.app.domain.model.BookShelfState
 import io.legado.app.ui.theme.AppDimens
@@ -68,24 +67,25 @@ fun ExploreShowListContent(
     onBookLongClick: (SearchBook) -> Unit,
     modifier: Modifier = Modifier,
     bottomPaddingPx: Int = 0,
+    htmlHeader: (@Composable () -> Unit)? = null,
 ) {
     val extraBottomPadding = with(LocalDensity.current) { bottomPaddingPx.toDp() }
     Box(modifier.fillMaxSize()) {
         when (controller.layoutMode) {
             EXPLORE_LAYOUT_WATERFALL -> ExploreShowStaggeredContent(
-                controller, onShowBookInfo, onBookLongClick, extraBottomPadding
+                controller, onShowBookInfo, onBookLongClick, extraBottomPadding, htmlHeader
             )
 
             EXPLORE_LAYOUT_GRID -> ExploreShowLazyGrid(
-                controller, onShowBookInfo, onBookLongClick, extraBottomPadding
+                controller, onShowBookInfo, onBookLongClick, extraBottomPadding, htmlHeader
             )
 
             else -> ExploreShowLazyList(
-                controller, onShowBookInfo, onBookLongClick, extraBottomPadding
+                controller, onShowBookInfo, onBookLongClick, extraBottomPadding, htmlHeader
             )
         }
         // 空态叠在列表之上居中显示：列表照常组合，左右滑切分类的手势不丢
-        if (controller.showsEmptyPlaceholder()) {
+        if (htmlHeader == null && controller.showsEmptyPlaceholder()) {
             EmptyContent()
         }
     }
@@ -103,8 +103,8 @@ private fun ExploreShowController.showsEmptyPlaceholder(): Boolean =
 /**
  * 滚动定位用的列表项总数（条目 + 顶部/底部 footer）；空态没有底部 footer。
  */
-private fun ExploreShowController.scrollItemCount(): Int =
-    books.size + (if (topFooter.visible) 1 else 0) + (if (showsEmptyPlaceholder()) 0 else 1)
+private fun ExploreShowController.scrollItemCount(hasHeader: Boolean): Int =
+    books.size + (if (hasHeader) 1 else 0) + (if (topFooter.visible) 1 else 0) + (if (showsEmptyPlaceholder()) 0 else 1)
 
 /** 网格/瀑布流的列间距：列宽 × 5%，夹在 2..80px（对齐 View 版 calcColumnSpacing） */
 @Composable
@@ -144,7 +144,8 @@ private fun ExploreShowLazyList(
     controller: ExploreShowController,
     onShowBookInfo: (SearchBook) -> Unit,
     onBookLongClick: (SearchBook) -> Unit,
-    extraBottomPadding: Dp = 0.dp,
+    extraBottomPadding: Dp,
+    htmlHeader: (@Composable () -> Unit)?,
 ) {
     val listState = rememberLazyListState()
     // 主界面内嵌时底栏浮在内容之上：取底栏高度与系统导航栏 inset 的较大者，末项才完整露出
@@ -158,6 +159,9 @@ private fun ExploreShowLazyList(
                 .exploreCategorySwipe(controller),
             contentPadding = PaddingValues(bottom = bottomInset)
         ) {
+            if (htmlHeader != null) {
+                item(key = "explore_html") { htmlHeader() }
+            }
             if (controller.topFooter.visible) {
                 item(key = "top_footer") {
                     LoadMoreFooter(
@@ -213,25 +217,29 @@ private fun ExploreShowLazyList(
     ExploreScrollCommandEffect(controller) { command ->
         // 守卫必须用 controller 的数据量：指令消费发生在新数据测量完成之前，
         // layoutInfo.totalItemsCount 此时还是旧值，会导致恢复/跳页定位静默失效
-        val total = controller.scrollItemCount()
-        val topFooterCount = if (controller.topFooter.visible) 1 else 0
+        val total = controller.scrollItemCount(htmlHeader != null)
+        val headerCount = if (htmlHeader == null) 0 else 1
+        val firstBook = headerCount + if (controller.topFooter.visible) 1 else 0
         when (command) {
             is ExploreScrollCommand.SkipPageTop ->
-                if (total > 2) listState.scrollToItem(1, 0)
+                if (firstBook < total) listState.scrollToItem(firstBook, 0)
 
             is ExploreScrollCommand.RestoreCategory -> {
                 val saved = controller.cachedScrollSnapshot(command.url)
-                if (saved != null && saved.index in 1..controller.books.size + topFooterCount) {
+                val minIndex = if (headerCount == 0) 1 else 0
+                if (saved != null && saved.index in minIndex until total) {
                     listState.scrollToItem(saved.index, saved.offset)
                 } else {
                     listState.scrollToItem(0, 0)
                 }
             }
 
-            is ExploreScrollCommand.PrependAnchor ->
-                if (listState.firstVisibleItemIndex <= 1 && command.anchorIndex < total) {
-                    listState.scrollToItem(command.anchorIndex, 0)
+            is ExploreScrollCommand.PrependAnchor -> {
+                val anchor = command.anchorIndex + headerCount
+                if (listState.firstVisibleItemIndex <= 1 + headerCount && anchor < total) {
+                    listState.scrollToItem(anchor, 0)
                 }
+            }
 
             is ExploreScrollCommand.RestoreIndex ->
                 if (command.index < total) listState.scrollToItem(command.index)
@@ -246,7 +254,8 @@ private fun ExploreShowLazyGrid(
     controller: ExploreShowController,
     onShowBookInfo: (SearchBook) -> Unit,
     onBookLongClick: (SearchBook) -> Unit,
-    extraBottomPadding: Dp = 0.dp,
+    extraBottomPadding: Dp,
+    htmlHeader: (@Composable () -> Unit)?,
 ) {
     val columnCount = controller.columnGrid
     val gridState = rememberLazyGridState()
@@ -270,6 +279,9 @@ private fun ExploreShowLazyGrid(
             horizontalArrangement = Arrangement.spacedBy(spacing),
             verticalArrangement = Arrangement.spacedBy(spacing)
         ) {
+            if (htmlHeader != null) {
+                item(key = "explore_html", span = { GridItemSpan(maxLineSpan) }) { htmlHeader() }
+            }
             if (controller.topFooter.visible) {
                 item(key = "top_footer", span = { GridItemSpan(maxLineSpan) }) {
                     LoadMoreFooter(
@@ -317,7 +329,7 @@ private fun ExploreShowLazyGrid(
         )
     }
     ExploreScrollCommandEffect(controller) { command ->
-        val total = controller.scrollItemCount()
+        val total = controller.scrollItemCount(htmlHeader != null)
         when (command) {
             is ExploreScrollCommand.SkipPageTop -> Unit
 
@@ -345,7 +357,8 @@ private fun ExploreShowStaggeredContent(
     controller: ExploreShowController,
     onShowBookInfo: (SearchBook) -> Unit,
     onBookLongClick: (SearchBook) -> Unit,
-    extraBottomPadding: Dp = 0.dp,
+    extraBottomPadding: Dp,
+    htmlHeader: (@Composable () -> Unit)?,
 ) {
     val columnCount = controller.columnWaterfall
     val staggeredState = rememberLazyStaggeredGridState()
@@ -369,6 +382,9 @@ private fun ExploreShowStaggeredContent(
             horizontalArrangement = Arrangement.spacedBy(spacing),
             verticalItemSpacing = spacing
         ) {
+            if (htmlHeader != null) {
+                item(key = "explore_html", span = StaggeredGridItemSpan.FullLine) { htmlHeader() }
+            }
             if (controller.topFooter.visible) {
                 item(key = "top_footer", span = StaggeredGridItemSpan.FullLine) {
                     LoadMoreFooter(
@@ -417,7 +433,7 @@ private fun ExploreShowStaggeredContent(
         )
     }
     ExploreScrollCommandEffect(controller) { command ->
-        val total = controller.scrollItemCount()
+        val total = controller.scrollItemCount(htmlHeader != null)
         when (command) {
             is ExploreScrollCommand.SkipPageTop -> Unit
 

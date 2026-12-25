@@ -395,18 +395,16 @@ object WebViewPool {
                     .takeIf { it > 1 }
                     ?: fallbackHeight.takeIf { it > 1 }
                     ?: ViewGroup.LayoutParams.WRAP_CONTENT
-                // 更新布局参数
-                val layoutParams = (
-                    webView.layoutParams ?: ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        targetHeight,
-                    )
-                    ).also {
-                    it.width = ViewGroup.LayoutParams.MATCH_PARENT
-                    it.height = targetHeight
+                // 多次延迟复测常得到同一高度；只在尺寸变化时触发布局，仍通知宿主显示首帧。
+                val params = webView.layoutParams
+                if (params == null || params.width != ViewGroup.LayoutParams.MATCH_PARENT || params.height != targetHeight) {
+                    webView.layoutParams = (params ?: ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, targetHeight,
+                    )).apply {
+                        width = ViewGroup.LayoutParams.MATCH_PARENT
+                        height = targetHeight
+                    }
                 }
-                webView.layoutParams = layoutParams
-                webView.requestLayout()
                 afterLayout?.invoke()
             }
         }

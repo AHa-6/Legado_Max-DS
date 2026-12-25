@@ -20,9 +20,10 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.CacheManager
+import io.legado.app.help.JsCacheManager
 import io.legado.app.data.repository.debug.FlowLogRecorder
 import io.legado.app.help.ConcurrentRateLimiter
-import io.legado.app.help.JsHttpExtensions
+import io.legado.app.help.JsExtensions
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.exoplayer.ExoPlayerHelper
 import io.legado.app.help.glide.GlideHeaders
@@ -38,8 +39,11 @@ import io.legado.app.help.http.getProxyClient
 import io.legado.app.help.http.newCallResponse
 import io.legado.app.help.http.newCallStrResponse
 import io.legado.app.help.http.postForm
+import io.legado.app.help.http.putForm
+import io.legado.app.help.http.putJson
 import io.legado.app.help.http.postJson
 import io.legado.app.help.http.postMultipart
+import io.legado.app.help.source.bindExploreCaches
 import io.legado.app.help.source.getShareScope
 import io.legado.app.model.Debug
 import io.legado.app.utils.EncoderUtils
@@ -99,7 +103,7 @@ class AnalyzeUrl(
     headerMapF: Map<String, String>? = null,
     hasLoginHeader: Boolean = true,
     private val infoMap: MutableMap<String, String>? = null
-) : JsHttpExtensions {
+) : JsExtensions {
     constructor(mUrl: String) : this(mUrl, null)
 
     var ruleUrl = ""
@@ -251,11 +255,7 @@ class AnalyzeUrl(
             }
             urlOption?.let { option ->
                 option.getMethod()?.let {
-                    method = when (it.uppercase()) {
-                        "POST" -> RequestMethod.POST
-                        "HEAD" -> RequestMethod.HEAD
-                        else -> RequestMethod.GET
-                    }
+                    method = RequestMethod.fromValue(it)
                 }
                 option.getHeaderMap()?.forEach { entry ->
                     headerMap[entry.key.toString()] = entry.value.toString()
@@ -281,7 +281,7 @@ class AnalyzeUrl(
         }
         urlNoQuery = url
         when (method) {
-            RequestMethod.POST -> body?.let {
+            RequestMethod.POST, RequestMethod.PUT -> body?.let {
                 if (!it.isJson() && !it.isXml() && headerMap["Content-Type"].isNullOrEmpty()) {
                     analyzeFields(it)
                 }
@@ -378,7 +378,13 @@ class AnalyzeUrl(
             bindings["java"] = this
             bindings["baseUrl"] = baseUrl
             bindings["cookie"] = CookieStore
-            bindings["cache"] = CacheManager
+            bindings["cache"] = JsCacheManager(
+                source = source,
+                sourceScoped = false,
+                readSourceScopedFallback = true
+            )
+            bindings["globalCache"] = CacheManager
+            bindings["sourceCache"] = JsCacheManager(source)
             bindings["page"] = page
             bindings["key"] = key
             bindings["speakText"] = speakText
@@ -388,6 +394,7 @@ class AnalyzeUrl(
             bindings["source"] = source
             bindings["result"] = result
             bindings["infoMap"] = infoMap
+            if (infoMap != null && source != null) bindings.bindExploreCaches(source.getKey())
         }
         val sharedScope = source?.getShareScope(coroutineContext)
         val scope = if (sharedScope == null) {
@@ -566,14 +573,26 @@ class AnalyzeUrl(
         try {
             if (this.useWebView && useWebView) {
                 strResponse = when (method) {
-                    RequestMethod.POST -> {
+                    RequestMethod.POST, RequestMethod.PUT -> {
                         val res = getClient().newCallStrResponse(retry) {
                             addHeaders(headerMap)
                             url(urlNoQuery)
-                            if (!encodedForm.isNullOrEmpty() || body.isNullOrBlank()) {
-                                postForm(encodedForm ?: "")
+                            val requestBody = body
+                            if (!encodedForm.isNullOrEmpty() || requestBody.isNullOrBlank()) {
+                                if (method == RequestMethod.PUT) {
+                                    putForm(encodedForm ?: "")
+                                } else {
+                                    postForm(encodedForm ?: "")
+                                }
+                            } else if (method == RequestMethod.PUT) {
+                                val contentType = headerMap["Content-Type"]
+                                if (!contentType.isNullOrBlank()) {
+                                    put(requestBody.toRequestBody(contentType.toMediaType()))
+                                } else {
+                                    putJson(requestBody)
+                                }
                             } else {
-                                postJson(body)
+                                postJson(requestBody)
                             }
                         }
                         BackstageWebView(
@@ -600,17 +619,19 @@ class AnalyzeUrl(
                 strResponse = getClient().newCallStrResponse(retry) {
                     addHeaders(headerMap)
                     when (method) {
-                        RequestMethod.POST -> {
+                        RequestMethod.POST, RequestMethod.PUT -> {
                             url(urlNoQuery)
                             val contentType = headerMap["Content-Type"]
-                            val body = body
-                            if (!encodedForm.isNullOrEmpty() || body.isNullOrBlank()) {
-                                postForm(encodedForm ?: "")
+                            val requestBody = body
+                            if (!encodedForm.isNullOrEmpty() || requestBody.isNullOrBlank()) {
+                                if (method == RequestMethod.PUT) putForm(encodedForm ?: "")
+                                else postForm(encodedForm ?: "")
                             } else if (!contentType.isNullOrBlank()) {
-                                val requestBody = body.toRequestBody(contentType.toMediaType())
-                                post(requestBody)
+                                val rawBody = requestBody.toRequestBody(contentType.toMediaType())
+                                if (method == RequestMethod.PUT) put(rawBody) else post(rawBody)
                             } else {
-                                postJson(body)
+                                if (method == RequestMethod.PUT) putJson(requestBody)
+                                else postJson(requestBody)
                             }
                         }
 
@@ -696,17 +717,19 @@ class AnalyzeUrl(
             val response = getClient().newCallResponse(retry) {
                 addHeaders(headerMap)
                 when (method) {
-                    RequestMethod.POST -> {
+                    RequestMethod.POST, RequestMethod.PUT -> {
                         url(urlNoQuery)
                         val contentType = headerMap["Content-Type"]
-                        val body = body
-                        if (!encodedForm.isNullOrEmpty() || body.isNullOrBlank()) {
-                            postForm(encodedForm ?: "")
+                        val requestBody = body
+                        if (!encodedForm.isNullOrEmpty() || requestBody.isNullOrBlank()) {
+                            if (method == RequestMethod.PUT) putForm(encodedForm ?: "")
+                            else postForm(encodedForm ?: "")
                         } else if (!contentType.isNullOrBlank()) {
-                            val requestBody = body.toRequestBody(contentType.toMediaType())
-                            post(requestBody)
+                            val rawBody = requestBody.toRequestBody(contentType.toMediaType())
+                            if (method == RequestMethod.PUT) put(rawBody) else post(rawBody)
                         } else {
-                            postJson(body)
+                            if (method == RequestMethod.PUT) putJson(requestBody)
+                            else postJson(requestBody)
                         }
                     }
 

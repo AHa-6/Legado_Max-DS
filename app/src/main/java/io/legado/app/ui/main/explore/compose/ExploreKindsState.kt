@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.rule.ExploreKind
+import kotlinx.coroutines.CancellationException
 
 /**
  * 单个展开书源的分类区状态（加载中标志 + 分类列表）。
@@ -27,7 +28,8 @@ internal class ExploreKindsState {
 
     suspend fun load(controller: ExploreKindsController, sourceUrl: String, refreshTick: Int) {
         val forceRefresh = refreshTick != lastHandledRefreshTick
-        lastHandledRefreshTick = refreshTick
+        // 即使刷新后返回相同模板，先释放旧网页，避免继续沿用旧的 JS 桥和筛选上下文。
+        if (forceRefresh && kinds.any { it.type == ExploreKind.Type.html }) kinds = emptyList()
         loading = true
         try {
             kinds = runCatching {
@@ -37,9 +39,11 @@ internal class ExploreKindsState {
                     controller.loadKinds(sourceUrl)
                 }
             }.getOrElse { e ->
+                if (e is CancellationException) throw e
                 AppLog.put("发现界面加载书源分类出错: $sourceUrl", e)
                 emptyList()
             }
+            lastHandledRefreshTick = refreshTick
         } finally {
             loading = false
         }

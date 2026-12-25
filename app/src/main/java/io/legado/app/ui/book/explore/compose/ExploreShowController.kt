@@ -24,6 +24,7 @@ const val EXPLORE_LAYOUT_WATERFALL = 2
  *
  * @param exploreName 顶栏初始标题（intent 的 exploreName）
  * @param exploreUrl 初始分类 URL，用于在分类列表中定位选中项
+ * @param initialPage 网页跳转时指定的第一批页码，决定能否继续往前加载
  */
 data class ExploreShowInitArgs(
     val exploreName: String,
@@ -34,6 +35,7 @@ data class ExploreShowInitArgs(
     val showCategoryTab: Boolean,
     val preloadMode: Int,
     val showBlockProgress: Boolean,
+    val initialPage: Int = 1,
 )
 
 /**
@@ -146,7 +148,7 @@ class ExploreShowController(
     /** 当前加载的分类 URL（新版发现据此恢复标签选中态） */
     var currentExploreUrl by mutableStateOf<String?>(null)
         private set
-    var currentPage by mutableIntStateOf(1)
+    var currentPage by mutableIntStateOf(initialArgs.initialPage)
         private set
 
     /** 书架状态刷新信号：BookshelfMatcher 变化后自增，触发条目重查书架状态 */
@@ -154,13 +156,13 @@ class ExploreShowController(
         private set
     var footer by mutableStateOf(ExploreLoadMoreState(isLoading = true))
         private set
-    var topFooter by mutableStateOf(ExploreLoadMoreState(visible = false))
+    var topFooter by mutableStateOf(ExploreLoadMoreState(visible = initialArgs.initialPage > 1))
         private set
     var scrollCommand by mutableStateOf<ExploreScrollCommand?>(null)
         private set
 
     private val initialExploreUrl = initialArgs.exploreUrl
-    private var oldPage by mutableIntStateOf(-1)
+    private var oldPage by mutableIntStateOf(initialArgs.initialPage)
     private var clearAllPending = false
     private var restorePendingUrl: String? = null
     private var lastLoadTime = 0L

@@ -14,25 +14,26 @@ import android.widget.FrameLayout
 import android.widget.ProgressBar
 import androidx.appcompat.app.AppCompatActivity
 import androidx.collection.LruCache
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.legado.app.R
-import io.legado.app.data.entities.BaseSource
+import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.BookSource
 import io.legado.app.help.WebCacheManager
-import io.legado.app.help.webView.PooledWebView
+import io.legado.app.help.source.ExploreSourceCache
+import io.legado.app.help.webView.ExploreWebViewStartup
 import io.legado.app.help.webView.Scope
 import io.legado.app.help.webView.WebJsExtensions
 import io.legado.app.help.webView.WebJsExtensions.Companion.buildUseWebInjection
@@ -48,11 +49,20 @@ import io.legado.app.lib.theme.accentColor
 import io.legado.app.ui.association.OnLineImportActivity
 import io.legado.app.ui.theme.AppDimens
 import io.legado.app.utils.GSON
-import io.legado.app.utils.InfoMap
 import io.legado.app.utils.MD5Utils
+import io.legado.app.utils.activity
 import io.legado.app.utils.longSnackbar
 import io.legado.app.utils.openUrl
 import io.legado.app.utils.startActivity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
 /**
  * `useweb` 内容的进程内高度缓存。
@@ -62,14 +72,38 @@ import io.legado.app.utils.startActivity
  */
 private val exploreWebViewHeightCache = LruCache<String, Int>(99)
 
-/**
- * `<useweb>` 网页内容。
- *
- * Compose 侧只负责"给多高、什么时候回收"：WebView 由 [WebViewPool] 池化提供，
- * 页面脚本注入、JS 桥、URL 拦截、高度测量都沿用原 View 实现的行为。
- * 与 View 版的唯一差异是高度拟合时机——这里高度由 Compose 状态驱动（[fitInlineContent] 立即取真实高度），
- * 不再用动画逐帧改 View 的 layoutParams。
- */
+/** 发现页单独添加的书源缓存桥，随该容器释放，不改其它内联网页的注入协议。 */
+internal val nameSourceCache by lazy { "s$nameCache" }
+
+private data class PreparedWebContent(val html: String, val injection: String, val layoutKey: String)
+
+/** 签名和脚本库可能包含大量文本或需要读磁盘，在 IO 线程拼装一次供首屏和后续注入共用。 */
+private fun prepareExploreWebContent(
+    payload: String,
+    source: BookSource,
+    infoMap: Map<String, String>,
+): PreparedWebContent? {
+    val end = payload.lastIndexOf('<')
+    if (end < HTML_KIND_USE_WEB.length) return null
+    val html = payload.substring(HTML_KIND_USE_WEB.length, end)
+    val stateKey = buildExploreUseWebStateKey(source, html, infoMap)
+    val page = infoMap["page"]?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+    val injection = buildString {
+        appendLine("try{var globalCache=$nameCache,sourceCache=$nameSourceCache;}catch(e){}")
+        appendLine(buildUseWebInjection(source))
+        append(buildExploreUseWebPageInjection(stateKey, page))
+    }
+    return PreparedWebContent(
+        wrapExploreUseWebHtml(html, injection), injection, buildExploreUseWebLayoutKey(stateKey, page),
+    )
+}
+
+// 预热、首次创建的分帧等待都可能跨过 onPause；暂停时不能再创建或加载新页。
+private suspend fun Lifecycle.awaitResumed() {
+    currentStateFlow.first { it == Lifecycle.State.RESUMED }
+}
+
+/** 由 Compose 控制外层可见高度，WebView 保持实测的内容高度，避免两套布局动画互相覆盖。 */
 @Composable
 internal fun ExploreUseWebContent(
     modifier: Modifier,
@@ -77,141 +111,109 @@ internal fun ExploreUseWebContent(
     sourceUrl: String,
     controller: ExploreKindsController,
 ) {
-    val endIndex = payload.lastIndexOf('<')
-    if (endIndex < HTML_KIND_USE_WEB.length) return
-    val useWebHtml = payload.substring(HTML_KIND_USE_WEB.length, endIndex)
-    val bookSource by produceState<BookSource?>(initialValue = null, key1 = sourceUrl) {
-        value = controller.source(sourceUrl)
-    }
-    val source = bookSource ?: return
     val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val density = LocalDensity.current
-    val loadingHeightPx = with(density) { AppDimens.exploreWebLoadingHeight.roundToPx() }
-    val infoMap = remember(sourceUrl, controller) { controller.infoMap(sourceUrl) }
-    val initialPage = remember(sourceUrl, useWebHtml) {
-        infoMap["page"]?.toIntOrNull()?.coerceAtLeast(1) ?: 1
-    }
-    val pageStateKey = remember(sourceUrl, useWebHtml) {
-        buildExploreUseWebStateKey(source, useWebHtml, infoMap)
-    }
-    val pageLayoutKey = remember(pageStateKey, initialPage) {
-        buildExploreUseWebLayoutKey(pageStateKey, initialPage)
-    }
-    val cachedHeight = remember(pageLayoutKey) {
-        exploreWebViewHeightCache[pageLayoutKey]?.takeIf { it > 1 }
-    }
-    var webViewHeightPx by remember(pageLayoutKey) {
-        mutableIntStateOf(cachedHeight ?: loadingHeightPx)
-    }
-    val container = remember(pageLayoutKey, context) {
-        FrameLayout(context).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-            )
+    val loadingHeight = with(density) { AppDimens.exploreWebLoadingHeight.roundToPx() }
+    key(context, lifecycle, controller, payload, sourceUrl, loadingHeight) {
+        val container = remember { FrameLayout(context) }
+        val height = remember { Animatable(loadingHeight.toFloat()) }
+        AndroidView(
+            modifier = modifier.fillMaxWidth().height(with(density) { height.value.toDp() }),
+            factory = { container },
+            onReset = null,
+            onRelease = { controller.releaseWebView(it) },
+        )
+        // 高度动画需要组合提供的帧时钟；离开组合时同时取消准备、分帧等待和动画。
+        LaunchedEffect(container) {
+            val loading = createLoadingIndicator(context, loadingHeight)
+            container.addView(loading)
+            try {
+                val source = controller.source(sourceUrl)
+                val content = source?.let {
+                    withContext(IO) {
+                        prepareExploreWebContent(payload, it, controller.infoMap(sourceUrl).snapshot())
+                    }
+                }
+                if (source == null || content == null) {
+                    height.snapTo(0f)
+                    return@LaunchedEffect
+                }
+                var target = exploreWebViewHeightCache[content.layoutKey]?.takeIf { it > 1 } ?: loadingHeight
+                height.snapTo(target.toFloat())
+                ExploreWebViewStartup.awaitReady()
+                lifecycle.awaitResumed()
+                ensureActive()
+                val pooled = WebViewPool.acquire(context, Scope.INLINE)
+                val view = pooled.realWebView
+                var transition: Job? = null
+                fun resize(firstDraw: Boolean) {
+                    if (!controller.ownsWebView(container, view)) return
+                    val measured = view.layoutParams?.height ?: return
+                    if (measured <= 1) return
+                    exploreWebViewHeightCache.put(content.layoutKey, measured)
+                    if (measured == target) return
+                    target = measured
+                    transition?.cancel()
+                    transition = launch {
+                        if (abs(height.value - measured) < 50f) {
+                            height.snapTo(measured.toFloat())
+                        } else {
+                            if (firstDraw) ExploreWebViewStartup.awaitFirstDraw(view)
+                            if (controller.ownsWebView(container, view)) {
+                                height.animateTo(measured.toFloat(), tween(durationMillis = 200))
+                            }
+                        }
+                    }
+                }
+                // 新实例在挂载前就登记所有权。等待下一帧时折叠/换源也能完整归还。
+                controller.attachWebView(container, pooled) { resize(false) }
+                if (pooled.lastUseTime == 0L) {
+                    ExploreWebViewStartup.awaitLoadFrame()
+                    lifecycle.awaitResumed()
+                    ensureActive()
+                    if (!controller.ownsWebView(container, view)) return@LaunchedEffect
+                }
+                bindExploreWebView(container, view, source, content, target, loading, ::resize)
+                awaitCancellation()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.put("发现网页加载失败", e)
+                height.snapTo(0f)
+            } finally {
+                controller.releaseWebView(container)
+                container.removeView(loading)
+            }
         }
     }
-    var pooledWebView by remember(pageLayoutKey) { mutableStateOf<PooledWebView?>(null) }
-
-    LaunchedEffect(pageLayoutKey) {
-        val pooled = createExploreWebHost(
-            container = container,
-            context = context,
-            activity = context as? AppCompatActivity,
-            useWebHtml = useWebHtml,
-            source = source,
-            pageStateKey = pageStateKey,
-            initialPage = initialPage,
-            initialHeightPx = cachedHeight ?: loadingHeightPx,
-            pageLayoutKey = pageLayoutKey,
-            onHeightMeasured = { heightPx ->
-                exploreWebViewHeightCache.put(pageLayoutKey, heightPx)
-                webViewHeightPx = heightPx
-            },
-        )
-        controller.attachWebView(pageLayoutKey, pooled)
-        pooledWebView = pooled
-    }
-
-    AndroidView(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(with(LocalDensity.current) { webViewHeightPx.toDp() }),
-        factory = { container },
-        onRelease = {
-            // 视图离开组合（折叠、滑出屏幕、页面销毁）即归还 WebView，与 View 版的回收时机一致
-            controller.releaseWebView(pageLayoutKey)
-            pooledWebView = null
-        },
-    )
 }
 
-/**
- * 创建并加载 useweb 宿主：池化 WebView + 加载占位 + 脚本注入 + 高度测量。
- *
- * 对齐原 `ExploreAdapter.bindExploreWebView`。
- */
 @SuppressLint("SetJavaScriptEnabled")
-private fun createExploreWebHost(
+private fun bindExploreWebView(
     container: FrameLayout,
-    context: Context,
-    activity: AppCompatActivity?,
-    useWebHtml: String,
+    webView: WebView,
     source: BookSource,
-    pageStateKey: String,
-    pageLayoutKey: String,
-    initialPage: Int,
-    initialHeightPx: Int,
-    onHeightMeasured: (Int) -> Unit,
-): PooledWebView {
-    val pageJs = buildExploreUseWebPageInjection(pageStateKey, initialPage)
-    val html = wrapExploreUseWebHtml(useWebHtml, source, pageJs)
-    val pooledWebView = WebViewPool.acquire(context, Scope.INLINE)
-    val webView = pooledWebView.realWebView
-    webView.onResume()
-    prepareForInlineContent(webView, initialHeightPx)
-    // 底栏玻璃会对整个内容区重复采样，WebView 需要稳定的硬件图层才不会频闪
-    applyExploreUseWebLayerType(webView)
-    val generation = currentInlineContentGeneration(webView)
-    val loadingIndicator = createLoadingIndicator(context, initialHeightPx)
-    container.removeAllViews()
-    container.addView(loadingIndicator)
+    content: PreparedWebContent,
+    initialHeight: Int,
+    loading: ProgressBar,
+    onHeightMeasured: (Boolean) -> Unit,
+) {
+    val activity = container.activity
+    prepareForInlineContent(webView, initialHeight)
+    WebViewPool.applyInlineContentHardwareLayer(webView)
     webView.visibility = View.INVISIBLE
     webView.webViewClient = ExploreInlineWebViewClient(
-        container = container,
-        activity = activity,
-        source = source,
-        pageJs = pageJs,
-        pageLayoutKey = pageLayoutKey,
-        loadingIndicator = loadingIndicator,
-        generation = generation,
-        onHeightMeasured = onHeightMeasured,
+        container, activity, content.injection, loading, currentInlineContentGeneration(webView), onHeightMeasured,
     )
-    installInlineContentRefitOnTouch(webView) {
-        applyExploreUseWebLayerType(webView)
-        syncExploreWebHeight(webView, onHeightMeasured)
-        container.requestLayout()
-    }
+    installInlineContentRefitOnTouch(webView) { onHeightMeasured(false) }
     webView.addJavascriptInterface(WebCacheManager, nameCache)
-    webView.addJavascriptInterface(source as BaseSource, nameSource)
+    webView.addJavascriptInterface(ExploreSourceCache(source.getKey()), nameSourceCache)
+    webView.addJavascriptInterface(source, nameSource)
     webView.addJavascriptInterface(WebJsExtensions(source, activity, webView), nameJava)
     container.addView(webView)
     val baseUrl = source.bookSourceUrl.takeIf { it.startsWith("http", true) }
-    webView.loadDataWithBaseURL(baseUrl, html, "text/html", "utf-8", baseUrl)
-    return pooledWebView
-}
-
-/** 给 useweb 的 WebView 套上稳定图层，避免底栏玻璃采样时频闪（详见 [WebViewPool.applyInlineContentHardwareLayer]） */
-private fun applyExploreUseWebLayerType(webView: WebView) {
-    WebViewPool.applyInlineContentHardwareLayer(webView)
-}
-
-/** 把 WebView 当前拟合出的高度同步给 Compose（高度由 Compose 决定，View 侧只负责测量） */
-private fun syncExploreWebHeight(webView: WebView, onHeightMeasured: (Int) -> Unit) {
-    val height = webView.layoutParams?.height ?: 0
-    if (height > 1) {
-        onHeightMeasured(height)
-    }
+    webView.loadDataWithBaseURL(baseUrl, content.html, "text/html", "utf-8", baseUrl)
 }
 
 private fun createLoadingIndicator(context: Context, heightPx: Int): ProgressBar = ProgressBar(context).apply {
@@ -223,34 +225,20 @@ private fun createLoadingIndicator(context: Context, heightPx: Int): ProgressBar
     indeterminateTintList = ColorStateList.valueOf(context.accentColor)
 }
 
-/**
- * 内联网页的 WebViewClient：对齐原 `ExploreAdapter.ExploreHtmlWebViewClient`，
- * 只把"高度写进 View 布局参数"换成"高度回抛给 Compose"。
- */
+/** 回调必须同时属于当前代次和当前宿主，池内复用的 WebView 不接收前一页的状态。 */
 private class ExploreInlineWebViewClient(
     private val container: FrameLayout,
     private val activity: AppCompatActivity?,
-    private val source: BaseSource?,
-    private val pageJs: String,
-    private val pageLayoutKey: String,
+    private val jsStr: String,
     private val loadingIndicator: ProgressBar,
-    /** 创建时捕获的内联内容代次：WebView 被回收/复用后，过期的注入与高度回调直接丢弃 */
     private val generation: Long,
-    private val onHeightMeasured: (Int) -> Unit,
+    private val onHeightMeasured: (Boolean) -> Unit,
 ) : WebViewClient() {
-
-    private val jsStr = buildString {
-        append(buildUseWebInjection(source))
-        if (pageJs.isNotBlank()) {
-            append('\n')
-            append(pageJs)
-        }
-    }
-
-    /** 当前 WebView 是否仍是本客户端所属的那一代内容（池化复用/回收后即为 false） */
-    private fun isCurrent(webView: WebView): Boolean = currentInlineContentGeneration(webView) == generation
+    private fun isCurrent(webView: WebView): Boolean =
+        currentInlineContentGeneration(webView) == generation && webView.parent === container
 
     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+        if (view == null || !isCurrent(view)) return true
         request?.let {
             val uri = it.url
             return when (uri.scheme) {
@@ -285,11 +273,12 @@ private class ExploreInlineWebViewClient(
 
     private fun cacheMeasuredHeight(webView: WebView) {
         if (!isCurrent(webView)) return
-        applyExploreUseWebLayerType(webView)
-        syncExploreWebHeight(webView, onHeightMeasured)
-        loadingIndicator.visibility = View.GONE
-        webView.visibility = View.VISIBLE
-        container.requestLayout()
+        val firstDraw = webView.visibility != View.VISIBLE
+        if (firstDraw) {
+            loadingIndicator.visibility = View.GONE
+            webView.visibility = View.VISIBLE
+        }
+        onHeightMeasured(firstDraw)
     }
 
     private fun fitAndCacheHeight(webView: WebView, delayed: Boolean) {
@@ -325,7 +314,7 @@ private class ExploreInlineWebViewClient(
 private fun buildExploreUseWebStateKey(
     source: BookSource?,
     html: String,
-    infoMap: InfoMap? = null,
+    infoMap: Map<String, String>,
 ): String {
     val contextSignature = buildExploreUseWebContextSignature(infoMap)
     return buildString {
@@ -341,8 +330,8 @@ private fun buildExploreUseWebStateKey(
 private fun buildExploreUseWebLayoutKey(stateKey: String, page: Int): String = "${stateKey}_layout_${page.coerceAtLeast(1)}"
 
 /** 上下文签名：排除 `page` 字段后对 infoMap 签名，用于判断"同一份内容的不同上下文" */
-private fun buildExploreUseWebContextSignature(infoMap: InfoMap?): String {
-    if (infoMap == null || infoMap.isEmpty()) return "default"
+private fun buildExploreUseWebContextSignature(infoMap: Map<String, String>): String {
+    if (infoMap.isEmpty()) return "default"
     val normalizedContext = infoMap.entries
         .asSequence()
         .filter { (key, _) -> !key.equals("page", ignoreCase = true) }
@@ -418,25 +407,12 @@ private fun buildExploreUseWebPageInjection(pageKey: String, initialPage: Int): 
  *
  * 透明背景是必须的——发现页的壁纸由主界面承载，WebView 自己画白底会盖住壁纸。
  */
-private fun wrapExploreUseWebHtml(html: String, source: BookSource?, pageJs: String): String {
+private fun wrapExploreUseWebHtml(html: String, injection: String): String {
     val inlineStyle = """
         <style>
         html,body{background:transparent;}
         </style>
     """.trimIndent()
-    val injection = buildString {
-        val baseJs = buildUseWebInjection(source).trim()
-        if (baseJs.isNotEmpty()) {
-            append(baseJs)
-        }
-        if (pageJs.isNotBlank()) {
-            if (isNotEmpty()) append('\n')
-            append(pageJs.trim())
-        }
-    }
-    if (injection.isBlank()) {
-        return "$inlineStyle\n$html"
-    }
     val safeInjection = Regex("(?i)</script>").replace(injection, "<\\\\/script>")
     return "$inlineStyle\n<script>\n$safeInjection\n</script>\n$html"
 }

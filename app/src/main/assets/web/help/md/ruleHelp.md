@@ -542,14 +542,14 @@ result = `<img src = "${url}">`;
 
 - 发现页 useweb
 
-> `发现地址规则（url）` 可以填写一段 `<js>...</js>`，最后返回包含 `<useweb>...</useweb>` 的字符串。\
+> 新旧版发现均支持直接填写 `<useweb>...</useweb>`，也可以用 `@js:` 或 `<js>...</js>` 返回网页字符串。JSON 分类用 `type: "html"`，网页可放在 `url`、`title` 或由 `viewName` 脚本返回。新版发现中，纯网页源独占内容区；同时有普通分类时，网页显示在书单上方。\
 > 这种写法适合把多个排行、专区、标签筛选做成一个自定义发现入口页。\
 > 普通分类列表建议直接写发现 url 或发现 url JSON，会更简单。
 
 > `<useweb>` 只是入口页面；按钮打开的列表仍然使用本书源的发现规则解析，所以列表规则、书名、作者、封面、详情页规则照常填写。\
 > 按钮通常调用 `java.open("explore", url, title)`：`explore` 表示打开发现列表，`url` 是要解析的列表地址，`title` 是打开后的页面标题。\
-> 列表地址需要分页时保留 `{{page}}` 占位，例如 `网址+{{page}}`。中文、标签等参数建议用 `encodeURIComponent()` 编码。\
-> `source.key` 可用于获取当前书源地址。页面会自动注入 `java`、`source`、`cache` 和当前源的 `jsLib`，可以用来保存筛选状态、读取源变量或复用函数。
+> 列表地址需要分页时保留 `{{page}}` 占位。也可以传入 `?page=7` 之类的数字查询参数，从第 7 页开始，后续由原生列表翻页。路径里的固定数字不会自动改写。\
+> 网页注入 `java`、`source`、`cache` 和当前源的 `jsLib`。发现网页和生成分类的脚本还可使用 `globalCache`（原有全局 `cache`）与 `sourceCache`（按书源区分）。例如 `sourceCache.put("filter", "热门")`、`sourceCache.get("filter")`；仅需进程内记忆时使用 `putMemory`、`getFromMemory`。网页自身的 `window.page` 与原生书单的 `{{page}}` 分开管理。
 
 > 模板：填入`发现地址规则（url）`，修改 `items` 中的标题和地址即可。
 
@@ -565,7 +565,7 @@ var items = [
   ["热门", "/{{page}}"],
   ["推荐", "/{{page}}"]
 ];
-//自行拼接{{page}}固定会自动跳页
+// 地址里的 {{page}} 留给原生书单，每次翻页时自动代入
 var html = `
 <useweb>
 <!doctype html>
@@ -595,7 +595,7 @@ var html = `
     var baseUrl = "${base}";
     var items = ${JSON.stringify(items)};
     function openExplore(path, title) {
-      var url = path.replace("{{page}}", "1");
+      var url = path; // 保留 {{page}}，交给原生书单按请求页码替换
       if (!/^https?:\\/\\//.test(url)) {
         url = baseUrl + url;
       }

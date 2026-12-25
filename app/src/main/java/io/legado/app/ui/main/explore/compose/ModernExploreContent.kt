@@ -24,11 +24,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -51,6 +53,7 @@ import io.legado.app.ui.theme.AppDimens
 import io.legado.app.ui.theme.pageTopBarBackground
 import io.legado.app.ui.theme.pageTopBarColors
 import io.legado.app.ui.widget.components.ModernTagBar
+import io.legado.app.ui.widget.components.navigationBarBottomInset
 import io.legado.app.ui.widget.components.dialog.AppSearchableChoiceDialog
 import io.legado.app.ui.widget.components.dialog.AppTagGridDialog
 import io.legado.app.ui.widget.components.BlockProgressChip
@@ -178,6 +181,25 @@ fun ModernExploreContent(
     val tagModel = remember(kindsState.kinds, allLabel, otherLabel) {
         buildModernTagItems(kindsState.kinds, allLabel, otherLabel)
     }
+    val htmlKinds = remember(kindsState.kinds) {
+        kindsState.kinds.filter { it.type == ExploreKind.Type.html }
+    }
+    val htmlHeader: (@Composable () -> Unit)? = if (htmlKinds.isEmpty() || selectedSourceUrl == null) {
+        null
+    } else {
+        {
+            Column(Modifier.fillMaxWidth().padding(horizontal = AppDimens.exploreKindsHorizontalPadding)) {
+                htmlKinds.forEach { kind ->
+                    ExploreHtmlContent(
+                        kind = kind,
+                        sourceUrl = selectedSourceUrl,
+                        controller = kindsController,
+                        onShowPhoto = actions.onShowPhoto,
+                    )
+                }
+            }
+        }
+    }
     val allItems = tagModel.items
     // 分组条同样只列有可加载分类的分组：select/text/button/toggle 只进「发现页管理」表单，
     // 它们在第一个分组标题之前也会带上「其它」，但那个「其它」切进去什么都没有（哔哩哔哩源
@@ -264,17 +286,28 @@ fun ModernExploreContent(
                 .fillMaxWidth()
                 .weight(1f),
         ) {
-            ExploreShowListContent(
-                controller = controller,
-                onShowBookInfo = actions.onShowBookInfo,
-                onBookLongClick = { book ->
-                    sheetBook = book
-                    sheetShelfState = controller.getBookShelfState(book)
-                    showBookSheet = true
-                },
-                bottomPaddingPx = bottomPaddingPx,
-            )
-            if (showBlockProgress && controller.blockedCount > 0) {
+            if (htmlHeader != null && allItems.none { it.isLoadableTag() }) {
+                // 纯网页源没有原生书单；不让空态或自动翻页占住网页。
+                val bottomInset = maxOf(navigationBarBottomInset, with(LocalDensity.current) { bottomPaddingPx.toDp() })
+                key(selectedSourceUrl) {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = bottomInset)) {
+                        htmlHeader()
+                    }
+                }
+            } else {
+                ExploreShowListContent(
+                    controller = controller,
+                    onShowBookInfo = actions.onShowBookInfo,
+                    onBookLongClick = { book ->
+                        sheetBook = book
+                        sheetShelfState = controller.getBookShelfState(book)
+                        showBookSheet = true
+                    },
+                    bottomPaddingPx = bottomPaddingPx,
+                    htmlHeader = htmlHeader,
+                )
+            }
+            if (showBlockProgress && controller.blockedCount > 0 && (htmlHeader == null || tagItems.isNotEmpty())) {
                 BlockProgressChip(
                     blockedCount = controller.blockedCount,
                     onClick = actions.onShowBlockRuleClick,
@@ -642,6 +675,8 @@ private fun buildModernTagItems(
     val groupHeaders = mutableListOf<ModernTagItem>()
     val result = mutableListOf<ModernTagItem>()
     kinds.forEach { kind ->
+        // 整行的网页不能当作分组标题，否则原始 HTML 会出现在标签栏。
+        if (kind.type == ExploreKind.Type.html) return@forEach
         val action = kind.action?.takeIf { it.isNotBlank() }
         val url = kind.url?.takeIf { it.isNotBlank() }
         val isSelect = kind.type == ExploreKind.Type.select

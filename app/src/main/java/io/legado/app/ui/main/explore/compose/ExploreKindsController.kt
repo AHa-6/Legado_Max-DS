@@ -1,5 +1,7 @@
 package io.legado.app.ui.main.explore.compose
 
+import android.webkit.WebView
+import android.widget.FrameLayout
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.mutableStateMapOf
 import com.script.rhino.runScriptWithContext
@@ -7,6 +9,7 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.rule.ExploreKind
+import io.legado.app.help.source.bindExploreCaches
 import io.legado.app.help.source.clearExploreKindsCache
 import io.legado.app.help.source.exploreInfoMapList
 import io.legado.app.help.source.exploreKinds
@@ -18,6 +21,7 @@ import io.legado.app.help.webView.WebJsExtensions.Companion.nameSource
 import io.legado.app.help.webView.WebViewPool
 import io.legado.app.ui.login.SourceLoginJsExtensions
 import io.legado.app.utils.InfoMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.launch
@@ -45,8 +49,9 @@ class ExploreKindsController(
     /** [SourceLoginJsExtensions] 内部只弱引用 callback，这里强持有防止被 GC */
     private val jsExtensionCallbacks = HashMap<String, SourceLoginJsExtensions.Callback>()
 
-    /** 键为"书源 URL + 内容签名"，见 [attachWebView] */
-    private val activeWebViews = linkedMapOf<String, PooledWebView>()
+    // 布局缓存键可相同（同一源里有两块相同 HTML），但每个容器必须独占自己的实例。
+    private class ActiveWebView(val pooled: PooledWebView, val onRefit: () -> Unit)
+    private val activeWebViews = linkedMapOf<FrameLayout, ActiveWebView>()
 
     /** 每个书源的"重建分类"信号：长按菜单刷新与登录后的规则回调都会用到 */
     private val refreshTicks = mutableStateMapOf<String, Int>()
@@ -110,8 +115,8 @@ class ExploreKindsController(
         jsExtensionCallbacks.clear()
         cached.forEach { (url, oldSource) ->
             val newSource = withContext(IO) { appDb.bookSourceDao.getBookSource(url) }
-            // 只认发现配置变化：无关书源改了其它字段不会误刷当前展示源
-            if (oldSource?.exploreUrl != newSource?.exploreUrl) {
+            // 发现网页还依赖 jsLib；无关字段的变化不重刷
+            if (oldSource?.exploreUrl != newSource?.exploreUrl || oldSource?.jsLib != newSource?.jsLib) {
                 requestRefresh(url)
             }
         }
@@ -153,10 +158,12 @@ class ExploreKindsController(
             runCatching {
                 runScriptWithContext {
                     source.evalJS(jsStr) {
+                        bindExploreCaches(sourceUrl)
                         put("infoMap", infoMap(sourceUrl))
                     }.toString()
                 }
             }.onFailure {
+                if (it is CancellationException) throw it
                 AppLog.put(source.getTag() + " exploreUi err:" + (it.localizedMessage ?: it.toString()), it)
             }
         }
@@ -176,10 +183,13 @@ class ExploreKindsController(
                 val infoMap = infoMap(sourceUrl)
                 runScriptWithContext {
                     source.evalJS(jsStr) {
+                        bindExploreCaches(sourceUrl)
                         put("java", java)
                         put("infoMap", infoMap)
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 AppLog.put("ExploreUI Button $name JavaScript error", e)
             } finally {
@@ -236,25 +246,31 @@ class ExploreKindsController(
 
     // ── 内联 WebView 生命周期 ──
 
-    fun attachWebView(key: String, pooledWebView: PooledWebView) {
-        activeWebViews[key] = pooledWebView
+    internal fun attachWebView(container: FrameLayout, pooled: PooledWebView, onRefit: () -> Unit) {
+        releaseWebView(container)
+        activeWebViews[container] = ActiveWebView(pooled, onRefit)
     }
 
-    fun releaseWebView(key: String) {
-        activeWebViews.remove(key)?.let(::releasePooledWebView)
+    internal fun ownsWebView(container: FrameLayout, view: WebView): Boolean =
+        activeWebViews[container]?.pooled?.realWebView === view
+
+    internal fun releaseWebView(container: FrameLayout) {
+        activeWebViews.remove(container)?.pooled?.let(::releasePooledWebView)
     }
 
     fun pauseWebViews() {
-        activeWebViews.values.forEach { it.realWebView.onPause() }
+        activeWebViews.values.forEach { it.pooled.realWebView.onPause() }
         saveInfoMaps()
     }
 
     fun resumeWebViews() {
-        activeWebViews.values.forEach { pooledWebView ->
-            val webView = pooledWebView.realWebView
+        activeWebViews.values.forEach { entry ->
+            val webView = entry.pooled.realWebView
             webView.onResume()
-            // 回到前台/视图重建可能丢掉 useweb 的稳定图层，底栏玻璃再采样时会频闪，这里补一次
-            WebViewPool.applyInlineContentHardwareLayer(webView)
+            if (webView.isAttachedToWindow && webView.isShown) {
+                WebViewPool.applyInlineContentHardwareLayer(webView)
+                WebViewPool.scheduleInlineContentFit(webView, entry.onRefit, longArrayOf(220L, 460L))
+            }
         }
     }
 
@@ -271,6 +287,7 @@ class ExploreKindsController(
     private fun releasePooledWebView(pooledWebView: PooledWebView) {
         pooledWebView.realWebView.apply {
             removeJavascriptInterface(nameCache)
+            removeJavascriptInterface(nameSourceCache)
             removeJavascriptInterface(nameSource)
             removeJavascriptInterface(nameJava)
         }

@@ -19,6 +19,7 @@ import io.legado.app.model.VideoPlay
 import io.legado.app.model.analyzeRule.AnalyzeRule
 import io.legado.app.model.analyzeRule.AnalyzeRule.Companion.setChapter
 import io.legado.app.ui.association.AddToBookshelfDialog
+import io.legado.app.ui.book.explore.ExplorePageRequest
 import io.legado.app.ui.book.explore.ExploreShowActivity
 import io.legado.app.ui.book.search.SearchActivity
 import io.legado.app.ui.login.SourceLoginActivity
@@ -231,11 +232,13 @@ open class RssJsExtensions(
                         appDb.bookSourceDao.getBookSource(o)
                     } ?: (source as? BookSource) ?: return@launch
                     val sourceUrl = toSource.bookSourceUrl
+                    val request = ExplorePageRequest.fromWebOpen(url)
                     withContext(Main) {
                         activity.startActivity<ExploreShowActivity> {
                             putExtra("exploreName", title)
                             putExtra("sourceUrl", sourceUrl)
-                            putExtra("exploreUrl", url)
+                            putExtra("exploreUrl", request.url)
+                            putExtra(ExplorePageRequest.EXTRA_INITIAL_PAGE, request.initialPage)
                         }
                     }
                 }

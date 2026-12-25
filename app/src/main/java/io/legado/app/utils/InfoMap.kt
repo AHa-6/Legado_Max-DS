@@ -2,19 +2,25 @@ package io.legado.app.utils
 
 import androidx.annotation.Keep
 import io.legado.app.help.CacheManager
+import java.util.Collections
 
 /**
  * 发现按钮信息
  */
 @Keep
 class InfoMap(val sourceUrl: String): MutableMap<String, String> {
+    @Volatile
     private var actualMap: MutableMap<String, String>
     var needSave = false
     private var saveTime = 0
+    var hasPersisted: Boolean
+        private set
 
     init {
         val cache = CacheManager.get("infoMap_${sourceUrl}")
-        actualMap = GSON.fromJsonObject<MutableMap<String, String>>(cache).getOrNull() ?: mutableMapOf()
+        val restored = GSON.fromJsonObject<MutableMap<String, String>>(cache).getOrNull()
+        hasPersisted = restored != null
+        actualMap = Collections.synchronizedMap(restored ?: mutableMapOf())
     }
 
     /**
@@ -26,9 +32,16 @@ class InfoMap(val sourceUrl: String): MutableMap<String, String> {
         saveTime = time
     }
 
+    /** 后台签名和持久化只遍历副本，避免与 UI 筛选、分类脚本的写入交错。 */
+    internal fun snapshot(): Map<String, String> {
+        val map = actualMap
+        return synchronized(map) { map.toMap() }
+    }
+
     fun saveNow() {
-        val json = GSON.toJson(actualMap)
+        val json = GSON.toJson(snapshot())
         CacheManager.put("infoMap_${sourceUrl}", json, saveTime)
+        hasPersisted = true
         needSave = false
     }
 
@@ -37,7 +50,7 @@ class InfoMap(val sourceUrl: String): MutableMap<String, String> {
     }
 
     fun set(value: Map<String, String>) {
-        actualMap = value.toMutableMap()
+        actualMap = Collections.synchronizedMap(value.toMutableMap())
     }
 
     override fun get(key: String) = actualMap[key]

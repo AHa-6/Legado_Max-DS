@@ -20,7 +20,10 @@ val exploreInfoMapList = LruCache<String, InfoMap>(99)
  * 容量上限由 [exploreInfoMapList] 兜底，调用方不需要自己判断是否已存在。
  */
 fun obtainExploreInfoMap(sourceUrl: String): InfoMap {
-    return exploreInfoMapList[sourceUrl] ?: InfoMap(sourceUrl).also {
-        exploreInfoMapList.put(sourceUrl, it)
+    exploreInfoMapList[sourceUrl]?.let { return it }
+    // 网页准备与首屏书单可能同时取同一个源。读库不占锁，发布时只保留一份可写对象。
+    val restored = InfoMap(sourceUrl)
+    return synchronized(exploreInfoMapList) {
+        exploreInfoMapList[sourceUrl] ?: restored.also { exploreInfoMapList.put(sourceUrl, it) }
     }
 }
