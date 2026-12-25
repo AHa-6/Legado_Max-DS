@@ -2,7 +2,13 @@ package io.legado.app.ui.widget.text
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.graphics.Path
+import android.graphics.Region
+import android.text.Spannable
+import android.text.Spanned
+import android.text.method.ArrowKeyMovementMethod
 import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
 import android.util.AttributeSet
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -81,7 +87,87 @@ class ScrollTextView(context: Context, attrs: AttributeSet?) :
         mTouchSlop = vc.scaledTouchSlop
         mMinFlingVelocity = vc.scaledMinimumFlingVelocity
         mMaxFlingVelocity = vc.scaledMaximumFlingVelocity
-        movementMethod = LinkMovementMethod.getInstance()
+        // LinkMovementMethod 会在普通文字按下时移除选区，早于系统收起手柄。
+        movementMethod = if (isTextSelectable) {
+            ArrowKeyMovementMethod.getInstance()
+        } else {
+            LinkMovementMethod.getInstance()
+        }
+    }
+
+    private class ImageAction(val onLongClick: () -> Unit, val onClick: (() -> Unit)?)
+    private data class SpanTarget(val link: ClickableSpan?, val image: ImageAction?)
+
+    private var pressedTarget: SpanTarget? = null
+    private var pressX = 0f
+    private var pressY = 0f
+    private var lastImageClick = 0L
+
+    /** 把图片动作绑定到当前正文，换文档后不再沿用旧图的位置和回调。 */
+    internal fun bindImageAction(
+        position: Pair<Int, Int>,
+        onLongClick: () -> Unit,
+        onClick: (() -> Unit)? = null,
+    ) {
+        val buffer = text as? Spannable ?: return
+        val (start, end) = position
+        if (start < 0 || start >= end || end > buffer.length) return
+        buffer.setSpan(ImageAction(onLongClick, onClick), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+
+    private fun targetAt(event: MotionEvent): SpanTarget? {
+        val lines = layout ?: return null
+        val buffer = lines.text as? Spanned ?: return null
+        val x = event.x + scrollX - totalPaddingLeft
+        val y = event.y + scrollY - totalPaddingTop
+        if (y < 0 || y >= lines.height) return null
+        val line = lines.getLineForVertical(y.toInt())
+        if (x < lines.getLineLeft(line) || x >= lines.getLineRight(line)) return null
+        val offset = lines.getOffsetForHorizontal(line, x)
+        if (offset !in 0..buffer.length) return null
+
+        // 最近的光标可能落在两个 span 的交界处，只认实际点中的文字或图片。
+        fun hit(span: Any): Boolean {
+            val start = buffer.getSpanStart(span)
+            val end = buffer.getSpanEnd(span)
+            if (start < 0 || start >= end || end > buffer.length) return false
+            val path = Path()
+            lines.getSelectionPath(start, end, path)
+            val px = x.toInt()
+            val py = y.toInt()
+            return Region().setPath(path, Region(px, py, px + 1, py + 1))
+        }
+
+        val link = buffer.getSpans(offset, offset, ClickableSpan::class.java).firstOrNull(::hit)
+        val image = buffer.getSpans(offset, offset, ImageAction::class.java).firstOrNull(::hit)
+        return if (link == null && image == null) null else SpanTarget(link, image)
+    }
+
+    /** 只旁听短按，不截断系统选字、手柄和滚动所需的触摸序列。 */
+    private fun trackSpanTap(event: MotionEvent): SpanTarget? {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            pressX = event.x
+            pressY = event.y
+            pressedTarget = if (isEnabled && selectionStart == selectionEnd) targetAt(event) else null
+            return null
+        }
+        val target = pressedTarget ?: return null
+        val moved = abs(event.x - pressX) >= mTouchSlop || abs(event.y - pressY) >= mTouchSlop
+        if (event.actionMasked == MotionEvent.ACTION_MOVE && !moved && !hasSelection()) return null
+        pressedTarget = null
+        if (event.actionMasked != MotionEvent.ACTION_UP || moved || hasSelection() || !isEnabled) {
+            return null
+        }
+        if (event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout()) return null
+        return target.takeIf { it == targetAt(event) }
+    }
+
+    override fun performLongClick(): Boolean {
+        val image = pressedTarget?.image
+        pressedTarget = null
+        if (image == null || hasSelection()) return super.performLongClick()
+        image.onLongClick()
+        return true
     }
 
     // 初始化滑动距离的最大边界
@@ -97,6 +183,7 @@ class ScrollTextView(context: Context, attrs: AttributeSet?) :
         lengthAfter: Int
     ) {
         super.onTextChanged(text, start, lengthBefore, lengthAfter)
+        pressedTarget = null
         initOffsetHeight()
     }
 
@@ -151,7 +238,18 @@ class ScrollTextView(context: Context, attrs: AttributeSet?) :
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // 在系统处理按下事件前记录选区状态，避免取消选区的这一击同时打开链接。
+        val tap = if (isTextSelectable) trackSpanTap(event) else null
         val result = super.onTouchEvent(event)
+        if (tap != null && !hasSelection()) {
+            val imageClick = tap.image?.onClick
+            if (imageClick == null) {
+                tap.link?.onClick(this)
+            } else if (event.eventTime - lastImageClick > 200L) {
+                lastImageClick = event.eventTime
+                imageClick()
+            }
+        }
         //如果是需要拦截，则再拦截，这个方法会在onScrollChanged方法之后再调用一次
         if (disallowIntercept && lineCount > maxLines) {
             parent.requestDisallowInterceptTouchEvent(true)

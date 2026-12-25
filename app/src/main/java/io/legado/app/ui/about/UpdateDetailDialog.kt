@@ -1,6 +1,5 @@
 package io.legado.app.ui.about
 
-import android.text.method.LinkMovementMethod
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -161,9 +160,7 @@ private fun UpdateNotes(updateLog: String) {
         modifier = Modifier.fillMaxWidth().heightIn(max = maxHeight).padding(AppDimens.updateNotesPadding),
         factory = { ctx ->
             ScrollTextView(ctx, null).apply {
-                // 开启可选择会覆盖原有的 LinkMovementMethod。
                 setTextIsSelectable(true)
-                movementMethod = LinkMovementMethod.getInstance()
             }
         },
         update = { textView ->

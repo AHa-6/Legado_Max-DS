@@ -42,6 +42,7 @@ import androidx.viewpager.widget.ViewPager
 import io.legado.app.help.GlideImageGetter
 import io.legado.app.help.config.AppConfig
 import io.legado.app.lib.theme.TintHelper
+import io.legado.app.ui.widget.text.ScrollTextView
 import io.legado.app.utils.canvasrecorder.CanvasRecorder
 import io.legado.app.utils.canvasrecorder.record
 import splitties.systemservices.inputMethodManager
@@ -263,7 +264,15 @@ fun TextView.setHtml(html: String, imageGetter: GlideImageGetter? = null, textVi
         }
     }
     text = spanned
-    if (clickSpans.isNotEmpty()) {
+    if (this is ScrollTextView && isTextSelectable) {
+        for ((position, source, click) in clickSpans) {
+            bindImageAction(
+                position,
+                onLongClick = { imgOnLongClickListener(source) },
+                onClick = click?.let { value -> { imgOnClickListener(value) } },
+            )
+        }
+    } else if (clickSpans.isNotEmpty()) {
         movementMethod = object : android.text.method.LinkMovementMethod() {
             private var lastClickTime = 0L
             private var longClickRunnable: Runnable?= null
@@ -371,6 +380,13 @@ fun TextView.setMarkdown(markwon: Markwon, spanned: Spanned, imgOnLongClickListe
             val source = imageSpan.drawable.destination
             clickSpans.add((start to end) to source)
         }
+    }
+    if (this is ScrollTextView && isTextSelectable) {
+        markwon.setParsedMarkdown(this, processedSpanned)
+        for ((position, source) in clickSpans) {
+            bindImageAction(position, onLongClick = { imgOnLongClickListener(source) })
+        }
+        return
     }
     if (clickSpans.isNotEmpty()) {
         movementMethod = object : android.text.method.LinkMovementMethod() {
