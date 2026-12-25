@@ -193,6 +193,7 @@ object LoginUiUseWeb {
     /**
      * 生成注入到页面 `<head>` 最前的桥接脚本。
      * 不使用 `eval` / `new Function`；先把原生接口句柄读进闭包变量再 `delete` 全局属性。
+     * 尺寸通过闭包内的 `bridge.reportLayout` 上报，不给 `window.loginUI` 增加页面可调用的方法。
      */
     fun buildBridgeScript(bridgeName: String, callbackName: String): String {
         val bridgeJs = GSON.toJson(bridgeName)
@@ -269,8 +270,29 @@ object LoginUiUseWeb {
             return invoke('close', {});
         }
     };
+    $LOGIN_USE_WEB_LAYOUT_JS
 })();
 """.trimIndent()
+    }
+
+    /** 保留 CSS 尺寸，窗口或键盘改变布局后按 WebView 实测宽度重新换算，不缓存裁剪后的高度。 */
+    internal class ContentSize(private val height: Double, private val width: Double) {
+        val isValid = height.isFinite() && height in 1.0..1_000_000.0 && width.isFinite() && width > 0
+
+        fun heightPx(viewWidth: Int): Int? {
+            if (!isValid || viewWidth <= 0) return null
+            return kotlin.math.ceil(height * viewWidth / width).toInt().coerceAtLeast(1)
+        }
+    }
+
+    /** 只提供登录页默认样式；后面的书源 CSS 和行内配色仍可覆盖。 */
+    private fun buildThemeCss(palette: LoginUseWebPalette): String = with(palette) {
+        """
+            :root{--login-bg:$bg;--login-text:$text;--login-muted:$muted;--login-accent:$accent;
+                --login-on-accent:$onAccent;--login-field-bg:$fieldBg;--login-border:$border}
+            html{color-scheme:$scheme;background:var(--login-bg);color:var(--login-text)}
+            body{margin:0;padding:12px 24px 24px;box-sizing:border-box;font:16px/1.5 sans-serif;overflow-wrap:anywhere}
+        """.trimIndent()
     }
 
     /**
@@ -290,9 +312,64 @@ object LoginUiUseWeb {
         return "window[$callbackJs] && window[$callbackJs]($idJs, $success, $payloadJs);"
     }
 
-    /** 把桥接脚本放到 `<head>` 首行（早于页面 CSP meta 与页面脚本） */
-    fun injectBridgeIntoHtml(html: String, bridgeScript: String): String {
-        val tag = "<script>\n${bridgeScript.escapeForInlineHtmlScript()}\n</script>\n"
+    /** 在桥闭包内合并同一帧的变化。body 已含内边距，只有内容边界才需要另加底部留白。 */
+    private const val LOGIN_USE_WEB_LAYOUT_JS = """
+    if (typeof document === 'undefined' || !bridge || typeof bridge.reportLayout !== 'function') return;
+    var layoutQueued = false, lastHeight = -1, lastWidth = -1;
+    function scheduleLayout() {
+        if (layoutQueued) return;
+        layoutQueued = true;
+        window.requestAnimationFrame(function() {
+            layoutQueued = false;
+            var body = document.body;
+            if (!body) return;
+            var box = body.getBoundingClientRect();
+            var height = box.height;
+            try {
+                var range = document.createRange();
+                range.selectNodeContents(body);
+                var padding = parseFloat(window.getComputedStyle(body).paddingBottom) || 0;
+                height = Math.max(height, range.getBoundingClientRect().bottom - box.top + padding);
+            } catch (e) {}
+            height = Math.ceil(height);
+            var width = window.innerWidth;
+            if (!(height > 0) || !(width > 0) || (height === lastHeight && width === lastWidth)) return;
+            try {
+                bridge.reportLayout(height, width);
+                lastHeight = height;
+                lastWidth = width;
+            } catch (e) {}
+        });
+    }
+    function bindLayoutWatchers() {
+        if (!document.body) return;
+        if (window.ResizeObserver) new window.ResizeObserver(scheduleLayout).observe(document.body);
+        if (window.MutationObserver) {
+            new window.MutationObserver(scheduleLayout).observe(document.body, {
+                subtree: true, childList: true, characterData: true, attributes: true
+            });
+        }
+        scheduleLayout();
+        if (document.fonts && document.fonts.ready) document.fonts.ready.then(scheduleLayout);
+        window.setTimeout(scheduleLayout, 120);
+        window.setTimeout(scheduleLayout, 400);
+        window.setTimeout(scheduleLayout, 1000);
+    }
+    if (document.readyState === 'loading') {
+        window.addEventListener('DOMContentLoaded', bindLayoutWatchers);
+    } else {
+        bindLayoutWatchers();
+    }
+    window.addEventListener('resize', scheduleLayout);
+    window.addEventListener('load', scheduleLayout);
+"""
+
+    /** 桥和主题放在书源的样式、脚本之前；页面明确指定的 data-theme 不改写。 */
+    fun injectBridgeIntoHtml(html: String, bridgeScript: String, palette: LoginUseWebPalette): String {
+        val tag = "<script>\n${bridgeScript.escapeForInlineHtmlScript()}\n" +
+            "if (typeof document !== 'undefined' && !document.documentElement.hasAttribute('data-theme')) {" +
+            "document.documentElement.setAttribute('data-theme','${palette.scheme}');}\n" +
+            "</script>\n<style>${buildThemeCss(palette)}</style>\n"
         val headMatch = Regex("""<head\b[^>]*>""", RegexOption.IGNORE_CASE).find(html)
         if (headMatch != null) {
             val insertAt = headMatch.range.last + 1
@@ -323,7 +400,7 @@ object LoginUiUseWeb {
             }
 
     private fun String.escapeForInlineHtmlScript(): String =
-        replace(Regex("</script", RegexOption.IGNORE_CASE), "<\\/script")
+        replace("</script", "<\\/script", ignoreCase = true)
             .let { text ->
                 buildString(text.length) {
                     for (ch in text) {
@@ -335,6 +412,66 @@ object LoginUiUseWeb {
                     }
                 }
             }
+}
+
+/** 登录卡片的日夜配色。原生标题保留透明度，网页的 `--login-*` 变量使用六位 RGB。 */
+data class LoginUseWebPalette(
+    val bg: String,
+    val text: String,
+    val muted: String,
+    val accent: String,
+    val onAccent: String,
+    val fieldBg: String,
+    val border: String,
+    val isLight: Boolean,
+) {
+    val scheme: String get() = if (isLight) "light" else "dark"
+
+    companion object {
+        private const val DARK_CONTRAST_ARGB = 0xDE000000.toInt()
+        private const val WHITE_ARGB = 0xFFFFFFFF.toInt()
+
+        /** [bgArgb] 取登录卡片的 background_card，与工具栏和网页底色一致。 */
+        fun fromArgb(bgArgb: Int, textArgb: Int, accentArgb: Int): LoginUseWebPalette {
+            return LoginUseWebPalette(
+                bg = hex6(bgArgb),
+                text = hex6(textArgb),
+                muted = hex6(blendArgb(bgArgb, 0.62f, textArgb)),
+                accent = hex6(accentArgb),
+                onAccent = hex6(contrastOn(accentArgb)),
+                fieldBg = hex6(blendArgb(bgArgb, 0.035f, textArgb)),
+                border = hex6(blendArgb(bgArgb, 0.2f, textArgb)),
+                isLight = relativeLuminance(bgArgb) >= 0.5,
+            )
+        }
+
+        /** 亮底用半透明黑，暗底用白色。 */
+        fun contrastOn(bgArgb: Int): Int =
+            if (relativeLuminance(bgArgb) >= 0.5) DARK_CONTRAST_ARGB else WHITE_ARGB
+
+        private fun blendArgb(from: Int, ratio: Float, to: Int): Int {
+            val inv = 1f - ratio
+            fun ch(shift: Int): Int =
+                (((from ushr shift) and 0xFF) * inv + ((to ushr shift) and 0xFF) * ratio)
+                    .toInt()
+                    .coerceIn(0, 255)
+            val a = ch(24)
+            val r = ch(16)
+            val g = ch(8)
+            val b = ch(0)
+            return (a shl 24) or (r shl 16) or (g shl 8) or b
+        }
+
+        private fun relativeLuminance(argb: Int): Double {
+            fun lin(shift: Int): Double {
+                val c = ((argb ushr shift) and 0xFF) / 255.0
+                return if (c <= 0.04045) c / 12.92 else Math.pow((c + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * lin(16) + 0.7152 * lin(8) + 0.0722 * lin(0)
+        }
+
+        private fun hex6(argb: Int): String = "#" + (argb and 0xFFFFFF).toString(16).padStart(6, '0')
+    }
 }
 
 /** 工具栏 ✓ 收集页面表单控件的脚本（与主代码分离，便于单测校验选择器与勾选语义） */

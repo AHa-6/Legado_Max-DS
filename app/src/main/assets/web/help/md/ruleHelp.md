@@ -145,6 +145,10 @@
 
 > `loginUi` 也可以直接填写 `<useweb>…</useweb>` HTML，或填写返回 `<useweb>` HTML 的 `@js:` / `<js>` 脚本（例如 `@js:buildLoginHtml()`）。此时登录弹窗保留顶部工具栏（✓ 提交、登录头查看/清除、日志），内容区显示该网页，并通过 `window.loginUI` 异步接口与 `登录URL` 脚本交互（与发现页 `<useweb>` 注入同步 `java`/`source`/`cache` 的环境不同，网页内只注入 `loginUI`）。
 >
+> 弹窗随网页内容自动增高、收起，超过可见空间时在网页内滚动。切换面板或显隐表单不需要手动上报尺寸；建议让 `body` 随内容自然排版，避免用 `height:100vh` 撑满窗口。
+>
+> 页面默认跟随登录卡片的日夜模式（`color-scheme`，未指定时补上 `html` 的 `data-theme="light"` 或 `data-theme="dark"`）。可用 `--login-bg`、`--login-text`、`--login-muted`、`--login-accent`、`--login-on-accent`、`--login-field-bg`、`--login-border` 分别获取底色、正文色、次要文字色、强调色、强调色上的文字色、输入框底色和描边色。例如 `button { background:var(--login-accent); color:var(--login-on-accent); }`。书源自己的样式可覆盖这些默认值。
+>
 > 页面内 `loginUI` 提供 5 个方法，均返回 Promise（也可用 `.then`）：
 > - `loginUI.getData(keys)`：`keys` 为字段名数组、`{keys: [...]}` 或单个字符串，resolve 为 `{字段名: 值}` 对象（优先读取 `java.upLoginData` 刚推送的会话值，其次已保存的 `loginInfo` 与页面已提交字段；不存在的键不会出现在返回对象中，便于页面用 `v['源作者'] != null ? v['源作者'] : INIT.author` 回退）。
 > - `loginUI.setData(values)`：合并并保存表单字段到 `loginInfo`（直接传字段对象，兼容 `{values: {...}}` 包裹写法；`loginUI.action` 与 `loginUI.submit` 的表单参数同样两种写法都支持）。脚本内 `java.upLoginData` 推送的字段在会话期间优先于已存 `loginInfo` 被 `getData` 读到（用户随后对同键调用 `setData` 则以用户输入为准），并会在关闭登录页（含 `loginUI.close()`）时合并写入 `loginInfo`（不覆盖脚本直接 `putLoginInfo` 写入的其他键，自动剔除 `_act`）。

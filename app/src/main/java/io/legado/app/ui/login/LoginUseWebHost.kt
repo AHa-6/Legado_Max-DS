@@ -1,8 +1,11 @@
 package io.legado.app.ui.login
 
 import android.annotation.SuppressLint
+import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.webkit.JavascriptInterface
 import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
@@ -12,6 +15,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.LinearLayout
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.doOnAttach
 import androidx.core.view.isVisible
 import com.script.rhino.runScriptWithContext
 import io.legado.app.R
@@ -22,17 +26,23 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.databinding.DialogLoginBinding
 import io.legado.app.help.http.CookieStore
-import io.legado.app.lib.theme.backgroundColor
+import io.legado.app.lib.theme.ThemeStore
+import io.legado.app.lib.theme.accentColor
 import io.legado.app.model.login.LoginUiUseWeb
 import io.legado.app.model.login.LoginUiUseWebScriptEngine
 import io.legado.app.model.login.LoginUiUseWebSession
 import io.legado.app.model.login.LoginUseWebDomCollectScript
+import io.legado.app.model.login.LoginUseWebPalette
 import io.legado.app.model.login.LoginUseWebReloadTracker
 import io.legado.app.model.login.isLoginUiScriptCancellation
 import io.legado.app.utils.GSON
+import io.legado.app.utils.applyTint
+import io.legado.app.utils.dpToPx
 import io.legado.app.utils.fromJsonObject
+import io.legado.app.utils.getCompatColor
 import io.legado.app.utils.isTaskSourceKey
 import io.legado.app.utils.openUrl
+import io.legado.app.utils.setDarkeningAllowed
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -101,6 +111,12 @@ class LoginUseWebHost(
     private val reloadTracker = LoginUseWebReloadTracker()
 
     private var webView: WebView? = null
+    private val cardColor = binding.root.context.getCompatColor(R.color.background_card)
+    private var contentSize: LoginUiUseWeb.ContentSize? = null
+    private val visibleFrame = Rect()
+    private val rootLocation = IntArray(2)
+    private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { updateLayout() }
+    private var layoutObserver: ViewTreeObserver? = null
     private var pageBaseUrl: String = resolveBaseUrl(source.getKey())
         private set
     private var pageRendered = false
@@ -158,9 +174,11 @@ class LoginUseWebHost(
         if (destroyed) return
         mountWebViewIfNeeded()
         val view = webView ?: return
+        val ctx = view.context
         val pageHtml = LoginUiUseWeb.injectBridgeIntoHtml(
             html,
             LoginUiUseWeb.buildBridgeScript(bridgeName, callbackName),
+            LoginUseWebPalette.fromArgb(cardColor, ThemeStore.textColorPrimary(ctx), ctx.accentColor),
         )
         pageBaseUrl = resolveBaseUrl(source.getKey())
         pageRendered = true
@@ -219,6 +237,8 @@ class LoginUseWebHost(
     fun destroy() {
         if (destroyed) return
         destroyed = true
+        layoutObserver?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(layoutListener)
+        layoutObserver = null
         requestQueue.close()
         hostJob.cancel()
         webView?.let { view ->
@@ -240,22 +260,36 @@ class LoginUseWebHost(
         if (webView != null || destroyed) return
         val ctx = activity ?: return
         val parent = binding.vwBg
-        val scroll = binding.flexbox.parent as? android.view.View
-        scroll?.isVisible = false
-        parent.layoutParams = parent.layoutParams.apply {
-            height = ViewGroup.LayoutParams.MATCH_PARENT
+        (binding.flexbox.parent as? android.view.View)?.isVisible = false
+        parent.background = GradientDrawable().apply {
+            setColor(cardColor)
+            cornerRadius = 12f.dpToPx()
         }
+        parent.clipToOutline = true
+        val contentTint = LoginUseWebPalette.contrastOn(cardColor)
+        binding.toolBar.apply {
+            setBackgroundColor(cardColor)
+            elevation = 0f
+            setTitle(R.string.login)
+            setTitleTextColor(contentTint)
+            menu.applyTint(context, tintColor = contentTint)
+            overflowIcon = overflowIcon?.mutate()?.apply { setTint(contentTint) }
+        }
+
         val view = WebView(ctx)
-        view.layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            0,
-            1f,
-        )
-        view.setBackgroundColor(ctx.backgroundColor)
+        view.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 320.dpToPx())
+        view.setBackgroundColor(cardColor)
         parent.addView(view, 1)
         webView = view
+        binding.root.doOnAttach { root ->
+            if (destroyed) return@doOnAttach
+            layoutObserver = root.viewTreeObserver.also { it.addOnGlobalLayoutListener(layoutListener) }
+            updateLayout()
+        }
 
         view.settings.apply {
+            // 网页已有日夜配色，避免 WebView 对书源指定的颜色二次反转。
+            setDarkeningAllowed(false)
             javaScriptEnabled = true
             domStorageEnabled = true
             useWideViewPort = true
@@ -313,12 +347,56 @@ class LoginUseWebHost(
         }
     }
 
+    /** 只有 WebView 受可见高度限制；超长页面在内部滚动，键盘收起后按原始尺寸恢复。 */
+    private fun updateLayout() {
+        if (destroyed) return
+        val view = webView ?: return
+        val root = binding.root
+        if (root.width <= 0 || root.height <= 0) return
+
+        val card = binding.vwBg
+        val cardWidth = (root.width - root.paddingLeft - root.paddingRight).coerceIn(1, 480.dpToPx())
+        val params = card.layoutParams
+        if (params.width != cardWidth || params.height != ViewGroup.LayoutParams.WRAP_CONTENT) {
+            params.width = cardWidth
+            params.height = ViewGroup.LayoutParams.WRAP_CONTENT
+            card.layoutParams = params
+        }
+
+        root.getWindowVisibleDisplayFrame(visibleFrame)
+        root.getLocationOnScreen(rootLocation)
+        val visibleHeight = (visibleFrame.bottom - rootLocation[1]).coerceIn(1, root.height)
+        // 部分窗口弹出键盘时只缩小可见区域，根布局仍为全高；卡片需在可见部分居中。
+        val offsetY = (visibleHeight - root.height) / 2f
+        if (card.translationY != offsetY) card.translationY = offsetY
+        val toolbarHeight = binding.toolBar.height.takeIf { it > 0 } ?: 56.dpToPx()
+        val maxHeight = (visibleHeight - root.paddingTop - root.paddingBottom - toolbarHeight).coerceAtLeast(1)
+        val pageHeight = contentSize?.heightPx(view.width) ?: 320.dpToPx()
+        val webHeight = minOf(pageHeight, maxHeight)
+        if (view.layoutParams.height != webHeight) {
+            view.layoutParams = view.layoutParams.apply { height = webHeight }
+        }
+    }
+
     private fun enqueue(block: suspend () -> Unit) {
         if (destroyed) return
         requestQueue.trySend(block)
     }
 
     private inner class BridgeImpl {
+        /** 布局不排队等待登录脚本；只在当前宿主的主线程作用域操作视图。 */
+        @JavascriptInterface
+        fun reportLayout(height: Double, width: Double) {
+            if (destroyed) return
+            val size = LoginUiUseWeb.ContentSize(height, width)
+            if (!size.isValid) return
+            hostScope.launch {
+                if (destroyed) return@launch
+                contentSize = size
+                updateLayout()
+            }
+        }
+
         @JavascriptInterface
         fun request(method: String, payloadJson: String?, id: String) {
             val request = LoginUiUseWeb.parseRequest(method, payloadJson)

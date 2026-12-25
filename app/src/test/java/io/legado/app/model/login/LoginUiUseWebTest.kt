@@ -2,6 +2,7 @@ package io.legado.app.model.login
 
 import com.script.ScriptBindings
 import com.script.rhino.RhinoScriptEngine
+import io.legado.app.utils.fromJsonArray
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -284,6 +285,74 @@ class LoginUiUseWebTest {
     }
 
     @Test
+    fun theme_usesCardContrastAndLetsPageStylesOverrideDefaults() {
+        val card = 0xFFF5F5F5.toInt()
+        val text = 0xDE000000.toInt()
+        val light = LoginUseWebPalette.fromArgb(card, text, -1)
+        assertEquals(text, LoginUseWebPalette.contrastOn(card))
+        assertEquals("#000000", light.onAccent)
+        assertEquals("#5d5d5d", light.muted)
+        assertEquals("#ececec", light.fieldBg)
+        assertEquals("#c4c4c4", light.border)
+        val pageStyle = "<style>:root{--login-accent:#123456}body{padding:8px}</style>"
+        val html = LoginUiUseWeb.injectBridgeIntoHtml(
+            "<html><head>$pageStyle</head><body></body></html>", "", light,
+        )
+        assertTrue(html.contains("color-scheme:light"))
+        assertTrue(html.contains("padding:12px 24px 24px"))
+        assertTrue(html.contains("--login-bg:#f5f5f5"))
+        assertTrue(html.contains("--login-accent:#ffffff"))
+        assertTrue(html.indexOf("--login-accent:#ffffff") < html.indexOf(pageStyle))
+        val dark = LoginUseWebPalette.fromArgb(0xFF303030.toInt(), -1, 0xFF003344.toInt())
+        assertEquals(-1, LoginUseWebPalette.contrastOn(0xFF303030.toInt()))
+        val fragment = LoginUiUseWeb.injectBridgeIntoHtml("<p>x</p>", "", dark)
+        assertTrue(fragment.contains("color-scheme:dark"))
+        assertTrue(fragment.contains("--login-on-accent:#ffffff"))
+    }
+
+    @Test
+    fun layout_reportsGrowthAndShrinkWithoutRepeatingBottomPaddingOrUnchangedSize() {
+        val script = LoginUiUseWeb.buildBridgeScript("nativeLayout", "__done")
+        val harness = """
+            var frame, changed, reports = [], bottom = 94, box = {top:10, height:100, bottom:110};
+            var document = {
+                readyState: 'complete', documentElement: {clientWidth:300},
+                body: {getBoundingClientRect:function(){return box;}},
+                createRange:function(){return {
+                    selectNodeContents:function(){},
+                    getBoundingClientRect:function(){return {bottom:bottom};}
+                };}
+            };
+            var window = {
+                innerWidth:320, addEventListener:function(){}, setTimeout:function(){},
+                getComputedStyle:function(){return {paddingBottom:'16px'};},
+                requestAnimationFrame:function(cb){frame=cb; return 1;},
+                MutationObserver:function(cb){changed=cb; this.observe=function(){};},
+                nativeLayout:{reportLayout:function(h,w){reports.push([h,w]);}}
+            };
+            $script
+            frame();
+            changed(); frame();
+            bottom=150.8; changed(); frame();
+            box.height=64; bottom=58; changed(); frame();
+            JSON.stringify(reports);
+        """.trimIndent()
+        assertEquals("[[100,320],[157,320],[64,320]]", RhinoScriptEngine.eval(harness).toString())
+    }
+
+    @Test
+    fun layout_convertsCssToMeasuredPixelsAndRejectsInvalidSizes() {
+        val size = LoginUiUseWeb.ContentSize(101.0, 320.0)
+        assertEquals(253, size.heightPx(800))
+        assertEquals(101, size.heightPx(320))
+        assertNull(size.heightPx(0))
+        assertNull(LoginUiUseWeb.ContentSize(1_000_001.0, 320.0).heightPx(800))
+        assertNull(LoginUiUseWeb.ContentSize(Double.NaN, 320.0).heightPx(800))
+        assertNull(LoginUiUseWeb.ContentSize(100.0, 0.0).heightPx(800))
+        assertNull(LoginUiUseWeb.ContentSize(100.0, Double.POSITIVE_INFINITY).heightPx(800))
+    }
+
+    @Test
     fun bridgeScript_exposesExactlyFivePromiseMethodsWithoutEvalOrJavaLeak() {
         val bridgeName = "nativeBridgeAbc123"
         val callbackName = "__loginUiCbXyz789"
@@ -297,7 +366,7 @@ class LoginUiUseWebTest {
         val harness = """
             var window = {};
             window.__calls = [];
-            window[$bridgeName] = {
+            window['$bridgeName'] = {
                 request: function(method, payload, id) {
                     window.__calls.push([method, payload, id]);
                 }
@@ -319,7 +388,7 @@ class LoginUiUseWebTest {
                 own: own,
                 protoIsObjectProto: protoObj === Object.prototype,
                 isPromise: window.__isPromise,
-                bridgePropGone: Object.getOwnPropertyNames(window).indexOf($bridgeName) === -1,
+                bridgePropGone: Object.getOwnPropertyNames(window).indexOf('$bridgeName') === -1,
                 uiType: typeof window.loginUI,
                 sourceType: typeof window.source,
                 cacheType: typeof window.cache,
@@ -337,8 +406,8 @@ class LoginUiUseWebTest {
         assertTrue(jsResult, jsResult.contains("\"sourceType\":\"undefined\""))
         assertTrue(jsResult, jsResult.contains("\"cacheType\":\"undefined\""))
         assertTrue(
-            jsResult.contains("\"own\":[\"getData\",\"setData\",\"action\",\"submit\",\"close\"]"),
             jsResult,
+            jsResult.contains("\"own\":[\"getData\",\"setData\",\"action\",\"submit\",\"close\"]"),
         )
         assertTrue(jsResult, jsResult.contains("\"callsCount\":3"))
 
@@ -394,13 +463,10 @@ class LoginUiUseWebTest {
         ).toString()
         val normalized = io.legado.app.utils.GSON.fromJsonArray<List<Any>>(wrappedCalls).getOrNull().orEmpty()
         assertEquals(4, normalized.size)
-        assertEquals("{\"账号\":\"wrapped\"}", io.legado.app.utils.GSON.toJson((normalized[0] as List<Any>)[1]))
-        assertEquals("{\"账号\":\"wrapped\"}", io.legado.app.utils.GSON.toJson((normalized[1] as List<Any>)[1]))
-        assertEquals("{\"账号\":\"wrapped\"}", io.legado.app.utils.GSON.toJson((normalized[2] as List<Any>)[1]))
-        assertEquals(
-            "{\"values\":\"v1\",\"账号\":\"u1\"}",
-            io.legado.app.utils.GSON.toJson((normalized[3] as List<Any>)[1]),
-        )
+        for (index in 0..2) {
+            assertEquals(mapOf("账号" to "wrapped"), normalized[index][1])
+        }
+        assertEquals(mapOf("values" to "v1", "账号" to "u1"), normalized[3][1])
     }
 
     @Test
@@ -421,11 +487,15 @@ class LoginUiUseWebTest {
     @Test
     fun injectBridgeIntoHtml_placesBridgeBeforeCspMetaAndPageScripts() {
         val html = "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"script-src 'self'\"><script>1</script></head><body></body></html>"
-        val injected = LoginUiUseWeb.injectBridgeIntoHtml(html, "window.__bridgeOk=1;")
-        assertTrue(injected.indexOf("window.__bridgeOk=1;") < injected.indexOf("Content-Security-Policy"))
-        assertTrue(LoginUiUseWeb.injectBridgeIntoHtml("<p>x</p>", "window.__bridgeOk=1;").contains("window.__bridgeOk=1;"))
+        val palette = LoginUseWebPalette.fromArgb(-1, 0, 0)
+        val script = "window.__bridgeOk=1;"
+        val injected = LoginUiUseWeb.injectBridgeIntoHtml(html, script, palette)
+        val csp = injected.indexOf("Content-Security-Policy")
+        assertTrue(injected.indexOf(script) in 0 until csp)
+        assertTrue(injected.indexOf("--login-bg:") in 0 until csp)
+        assertTrue(LoginUiUseWeb.injectBridgeIntoHtml("<p>x</p>", script, palette).contains(script))
         assertFalse(
-            LoginUiUseWeb.injectBridgeIntoHtml("<html><body>x</body></html>", "var s='</script>';")
+            LoginUiUseWeb.injectBridgeIntoHtml("<html><body>x</body></html>", "var s='</script>';", palette)
                 .contains("</script>';"),
         )
     }
@@ -466,9 +536,8 @@ class LoginUiUseWebTest {
         val engine = LoginUiUseWebScriptEngine(
             jsLib = jsLib,
             loginJs = loginUrl,
-            configureBindings = { bindings ->
-                bindings["java"] = javaObj
-                bindings["source"] = mapOf("alAuthor" to "辞晨")
+            configureBindings = {
+                put("source", mapOf("alAuthor" to "辞晨"))
             },
         )
         try {

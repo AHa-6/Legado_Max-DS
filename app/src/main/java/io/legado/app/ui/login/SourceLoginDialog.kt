@@ -9,6 +9,7 @@ import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.core.view.setPadding
 import androidx.fragment.app.activityViewModels
 import androidx.lifecycle.lifecycleScope
@@ -867,7 +868,9 @@ class SourceLoginDialog :
         isUseWeb = true
         hasChange = true
         binding.flexbox.removeAllViews()
-        setupToolBar(source)
+        // 透明窗口仍覆盖全屏以便点按外部关闭；仅网页卡片按键盘上方的可见区域收放。
+        @Suppress("DEPRECATION")
+        dialog?.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         binding.toolBar.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 R.id.menu_ok -> useWebHost?.submitFromToolbar()
