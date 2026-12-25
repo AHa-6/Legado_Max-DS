@@ -285,7 +285,7 @@ https://www.baidu.com,{"bodyJs":"if(result)'这里的文本作为访问返回的
 https://dns.google,{"dnsIp":"8.8.8.8"}
 ```
 
-- 地址选项 `method` 支持 `GET`、`POST`、`PUT`、`HEAD`，不区分大小写。`PUT` 可提交表单或 JSON；指定 `Content-Type` 时按该类型发送原始正文。开启 WebView 时先发出 PUT，再渲染返回的页面。例如：
+- 地址选项 `method` 支持 `GET`、`POST`、`PUT`、`HEAD`，不区分大小写。`PUT` 可提交表单或 JSON；指定 `Content-Type` 时按该类型发送原始正文。开启 WebView 时先发出 PUT，再渲染返回的页面；没有响应正文时直接返回原响应，不再发起 GET。例如：
 
 ```text
 https://example.org/progress,{"method":"PUT","body":"page=3"}

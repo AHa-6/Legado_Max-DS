@@ -45,6 +45,16 @@ class ParagraphBubbleScriptPolicyTest {
     }
 
     @Test
+    fun `fallback image options keep the click but do not run it as URL javascript`() {
+        val input = mapOf("js" to "showComment()", "pclick" to "showComment()", "width" to "18")
+        val safe = ParagraphBubbleScriptPolicy.imageOptions(input)
+        assertFalse(safe.containsKey("js"))
+        assertTrue(safe["pclick"] == "showComment()" && safe["width"] == "18")
+        val render = input + ("js" to "imageUrl()")
+        assertTrue(ParagraphBubbleScriptPolicy.imageOptions(render) === render)
+    }
+
+    @Test
     fun `only renderable image sources are accepted`() {
         assertTrue(ParagraphBubbleScriptPolicy.isRenderableSrc("https://example.test/a.svg"))
         assertTrue(ParagraphBubbleScriptPolicy.isRenderableSrc("dp:12,{}"))

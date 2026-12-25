@@ -31,6 +31,14 @@ class RequestMethodTest {
     }
 
     @Test
+    fun `empty PUT response must not reload the URL in WebView`() {
+        assertEquals(false, RequestMethod.PUT.shouldRenderResponse(null))
+        assertEquals(false, RequestMethod.PUT.shouldRenderResponse(""))
+        assertEquals(true, RequestMethod.PUT.shouldRenderResponse("<p>ok</p>"))
+        assertEquals(true, RequestMethod.POST.shouldRenderResponse(""))
+    }
+
+    @Test
     fun `unknown method keeps get fallback`() {
         assertEquals(RequestMethod.GET, RequestMethod.fromValue("PATCH"))
         assertEquals(RequestMethod.GET, RequestMethod.fromValue(null))

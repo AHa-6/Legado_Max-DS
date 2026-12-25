@@ -718,7 +718,7 @@ class TextChapterLayout(
         val imgSrc = bubbleResult.renderSrc
         val isBubble = ParagraphBubbleRenderer.isBubbleSrc(imgSrc)
         var style: String? = if (isBubble) "TEXT" else null
-        var click: String? = if (isBubble) bubbleResult.click else null
+        var click: String? = bubbleResult.click
         var imgSize = ImageProvider.getImageSize(book, imgSrc, ReadBook.bookSource)
         // 气泡 URL 走软件渲染，跳过 isGif 检测避免无意义判断
         val isAnimated = if (isBubble) false else ImageProvider.isGif(book, imgSrc, ReadBook.bookSource)
@@ -731,7 +731,7 @@ class TextChapterLayout(
                     when (key) {
                         "style" -> style = value
                         "width" -> width = value
-                        "click" -> click = value
+                        "click" -> if (click == null) click = value
                     }
                 }
             }
@@ -1249,9 +1249,9 @@ class TextChapterLayout(
                         } else {
                             listOfNotNull(urlOption["pclick"]?.takeIf { it.isNotBlank() }, urlOption["click"]?.takeIf { it.isNotBlank() }).firstOrNull()
                         }
-                        val effectiveSrc = if (isForcedBubble) forcedBubbleSrc else source
+                        val effectiveSrc = forcedBubbleSrc
                         var imgSize = ImageProvider.getImageSize(book, effectiveSrc, ReadBook.bookSource)
-                        val isAnimated = if (isForcedBubble) false else ImageProvider.isGif(book, source, ReadBook.bookSource)
+                        val isAnimated = if (isForcedBubble) false else ImageProvider.isGif(book, effectiveSrc, ReadBook.bookSource)
                         width?.let {
                             if (width.endsWith("%")) {
                                 width.dropLast(1).toIntOrNull()?.let { percentage ->
@@ -1277,7 +1277,7 @@ class TextChapterLayout(
                         }
                         when (iStyle?.uppercase()) {
                             "TEXT" -> {
-                                val renderSrc = if (isForcedBubble) forcedBubbleSrc else source
+                                val renderSrc = effectiveSrc
                                 val isBubbleSrc = ParagraphBubbleRenderer.isBubbleSrc(renderSrc)
                                 if (!isBubbleSrc) {
                                     ImageProvider.cacheImage(book, renderSrc, ReadBook.bookSource)
@@ -1297,7 +1297,7 @@ class TextChapterLayout(
                             else -> {
                                 setTypeImage(
                                     book,
-                                    source,
+                                    effectiveSrc,
                                     contentPaintTextHeight,
                                     iStyle,
                                     imgSize,
@@ -3405,9 +3405,19 @@ class TextChapterLayout(
         val optionStr = src.substring(urlMatcher.end())
         val option = GSON.fromJsonObject<Map<String, String>>(optionStr).getOrNull()
             ?: return ForcedBubbleResult(src, null)
-        if (!isForcedBubbleCandidate(src, option)) return ForcedBubbleResult(src, null)
-        val displayText = extractForcedBubbleDisplayText(src, renderSrc, option)
-            ?: return ForcedBubbleResult(src, null)
+        val candidate = isForcedBubbleCandidate(src, option)
+        val displayText = if (candidate) extractForcedBubbleDisplayText(src, renderSrc, option) else null
+        if (displayText == null) {
+            if (candidate || option.valueIgnoreCase("style").equals("TEXT", ignoreCase = true)) {
+                val safe = ParagraphBubbleScriptPolicy.imageOptions(option)
+                if (safe !== option) {
+                    val callback = safe.valueIgnoreCase("pclick")?.takeIf { it.isNotBlank() }
+                        ?: safe.valueIgnoreCase("click")
+                    return ForcedBubbleResult("$renderSrc,${GSON.toJson(safe)}", callback)
+                }
+            }
+            return ForcedBubbleResult(src, null)
+        }
         val status = option.valueIgnoreCase("status")?.takeIf { it.isNotBlank() } ?: "normal"
         val displayColor = extractForcedBubbleColor(src, renderSrc, option)
         val colorQuery = displayColor?.let { "&displayColor=${Uri.encode(it)}" }.orEmpty()
@@ -3639,10 +3649,8 @@ class TextChapterLayout(
         if (!urlMatcher.find()) return false
         val optionStr = src.substring(urlMatcher.end())
         val option = GSON.fromJsonObject<Map<String, String>>(optionStr).getOrNull() ?: return false
-        val js = option.valueIgnoreCase("js")?.takeIf { it.isNotBlank() } ?: return false
-        if (ParagraphBubbleScriptPolicy.isClickAlias(js, option.valueIgnoreCase("pclick")) ||
-            ParagraphBubbleScriptPolicy.isClickAlias(js, option.valueIgnoreCase("click"))
-        ) return false
+        if (option.valueIgnoreCase("js").isNullOrBlank()) return false
+        if (ParagraphBubbleScriptPolicy.isClickScript(option)) return false
         if (ParagraphBubbleScriptPolicy.hasStaticDisplayHint(option)) return false
         // 必须是可能的段评入口：style=TEXT 或其他强信号
         val style = option.valueIgnoreCase("style")

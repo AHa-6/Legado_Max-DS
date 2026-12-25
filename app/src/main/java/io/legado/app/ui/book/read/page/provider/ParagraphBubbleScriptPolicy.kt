@@ -11,6 +11,16 @@ internal object ParagraphBubbleScriptPolicy {
         return normalizeScript(js) == normalizeScript(click)
     }
 
+    fun isClickScript(option: Map<String, String>): Boolean {
+        val js = option.valueIgnoreCase("js")
+        return isClickAlias(js, option.valueIgnoreCase("pclick")) ||
+            isClickAlias(js, option.valueIgnoreCase("click"))
+    }
+
+    /** 回退普通图片时还会经过 AnalyzeUrl；仅去除重复的 js，保留点击及请求选项。 */
+    fun imageOptions(option: Map<String, String>): Map<String, String> =
+        if (isClickScript(option)) option.filterKeys { !it.equals("js", ignoreCase = true) } else option
+
     fun hasStaticDisplayHint(option: Map<String, String>): Boolean {
         displayKeys.forEach { key ->
             if (!option.valueIgnoreCase(key).isNullOrBlank()) return true

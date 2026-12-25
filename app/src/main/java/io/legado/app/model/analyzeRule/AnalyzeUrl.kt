@@ -595,15 +595,19 @@ class AnalyzeUrl(
                             addHeaders(headerMap)
                             sendBody(forWebView = true)
                         }
-                        BackstageWebView(
-                            url = res.url,
-                            html = res.body,
-                            tag = source?.getKey(),
-                            javaScript = webJs ?: jsStr,
-                            sourceRegex = sourceRegex,
-                            headerMap = headerMap,
-                            delayTime = webViewDelayTime
-                        ).getStrResponse()
+                        if (!method.shouldRenderResponse(res.body)) {
+                            res
+                        } else {
+                            BackstageWebView(
+                                url = res.url,
+                                html = res.body,
+                                tag = source?.getKey(),
+                                javaScript = webJs ?: jsStr,
+                                sourceRegex = sourceRegex,
+                                headerMap = headerMap,
+                                delayTime = webViewDelayTime
+                            ).getStrResponse()
+                        }
                     }
 
                     else -> BackstageWebView(
