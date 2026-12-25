@@ -212,13 +212,15 @@ object BookHelp {
         content: String,
     ) {
         if (content.isEmpty()) return
-        // 保存文本
-        FileUtils.createFileIfNotExist(
-            downloadDir,
-            cacheFolderName,
-            book.getFolderName(),
-            bookChapter.getFileName(),
-        ).writeText(content)
+        // 不能在文件刚创建或截断、尚未写完时被质量检查当作空正文删除。
+        synchronized(chapterTextLock) {
+            FileUtils.createFileIfNotExist(
+                downloadDir,
+                cacheFolderName,
+                book.getFolderName(),
+                bookChapter.getFileName(),
+            ).writeText(content)
+        }
         if (book.isOnLineTxt && AppConfig.tocCountWords) {
             val wordCount = StringUtils.wordCountFormat(content.length)
             bookChapter.wordCount = wordCount

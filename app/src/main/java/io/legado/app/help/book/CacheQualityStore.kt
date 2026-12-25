@@ -9,6 +9,7 @@ import java.io.File
 object CacheQualityStore {
     private const val THRESHOLD_KEY = "cache_quality_short_threshold"
     private const val REGEX_KEY = "cache_quality_regex_rules"
+    private const val AUTO_CLEAR_KEY = "cache_quality_auto_clear"
     private val reports by lazy {
         CacheQualityReportStore(File(BookHelp.cachePath, "cache_quality_report.json"))
     }
@@ -27,6 +28,7 @@ object CacheQualityStore {
             shortChapterThreshold = preferences.getInt(THRESHOLD_KEY, 600).coerceAtLeast(0),
             regexRules = preferences.getString(REGEX_KEY, CacheQualitySettings.DEFAULT_REGEX_RULES)
                 ?: CacheQualitySettings.DEFAULT_REGEX_RULES,
+            autoClear = preferences.getBoolean(AUTO_CLEAR_KEY, false),
         )
     }
 
@@ -34,6 +36,7 @@ object CacheQualityStore {
         appCtx.defaultSharedPreferences.edit {
             putInt(THRESHOLD_KEY, settings.shortChapterThreshold)
             putString(REGEX_KEY, settings.regexRules)
+            putBoolean(AUTO_CLEAR_KEY, settings.autoClear)
         }
     }
 }

@@ -13,15 +13,14 @@ import io.legado.app.help.book.CacheQualityIssue
 import io.legado.app.help.book.CacheQualityScanner
 import io.legado.app.help.book.CacheQualitySettings
 import io.legado.app.help.book.CacheQualityStore
+import io.legado.app.help.book.deleteIfUnchanged
 import io.legado.app.help.book.isOnLineTxt
 import io.legado.app.model.CacheBook
-import io.legado.app.utils.MD5Utils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
-import java.io.File
 import splitties.init.appCtx
 
 /** 质量报告的数据入口；沿用现有缓存任务和缓存清单，不发起检查用的网络请求。 */
@@ -29,6 +28,7 @@ class CacheQualityRepository(
     private val bookDao: BookDao,
     private val chapterDao: BookChapterDao,
     private val startCache: (Book, List<BookChapter>) -> Int,
+    private val isExporting: (String) -> Boolean,
 ) : CacheQualityGateway {
     override fun observeReport() = CacheQualityStore.observeReport().flowOn(Dispatchers.IO)
 
@@ -38,7 +38,10 @@ class CacheQualityRepository(
         CacheQualityStore.saveSettings(settings)
     }
 
-    override suspend fun check(bookUrls: Set<String>) = withContext(Dispatchers.IO) {
+    override suspend fun check(
+        bookUrls: Set<String>,
+        settings: CacheQualitySettings,
+    ) = withContext(Dispatchers.IO) {
         val context = currentCoroutineContext()
         val manifests = CacheManifestHelper.listManifests().associateBy { it.bookUrl }
         bookUrls.forEach { url ->
@@ -50,32 +53,42 @@ class CacheQualityRepository(
             check(CacheBook.cacheBookMap[url]?.isRun() != true) {
                 appCtx.getString(R.string.cache_quality_busy)
             }
-            CacheQualityScanner.check(book, chapters(book, manifest), manifest) { context.ensureActive() }
+            CacheQualityScanner.check(
+                book, chapters(book, manifest), manifest, settings,
+                canAutoClear = { CacheBook.cacheBookMap[url]?.isRun() != true && !isExporting(url) },
+                checkCancellation = { context.ensureActive() },
+            )
         }
     }
 
+    private fun checkCanClear(url: String) {
+        check(CacheBook.cacheBookMap[url]?.isRun() != true) { appCtx.getString(R.string.cache_quality_busy) }
+        check(!isExporting(url)) { appCtx.getString(R.string.cache_quality_export_busy) }
+    }
+
     override suspend fun delete(issues: List<CacheQualityIssue>): Int = withContext(Dispatchers.IO) {
+        val byBook = issues.groupBy { it.bookUrl }
+        // 先校验整批，避免排到正在导出的书时，前面的书已清理。
+        byBook.keys.forEach(::checkCanClear)
         val manifests = CacheManifestHelper.listManifests().associateBy { it.bookUrl }
         var deleted = 0
         val removed = hashSetOf<String>()
-        issues.groupBy { it.bookUrl }.forEach { (url, selected) ->
+        byBook.forEach { (url, selected) ->
             val manifest = manifests[url]
             val book = bookDao.getBook(url) ?: manifest?.let(CacheManifestHelper::toBook)
                 ?: return@forEach
             if (!book.isOnLineTxt) return@forEach
-            check(CacheBook.cacheBookMap[url]?.isRun() != true) {
-                appCtx.getString(R.string.cache_quality_busy)
-            }
             val directory = CacheQualityScanner.directory(book, manifest)
             selected.forEach { issue ->
-                currentCoroutineContext().ensureActive()
-                // 仅删除报告看到的同一份正文；已经重下或不存在的条目移出旧报告，等待重查。
-                require(File(issue.fileName).name == issue.fileName && issue.fileName.endsWith(".nb"))
-                val file = File(directory, issue.fileName)
-                if (file.isFile && MD5Utils.md5Encode(file.readText()) == issue.contentHash) {
-                    check(file.delete()) { "Unable to delete chapter cache" }
-                    deleted++
+                val context = currentCoroutineContext()
+                context.ensureActive()
+                // 手动和自动清理共用文件核验；旧报告中已重下或不存在的条目等待重查。
+                val didDelete = issue.deleteIfUnchanged(directory) {
+                    context.ensureActive()
+                    checkCanClear(url)
+                    true
                 }
+                if (didDelete) deleted++
                 removed += issue.id
             }
             CacheManifestHelper.refresh(book, chapters(book, manifest))

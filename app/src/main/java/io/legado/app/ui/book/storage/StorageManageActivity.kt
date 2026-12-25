@@ -2,14 +2,8 @@ package io.legado.app.ui.book.storage
 
 import androidx.activity.viewModels
 import androidx.compose.runtime.Composable
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
-import io.legado.app.data.appDb
-import io.legado.app.data.repository.CacheQualityRepository
 import io.legado.app.base.BaseComposeActivity
 import io.legado.app.constant.EventBus
-import io.legado.app.help.book.isLocal
-import io.legado.app.model.CacheBook
 import io.legado.app.ui.file.FileManageActivity
 import io.legado.app.utils.observeEvent
 import io.legado.app.utils.startActivity
@@ -29,21 +23,8 @@ class StorageManageActivity : BaseComposeActivity() {
         StorageManageViewModel.Factory
     }
 
-    private val cacheViewModel: CacheManageViewModel by viewModels {
-        CacheManageViewModel.Factory(cacheTaskStarter())
-    }
-
-    private val qualityViewModel: CacheQualityViewModel by viewModels {
-        viewModelFactory {
-            initializer {
-                CacheQualityViewModel(CacheQualityRepository(
-                    appDb.bookDao,
-                    appDb.bookChapterDao,
-                    cacheTaskStarter()::start,
-                ))
-            }
-        }
-    }
+    private val cacheViewModel: CacheManageViewModel by viewModels { cacheManageFactory }
+    private val qualityViewModel: CacheQualityViewModel by viewModels { cacheQualityFactory }
 
     /**
      * 缓存任务在后台服务里跑，界面靠事件跟着刷新，否则缓存下完列表还停在"已缓存 0/1"
@@ -55,27 +36,6 @@ class StorageManageActivity : BaseComposeActivity() {
         }
         observeEvent<String>(EventBus.UP_DOWNLOAD_STATE) {
             if (it.isNotBlank()) cacheViewModel.refreshItem(it)
-        }
-    }
-
-    /**
-     * 缓存任务由 CacheBookService 执行，这里只把"缓存哪些章节"翻译成 CacheBook 的区间调用
-     * （连续章节合并成一个区间，避免逐章启动服务）
-     */
-    private fun cacheTaskStarter() = CacheTaskStarter { book, chapters ->
-        val indexes = chapters.asSequence()
-            .filterNot { it.isVolume }
-            .map { it.index }
-            .distinct()
-            .sorted()
-            .toList()
-        if (indexes.isEmpty() || book.isLocal) {
-            0
-        } else {
-            indexes.toRanges().forEach { (start, end) ->
-                CacheBook.start(this, book, start, end)
-            }
-            indexes.size
         }
     }
 

@@ -29,6 +29,7 @@ import io.legado.app.model.debug.ToastContext
 import io.legado.app.model.debug.ToastSourceType
 import io.legado.app.model.debug.ToastRuleType
 import io.legado.app.service.CacheBookService
+import io.legado.app.service.ExportBookService
 import io.legado.app.utils.onEachParallel
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.startService
@@ -469,13 +470,19 @@ object CacheBook {
             qualityCheckPending = false
             val finishedBook = book.copy()
             globalExecutor.execute {
-                runCatching {
-                    val chapters = appDb.bookChapterDao.getChapterList(finishedBook.bookUrl)
-                    // 先用旧清单找回缓存时的文件名，再刷新清单。
-                    CacheQualityScanner.check(finishedBook, chapters, CacheManifestHelper.read(finishedBook))
-                }.onFailure { AppLog.put("AppTag.CacheBook: automatic check failed", it) }
-                CacheManifestHelper.refresh(finishedBook)
-                postEvent(EventBus.UP_DOWNLOAD, finishedBook.bookUrl)
+                val url = finishedBook.bookUrl
+                val cleared = runCatching {
+                    val chapters = appDb.bookChapterDao.getChapterList(url)
+                    // 先用旧清单找回缓存时的文件名；后台排队期间也可能启动新的缓存或导出。
+                    CacheQualityScanner.check(
+                        finishedBook, chapters, CacheManifestHelper.read(finishedBook),
+                        canAutoClear = {
+                            cacheBookMap[url]?.isRun() != true && !ExportBookService.exportProgress.containsKey(url)
+                        },
+                    )
+                }.onFailure { AppLog.put("AppTag.CacheBook: automatic check failed", it) }.getOrDefault(0)
+                if (cleared == 0) CacheManifestHelper.refresh(finishedBook)
+                postEvent(EventBus.UP_DOWNLOAD, url)
             }
         }
 

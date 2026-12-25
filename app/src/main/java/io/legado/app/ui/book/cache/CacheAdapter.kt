@@ -5,14 +5,16 @@ import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.core.content.ContextCompat
+import androidx.core.view.isVisible
 import androidx.recyclerview.widget.DiffUtil
 import io.legado.app.R
 import io.legado.app.base.adapter.DiffRecyclerAdapter
 import io.legado.app.base.adapter.ItemViewHolder
 import io.legado.app.data.entities.Book
 import io.legado.app.databinding.ItemDownloadBinding
-import androidx.core.content.ContextCompat
 import io.legado.app.help.book.isLocal
+import io.legado.app.help.book.isOnLineTxt
 import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.model.CacheBook
 import io.legado.app.utils.ColorUtils
@@ -32,6 +34,7 @@ class CacheAdapter(context: Context, private val callBack: CallBack) :
             override fun areContentsTheSame(oldItem: Book, newItem: Book): Boolean {
                 return oldItem.name == newItem.name
                         && oldItem.author == newItem.author
+                        && oldItem.isOnLineTxt == newItem.isOnLineTxt
             }
 
         }
@@ -87,6 +90,10 @@ class CacheAdapter(context: Context, private val callBack: CallBack) :
                 if (isLightBg) ContextCompat.getColor(context, R.color.md_light_secondary)
                 else ContextCompat.getColor(context, R.color.md_dark_secondary)
             )
+            val canCheck = item.isOnLineTxt
+            tvQuality.isVisible = canCheck
+            root.isClickable = canCheck
+            root.isFocusable = canCheck
             upDownloadIv(ivDownload, item)
             upExportInfo(tvMsg, progressExport, item)
         }
@@ -98,6 +105,10 @@ class CacheAdapter(context: Context, private val callBack: CallBack) :
 
     override fun registerListener(holder: ItemViewHolder, binding: ItemDownloadBinding) {
         binding.run {
+            root.setOnClickListener {
+                val book = getItem(holder.bindingAdapterPosition) ?: return@setOnClickListener
+                if (book.isOnLineTxt) callBack.openQuality(book.bookUrl)
+            }
             ivDownload.setOnClickListener {
                 getItem(holder.layoutPosition)?.let { book ->
                     CacheBook.cacheBookMap[book.bookUrl]?.let {
@@ -159,6 +170,7 @@ class CacheAdapter(context: Context, private val callBack: CallBack) :
     interface CallBack {
         val cacheChapters: HashMap<String, HashSet<String>>
         val cacheSizes: HashMap<String, Long>
+        fun openQuality(bookUrl: String?)
         fun export(position: Int)
         fun clearCache(position: Int)
         fun exportProgress(bookUrl: String): Int?

@@ -2,11 +2,39 @@ package io.legado.app.help.book
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class CacheQualityCheckerTest {
+    @Test
+    fun `默认手动且自动只清理空正文和启用规则的有效命中`() {
+        val manual = CacheQualitySettings()
+        assertFalse(manual.autoClear)
+        val auto = manual.copy(autoClear = true)
+        fun eligible(settings: CacheQualitySettings, text: String): Boolean {
+            val result = CacheQualityChecker(settings).inspect(text)
+            return settings.shouldAutoClear(CacheQualityIssue(
+                effectiveCharacterCount = result.effectiveCharacterCount,
+                tooShort = result.tooShort,
+                matches = result.matches,
+            ))
+        }
+        assertFalse(eligible(manual, "获取正文失败"))
+        assertFalse(eligible(manual, ""))
+        assertTrue(eligible(auto, " \n\u200b"))
+        assertTrue(eligible(auto, "错误码：503"))
+        assertFalse(eligible(auto, "本章完。"))
+        assertFalse(eligible(auto, "字".repeat(600)))
+        val custom = CacheQualitySettings(0, listOf(
+            CacheQualityRule(1, "已停用", enabled = false),
+            CacheQualityRule(2, "请稍后再试"),
+            CacheQualityRule(3, "^"),
+        ), autoClear = true)
+        assertTrue(eligible(custom, "请稍后再试"))
+        assertFalse(eligible(custom, "已停用"))
+        assertFalse(eligible(custom, "合法正文"))
+    }
+
     @Test
     fun `有效字数排除空白与零宽字符并按Unicode字符计数`() {
         assertEquals(3, CacheQualityChecker.effectiveCharacterCount("甲 \n\t\u00a0\u3000\u200b\u200d\ufeff乙😀"))
@@ -38,8 +66,33 @@ class CacheQualityCheckerTest {
     }
 
     @Test
-    fun `无效正则报告原始行号而空行忽略`() {
-        assertEquals(3, CacheQualityChecker.invalidRuleLine("正常\n\n["))
-        assertNull(CacheQualityChecker.invalidRuleLine("\n(?i)error\n请求失败"))
+    fun `旧配置按非空行转成独立规则并能保留相同表达式`() {
+        val rules = CacheQualitySettings(0, "  [甲乙] \r\n\n[甲乙]\n失败").rules
+        assertEquals(listOf("[甲乙]", "[甲乙]", "失败"), rules.map { it.pattern })
+        assertEquals(3, rules.map { it.id }.distinct().size)
+        assertTrue(rules.all { it.enabled })
+        assertTrue(CacheQualitySettings(0, "").rules.isEmpty())
+    }
+
+    @Test
+    fun `保存后逐条恢复名称与开关且仅启用项进入报告`() {
+        val rules = listOf(
+            CacheQualityRule(1, "错误码：\\d+", "错误码"),
+            CacheQualityRule(2, "请求失败", "已停用", enabled = false),
+            CacheQualityRule(3, "请重试", "重试提示"),
+        )
+        val saved = CacheQualitySettings(0, rules)
+        val restored = CacheQualitySettings(0, saved.regexRules)
+        assertEquals(rules, restored.rules)
+        val checker = CacheQualityChecker(restored)
+        val matches = checker.inspect("请求失败，错误码：403，请重试").matches
+        assertEquals(listOf("错误码", "重试提示"), matches.map { it.name })
+        assertEquals(listOf("错误码：403", "请重试"), matches.map { it.text })
+        assertEquals(rules.first().pattern, matches.first().rule)
+        assertFalse(checker.inspect("请求失败").suspicious)
+        val empty = CacheQualitySettings(2, emptyList())
+        assertTrue(CacheQualitySettings(2, empty.regexRules).rules.isEmpty())
+        assertTrue(CacheQualityChecker(empty).inspect("正文").tooShort)
+        assertFalse(CacheQualityChecker(empty).inspect("获取正文失败").suspicious)
     }
 }

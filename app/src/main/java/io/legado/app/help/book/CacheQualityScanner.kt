@@ -5,18 +5,38 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.utils.MD5Utils
 import java.io.File
 
-/** 只扫描本地在线文本缓存；由后台缓存任务或报告仓库在 IO 线程调用。 */
+// 与 BookHelp.saveText 共用；只保护最后一次核对和删除，不锁住整书扫描。
+internal val chapterTextLock = Any()
+
+/** 只清理扫描时看到的同一份章节正文。文件变化或任务状态不允许时保留文件。 */
+internal fun CacheQualityIssue.deleteIfUnchanged(directory: File, canDelete: () -> Boolean): Boolean {
+    require(File(fileName).name == fileName && fileName.endsWith(".nb"))
+    val file = File(directory, fileName)
+    return synchronized(chapterTextLock) {
+        if (!file.isFile || file.canonicalFile.parentFile != directory.canonicalFile) return false
+        if (MD5Utils.md5Encode(file.readText()) != contentHash || !canDelete()) return false
+        check(file.delete()) { "Unable to delete chapter cache" }
+        true
+    }
+}
+
+/** 只处理本地在线文本缓存，由后台缓存任务或报告仓库在 IO 线程调用。 */
 object CacheQualityScanner {
+    /**
+     * 扫描完成后才可清理。普通章节管理删除后的报告刷新不传 [canAutoClear]，不会连带删除别章。
+     * @return 实际自动清理的章数。发生清理时已同步刷新清单。
+     */
     fun check(
         book: Book,
         chapters: List<BookChapter>,
         manifest: CacheBookManifest?,
+        settings: CacheQualitySettings = CacheQualityStore.settings(),
+        canAutoClear: (() -> Boolean)? = null,
         checkCancellation: () -> Unit = {},
-    ) {
-        if (!book.isOnLineTxt) return
+    ): Int {
+        if (!book.isOnLineTxt) return 0
         val directory = directory(book, manifest)
         val fileNames = directory.list()?.toSet().orEmpty()
-        val settings = CacheQualityStore.settings()
         val checker = CacheQualityChecker(settings)
         var checked = 0
         val issues = chapters.filterNot { it.isVolume }.mapNotNull { chapter ->
@@ -42,10 +62,35 @@ object CacheQualityScanner {
             )
         }
         checkCancellation()
-        CacheQualityStore.checked(
-            CacheQualityCheck(book.bookUrl, checked, System.currentTimeMillis(), settings),
-            issues,
-        )
+        val cleared = hashSetOf<String>()
+        try {
+            if (settings.autoClear && canAutoClear != null && issues.isNotEmpty() &&
+                directory.canonicalFile.parentFile == File(BookHelp.cachePath).canonicalFile &&
+                directory.canonicalFile == BookHelp.getCacheDir(book).canonicalFile
+            ) {
+                for (issue in issues) {
+                    if (!settings.shouldAutoClear(issue)) continue
+                    checkCancellation()
+                    if (!canAutoClear()) break
+                    val deleted = issue.deleteIfUnchanged(directory) {
+                        checkCancellation()
+                        canAutoClear() && CacheQualityStore.settings() == settings
+                    }
+                    if (deleted) cleared.add(issue.fileName)
+                }
+            }
+        } finally {
+            // 即使用户在清理中途关闭报告，已删的部分也要从待复核列表移出。
+            if (cleared.isNotEmpty()) CacheManifestHelper.refresh(book, chapters)
+            CacheQualityStore.checked(
+                CacheQualityCheck(
+                    book.bookUrl, checked, System.currentTimeMillis(), settings,
+                    autoCleared = cleared.size,
+                ),
+                issues.filterNot { it.fileName in cleared },
+            )
+        }
+        return cleared.size
     }
 
     fun directory(book: Book, manifest: CacheBookManifest?): File = manifest?.folderName

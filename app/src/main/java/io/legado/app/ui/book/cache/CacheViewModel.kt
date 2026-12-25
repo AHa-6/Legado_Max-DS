@@ -8,8 +8,10 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.repository.BookRepository
 import io.legado.app.help.book.BookHelp
 import io.legado.app.help.book.CacheManifestHelper
+import io.legado.app.help.book.contains
 import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isMedia
+import io.legado.app.help.book.isOnLineTxt
 import io.legado.app.help.book.isVideo
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.exoplayer.ExoPlayerHelper
@@ -79,8 +81,11 @@ class CacheViewModel(application: Application) : BaseViewModel(application) {
                 }.awaitAll().forEach { (bookUrl, chapterCaches, cacheSize) ->
                     //结果统一回到 Main 线程写入，界面同时在读这两个 Map
                     withContext(Dispatchers.Main) {
-                        cacheChapters[bookUrl] = chapterCaches
-                        cacheSizes[bookUrl] = cacheSize
+                        // 首次加载可能晚于清理后的单书刷新，不覆盖较新的结果。
+                        if (!cacheChapters.containsKey(bookUrl)) {
+                            cacheChapters[bookUrl] = chapterCaches
+                            cacheSizes[bookUrl] = cacheSize
+                        }
                     }
                     upAdapterLiveData.sendValue(bookUrl)
                 }
@@ -173,6 +178,24 @@ class CacheViewModel(application: Application) : BaseViewModel(application) {
         }
     }
 
+    /** 清理后只重算涉及的书。列表尚未恢复时，让下一次加载重新读取这些书。 */
+    fun refreshQualityBooks(books: List<Book>, urls: Set<String>) {
+        val affected = books.filter { it.bookUrl in urls }
+        if (affected.size < urls.size) {
+            lastLoadedBooksKey = null
+            (urls - affected.map { it.bookUrl }.toSet()).forEach { url ->
+                cacheChapters.remove(url)
+                cacheSizes.remove(url)
+            }
+        }
+        execute {
+            affected.forEach { book ->
+                refreshCache(book)
+                upAdapterLiveData.sendValue(book.bookUrl)
+            }
+        }
+    }
+
     suspend fun getBookCover(bookName: String, bookAuthor: String): String? {
         return bookRepository.getBookCoverByNameAndAuthor(bookName, bookAuthor)
     }
@@ -198,3 +221,15 @@ class CacheViewModel(application: Application) : BaseViewModel(application) {
     }
 
 }
+
+/** 与缓存/导出列表共用搜索条件，输入数据已按书架分组。 */
+internal fun List<Book>.cacheSearchResults(searchKey: String?): List<Book> {
+    val key = searchKey?.trim()
+    return if (key.isNullOrEmpty()) this else filter { it.contains(key) }
+}
+
+/** 零缓存的书也可能有请求失败记录。单书入口同样必须命中当前列表。 */
+internal fun List<Book>.qualityBookUrls(onlyBookUrl: String? = null): Set<String> = asSequence()
+    .filter { it.isOnLineTxt && (onlyBookUrl == null || it.bookUrl == onlyBookUrl) }
+    .map { it.bookUrl }
+    .toSet()

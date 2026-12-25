@@ -9,7 +9,12 @@ import androidx.activity.viewModels
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.PopupMenu
 import androidx.appcompat.widget.SearchView
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.ViewCompositionStrategy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.textfield.TextInputLayout
 import io.legado.app.R
@@ -27,7 +32,6 @@ import io.legado.app.databinding.ActivityCacheBookBinding
 import io.legado.app.databinding.DialogEditTextBinding
 import io.legado.app.databinding.DialogSelectSectionExportBinding
 import io.legado.app.help.book.BookHelp
-import io.legado.app.help.book.contains
 import io.legado.app.help.book.getExportFileName
 import io.legado.app.help.book.isMedia
 import io.legado.app.help.book.isVideo
@@ -43,7 +47,11 @@ import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.model.CacheBook
 import io.legado.app.service.ExportBookService
 import io.legado.app.ui.about.AppLogDialog
+import io.legado.app.ui.book.storage.CacheQualityViewModel
+import io.legado.app.ui.book.storage.cacheQualityFactory
+import io.legado.app.ui.book.storage.components.CacheQualityDialogHost
 import io.legado.app.ui.file.HandleFileContract
+import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.utils.ACache
 import io.legado.app.utils.FileDoc
 import io.legado.app.utils.applyNavigationBarPadding
@@ -84,6 +92,7 @@ class CacheActivity :
 
     override val binding by viewBinding(ActivityCacheBookBinding::inflate)
     override val viewModel by viewModels<CacheViewModel>()
+    private val qualityViewModel: CacheQualityViewModel by viewModels { cacheQualityFactory }
 
     private val exportBookPathKey = "exportBookPath"
     private val exportTypes = arrayListOf("txt", "epub")
@@ -95,6 +104,7 @@ class CacheActivity :
     private var groupId: Long = -1
     private var allBooks: List<Book> = emptyList()
     private var searchKey: String? = null
+    private val visibleBooks get() = allBooks.cacheSearchResults(searchKey)
 
     private val exportDir = registerForActivityResult(HandleFileContract()) { result ->
         var isReadyPath = false
@@ -131,6 +141,7 @@ class CacheActivity :
             }
         }
         initRecyclerView()
+        initQualityDialogs()
         initGroupData()
         initBookData()
     }
@@ -247,6 +258,7 @@ class CacheActivity :
                 }
             }
 
+            R.id.menu_cache_quality -> openQuality(null)
             R.id.menu_export_all -> exportAll()
             R.id.menu_clear_all_cache -> clearAllCache()
             R.id.menu_enable_replace -> AppConfig.exportUseReplace = !item.isChecked
@@ -320,14 +332,36 @@ class CacheActivity :
     }
 
     private fun updateVisibleBooks() {
-        val key = searchKey?.trim()
-        adapter.setItems(
-            if (key.isNullOrEmpty()) {
-                allBooks
-            } else {
-                allBooks.filter { it.contains(key) }
-            },
+        adapter.setItems(visibleBooks)
+    }
+
+    private fun initQualityDialogs() {
+        binding.qualityDialogs.setViewCompositionStrategy(
+            ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed,
         )
+        binding.qualityDialogs.setContent {
+            val state by qualityViewModel.uiState.collectAsStateWithLifecycle()
+            if (state.visible) {
+                LegadoTheme { CacheQualityDialogHost(state, qualityViewModel) }
+            }
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                qualityViewModel.cacheChanges.collect { urls ->
+                    viewModel.refreshQualityBooks(allBooks, urls)
+                }
+            }
+        }
+    }
+
+    override fun openQuality(bookUrl: String?) {
+        // 列表异步差分尚未提交时，不能把上个分组或上次搜索的书带进报告。
+        val urls = visibleBooks.qualityBookUrls(bookUrl)
+        if (urls.isEmpty()) {
+            toastOnUi(R.string.cache_quality_no_text)
+        } else {
+            qualityViewModel.open(urls)
+        }
     }
 
     @SuppressLint("NotifyDataSetChanged")

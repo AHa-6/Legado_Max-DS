@@ -11,7 +11,8 @@ interface CacheQualityGateway {
     fun observeReport(): Flow<CacheQualityReport>
     suspend fun settings(): CacheQualitySettings
     suspend fun saveSettings(settings: CacheQualitySettings)
-    suspend fun check(bookUrls: Set<String>)
+    /** 按用户在报告中看到的设置重查，不在检查中途切换清理方式。 */
+    suspend fun check(bookUrls: Set<String>, settings: CacheQualitySettings)
     suspend fun delete(issues: List<CacheQualityIssue>): Int
     suspend fun retry(failure: CacheQualityFailure): Int
 }

@@ -47,9 +47,9 @@ import io.legado.app.R
 import io.legado.app.ui.book.storage.components.BatchActionButton
 import io.legado.app.ui.book.storage.components.CacheBatchBar
 import io.legado.app.ui.book.storage.components.CacheChapterDialog
-import io.legado.app.ui.book.storage.components.CacheQualityDialogs
 import io.legado.app.ui.book.storage.components.CacheItemCard
 import io.legado.app.ui.book.storage.components.CacheManageBookCard
+import io.legado.app.ui.book.storage.components.CacheQualityDialogHost
 import io.legado.app.ui.book.storage.components.CacheSummaryCard
 import io.legado.app.ui.book.storage.components.ClearAllConfirmDialog
 import io.legado.app.ui.book.storage.components.ClearConfirmDialog
@@ -136,29 +136,18 @@ fun CacheManageScreen(
         if (storageState !is StorageUiState.Clearing) cacheViewModel.invalidateCacheInfo()
     }
 
-    LaunchedEffect(qualityState.notice) {
-        if (qualityState.notice == CacheQualityNotice.DELETED) {
-            cacheViewModel.invalidateCacheInfo()
-            cacheViewModel.load()
+    LaunchedEffect(lifecycleOwner, qualityViewModel) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            qualityViewModel.cacheChanges.collect {
+                cacheViewModel.invalidateCacheInfo()
+                cacheViewModel.load()
+            }
         }
     }
 
-    CacheQualityDialogs(
-        state = qualityState,
-        onDismiss = qualityViewModel::dismiss,
-        onCheck = qualityViewModel::check,
-        onOpenSettings = qualityViewModel::openSettings,
-        onToggleSelection = qualityViewModel::toggleSelection,
-        onSelectAll = qualityViewModel::selectAll,
-        onRequestDelete = qualityViewModel::requestDelete,
-        onConfirmDelete = qualityViewModel::confirmDelete,
-        onDismissDelete = qualityViewModel::dismissDelete,
-        onRetry = qualityViewModel::retry,
-        onEditThreshold = qualityViewModel::editThreshold,
-        onEditRules = qualityViewModel::editRules,
-        onSaveSettings = qualityViewModel::saveSettings,
-        onDismissSettings = qualityViewModel::dismissSettings,
-    )
+    if (qualityState.visible) {
+        CacheQualityDialogHost(qualityState, qualityViewModel)
+    }
 
     state.chapterDialog?.let { dialog ->
         CacheChapterDialog(

@@ -2,22 +2,62 @@ package io.legado.app.help.book
 
 import androidx.annotation.Keep
 import androidx.compose.runtime.Immutable
+import com.google.gson.Gson
 
-/** 在线文本缓存检查规则，一行一条正则；0 表示仅将空正文列为过短。 */
+/** 同一表达式可以有多个独立条目；0 仅用于尚未加入列表的编辑草稿。 */
+@Keep
+@Immutable
+data class CacheQualityRule(
+    val id: Int = 0,
+    val pattern: String = "",
+    val name: String = "",
+    val enabled: Boolean = true,
+) {
+    fun isValid(): Boolean = pattern.isNotBlank() && runCatching { Regex(pattern) }.isSuccess
+}
+
+/** 保留旧首选项和报告的字符串字段，读取旧配置时才拆行，保存时写入完整列表。 */
 @Keep
 data class CacheQualitySettings(
     val shortChapterThreshold: Int = 600,
     val regexRules: String = DEFAULT_REGEX_RULES,
+    val autoClear: Boolean = false,
 ) {
+    constructor(shortChapterThreshold: Int, rules: List<CacheQualityRule>, autoClear: Boolean = false) :
+        this(shortChapterThreshold, gson.toJson(RuleList(rules)), autoClear)
+
+    /** 只用于本轮扫描结果。正常短章和仅匹配空串、空白的正则不能单独触发清理。 */
+    internal fun shouldAutoClear(issue: CacheQualityIssue): Boolean = autoClear && (
+        issue.effectiveCharacterCount == 0 || issue.matches.any { it.text.isNotBlank() }
+    )
+
+    val rules: List<CacheQualityRule>
+        get() {
+            // 旧正则也可能以 [ 开头，不能把字符组当 JSON 数组。
+            if (regexRules.startsWith("{\"rules\":")) {
+                return gson.fromJson(regexRules, RuleList::class.java).rules
+            }
+            return regexRules.lineSequence()
+                .map(String::trim)
+                .filter(String::isNotEmpty)
+                .mapIndexed { index, pattern -> CacheQualityRule(index + 1, pattern) }
+                .toList()
+        }
+
+    @Keep
+    private data class RuleList(val rules: List<CacheQualityRule>)
+
     companion object {
-        const val DEFAULT_REGEX_RULES = "(?i)^\\s*获取(?:正文|章节|内容)失败[\\s\\S]*$\n" +
-            "(?i)^\\s*(?:error\\s*code|错误码)\\s*[:：]\\s*\\d+[\\s\\S]*$"
+        private val gson = Gson()
+        const val FETCH_FAILED = "(?i)^\\s*获取(?:正文|章节|内容)失败[\\s\\S]*$"
+        const val ERROR_CODE = "(?i)^\\s*(?:error\\s*code|错误码)\\s*[:：]\\s*\\d+[\\s\\S]*$"
+        const val DEFAULT_REGEX_RULES = "$FETCH_FAILED\n$ERROR_CODE"
     }
 }
 
 @Keep
 @Immutable
-data class CacheQualityMatch(val rule: String = "", val text: String = "")
+data class CacheQualityMatch(val rule: String = "", val text: String = "", val name: String = "")
 
 /** 文件名和内容摘要保留检查时的正文身份，清理前复核，避免删除后来重下的正文。 */
 @Keep
@@ -59,6 +99,7 @@ data class CacheQualityCheck(
     val checkedChapters: Int = 0,
     val checkedAt: Long = 0L,
     val settings: CacheQualitySettings = CacheQualitySettings(),
+    val autoCleared: Int = 0,
 )
 
 @Keep
@@ -70,11 +111,9 @@ data class CacheQualityReport(
 
 /** 编译一次规则后复用于整本书，检查原始缓存，不请求网络，也不修改正文。 */
 class CacheQualityChecker(private val settings: CacheQualitySettings) {
-    private val rules = settings.regexRules.lineSequence()
-        .map(String::trim)
-        .filter(String::isNotEmpty)
-        .map { it to Regex(it) }
-        .toList()
+    private val rules = settings.rules
+        .filter { it.enabled }
+        .map { it to Regex(it.pattern) }
 
     fun inspect(content: String): Result {
         val count = effectiveCharacterCount(content)
@@ -82,7 +121,9 @@ class CacheQualityChecker(private val settings: CacheQualitySettings) {
             effectiveCharacterCount = count,
             tooShort = count <= settings.shortChapterThreshold,
             matches = rules.mapNotNull { (rule, regex) ->
-                regex.find(content)?.let { CacheQualityMatch(rule, it.value.take(MATCH_PREVIEW_LENGTH)) }
+                regex.find(content)?.let {
+                    CacheQualityMatch(rule.pattern, it.value.take(MATCH_PREVIEW_LENGTH), rule.name)
+                }
             },
         )
     }
@@ -97,13 +138,6 @@ class CacheQualityChecker(private val settings: CacheQualitySettings) {
 
     companion object {
         private const val MATCH_PREVIEW_LENGTH = 160
-
-        /** 返回第一条无效正则所在行号（从 1 开始）；空行不作为规则。 */
-        fun invalidRuleLine(rawRules: String): Int? = rawRules.lineSequence()
-            .mapIndexedNotNull { index, rule ->
-                if (rule.isBlank() || runCatching { Regex(rule.trim()) }.isSuccess) null else index + 1
-            }
-            .firstOrNull()
 
         fun effectiveCharacterCount(content: String): Int {
             var count = 0
