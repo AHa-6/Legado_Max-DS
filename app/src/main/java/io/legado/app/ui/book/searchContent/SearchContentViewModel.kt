@@ -55,7 +55,7 @@ class SearchContentViewModel(application: Application) : BaseViewModel(applicati
         val mContent = contentProcessor!!.getContent(
             book, chapter, chapterContent, useReplace = replaceEnabled
         ).toString()
-        val positions = searchPosition(mContent, query)
+        val positions = ContentSearchMatcher.findPositions(mContent, query, regexReplace)
         positions.forEachIndexed { index, position ->
             currentCoroutineContext().ensureActive()
             val construct = getResultAndQueryIndex(mContent, position, query)
@@ -73,28 +73,6 @@ class SearchContentViewModel(application: Application) : BaseViewModel(applicati
         }
         searchResultCounts += searchResultsWithinChapter.size
         return searchResultsWithinChapter
-    }
-
-    private suspend fun searchPosition(content: String, pattern: String): List<Int> {
-        val position: MutableList<Int> = mutableListOf()
-        if (regexReplace) { // 正则表达式搜索
-            try {
-                Regex(pattern).findAll(content).forEach { match ->
-                    currentCoroutineContext().ensureActive()
-                    position.add(match.range.first)
-                }
-            } catch (e: Exception) {
-                return position
-            }
-        } else {
-            var index = content.indexOf(pattern)
-            while (index >= 0) {
-                currentCoroutineContext().ensureActive()
-                position.add(index)
-                index = content.indexOf(pattern, index + pattern.length)
-            }
-        }
-        return position
     }
 
     private fun getResultAndQueryIndex(

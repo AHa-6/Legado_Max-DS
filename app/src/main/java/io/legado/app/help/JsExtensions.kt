@@ -59,6 +59,10 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import okio.use
+import org.htmlunit.corejs.javascript.Function
+import org.htmlunit.corejs.javascript.Scriptable
+import org.htmlunit.corejs.javascript.ScriptableObject
+import org.htmlunit.corejs.javascript.Undefined
 import org.jsoup.Connection
 import org.jsoup.Jsoup
 import splitties.init.appCtx
@@ -318,6 +322,41 @@ interface JsExtensions : JsEncodeUtils {
     @JavascriptInterface
     fun openVideoPlayer(url: String, title: String, isFloat: Boolean) {
         SourceHelp.openVideoPlayer(getSource(), url, title, isFloat)
+    }
+
+    /** 同一书源内合并同名并发调用，后续调用等待完成，不返回回调的值。 */
+    fun singleFlight(name: String, action: Function, timeoutMs: Long) {
+        SourceLock.singleFlight(sourceConcurrencyKey(name), timeoutMs, context) {
+            action.call(rhinoContext, action.parentScope, functionThisObj(action), emptyArray<Any?>())
+        }
+    }
+
+    fun singleFlight(name: String, action: Function) = singleFlight(name, action, 15_000L)
+
+    /** 同一书源内按名称串行执行动作。 */
+    fun lock(name: String, action: Function, timeoutMs: Long) {
+        SourceLock.lock(sourceConcurrencyKey(name), timeoutMs, context) {
+            action.call(rhinoContext, action.parentScope, functionThisObj(action), emptyArray<Any?>())
+        }
+    }
+
+    fun lock(name: String, action: Function) = lock(name, action, 15_000L)
+
+    /** 返回书源内指定计数器当前值并递增。 */
+    fun tick(name: String): Int = SourceLock.tick(sourceConcurrencyKey(name))
+
+    private fun functionThisObj(action: Function): Scriptable {
+        val top = action.parentScope?.let { ScriptableObject.getTopLevelScope(it) }
+        return top?.globalThis ?: Undefined.SCRIPTABLE_UNDEFINED
+    }
+
+    private fun sourceConcurrencyKey(name: String): String {
+        if (name.isBlank() || name.length > 256) {
+            throw NoStackTraceException("name 不能为空且长度不能超过 256")
+        }
+        val sourceKey = getSource()?.getKey()?.takeIf { it.isNotBlank() }
+            ?: throw NoStackTraceException("并发工具只能在书源、订阅源或朗读源中使用")
+        return "${sourceKey.length}:$sourceKey$name"
     }
 
     /**

@@ -18,15 +18,21 @@ import org.htmlunit.corejs.javascript.TopLevel
 import org.htmlunit.corejs.javascript.Wrapper
 import org.htmlunit.corejs.javascript.json.JsonParser
 
+/** saveTime 单位为秒，超过约 25 天时毫秒数已超出 Int。 */
+internal fun cacheDeadline(now: Long, saveTime: Int): Long =
+    if (saveTime == 0) 0L else now + saveTime * 1000L
+
 private val queryTTFMap = LruCache<String, QueryTTF>(4)
 
-/**
- * 最多只缓存50M的数据,防止OOM
- */
-private val memoryLruCache = object : LruCache<String, Any>(1024 * 1024 * 50) {
+/** 持久缓存回填 50 MB 内存 LRU 时沿用原截止时间，0 表示永久。 */
+internal data class MemoryCacheValue(val value: Any, val deadline: Long) {
+    fun isExpired(now: Long): Boolean = deadline != 0L && deadline <= now
+}
 
-    override fun sizeOf(key: String, value: Any): Int {
-        return value.toString().memorySize()
+private val memoryLruCache = object : LruCache<String, MemoryCacheValue>(1024 * 1024 * 50) {
+
+    override fun sizeOf(key: String, value: MemoryCacheValue): Int {
+        return value.value.toString().memorySize()
     }
 
 }
@@ -125,13 +131,12 @@ object CacheManager {
      */
     @JvmOverloads
     fun put(key: String, value: Any, saveTime: Int = 0) {
-        val deadline =
-            if (saveTime == 0) 0 else System.currentTimeMillis() + saveTime * 1000
+        val deadline = cacheDeadline(System.currentTimeMillis(), saveTime)
         when (value) {
             is ByteArray -> ACache.get().put(key, value, saveTime)
             else -> {
                 val valueStr = value.toString()
-                putMemory(key, valueStr)
+                putMemoryWithDeadline(key, valueStr, deadline)
                 val cache = Cache(key, valueStr, deadline)
                 appDb.cacheDao.insert(cache)
             }
@@ -139,12 +144,24 @@ object CacheManager {
     }
 
     fun putMemory(key: String, value: Any) {
-        memoryLruCache.put(key, sanitizeMemoryCacheValue(value))
+        putMemoryWithDeadline(key, value, 0L)
+    }
+
+    private fun putMemoryWithDeadline(key: String, value: Any, deadline: Long) {
+        val cached = MemoryCacheValue(sanitizeMemoryCacheValue(value), deadline)
+        synchronized(memoryLruCache) {
+            memoryLruCache.put(key, cached)
+        }
     }
 
     //从内存中获取数据 使用lruCache
-    fun getFromMemory(key: String): Any? {
-        return memoryLruCache[key]
+    fun getFromMemory(key: String): Any? = synchronized(memoryLruCache) {
+        val cached = memoryLruCache[key] ?: return null
+        if (cached.isExpired(System.currentTimeMillis())) {
+            memoryLruCache.remove(key)
+            return null
+        }
+        cached.value
     }
 
     fun deleteMemory(key: String) {
@@ -158,7 +175,7 @@ object CacheManager {
         val cache = appDb.cacheDao.get(key)
         if (cache != null && (cache.deadline == 0L || cache.deadline > System.currentTimeMillis())) {
             return cache.value?.also {
-                putMemory(key, it)
+                putMemoryWithDeadline(key, it, cache.deadline)
             }
         }
         return null
@@ -232,15 +249,15 @@ object WebCacheManager {
     }
     @JavascriptInterface
     fun putMemory(key: String, value: String) {
-        memoryLruCache.put(key, value)
+        CacheManager.putMemory(key, value)
     }
     @JavascriptInterface
     fun getFromMemory(key: String): String? {
-        return memoryLruCache[key]?.toString()
+        return CacheManager.getFromMemory(key)?.toString()
     }
     @JavascriptInterface
     fun deleteMemory(key: String) {
-        memoryLruCache.remove(key)
+        CacheManager.deleteMemory(key)
     }
     @JavascriptInterface
     fun get(key: String): String? {

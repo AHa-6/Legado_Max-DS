@@ -3478,7 +3478,7 @@ class TextChapterLayout(
         renderSrc: String,
         option: Map<String, String>,
     ): String? {
-        listOf("displayText", "num", "\$num", "\${num}", "{{num}}", "count", "text", "label").forEach { key ->
+        ParagraphBubbleScriptPolicy.displayKeys.forEach { key ->
             normalizeForcedBubbleText(option.valueIgnoreCase(key).orEmpty())?.let { return it }
         }
         listOf("click", "pclick", "js").forEach { key ->
@@ -3504,7 +3504,7 @@ class TextChapterLayout(
     /** 从脚本中提取 createSvg 调用的 count 参数 */
     private fun extractForcedBubbleTextFromScript(script: String): String? {
         if (script.isBlank()) return null
-        return FORCED_BUBBLE_CREATE_SVG_COUNT_REGEX.find(script)
+        return ParagraphBubbleScriptPolicy.createSvgCountRegex.find(script)
             ?.groupValues
             ?.getOrNull(1)
             ?.let { normalizeForcedBubbleText(it) }
@@ -3556,8 +3556,6 @@ class TextChapterLayout(
             }
         }.getOrNull()
     }
-
-    private fun Map<String, String>.valueIgnoreCase(key: String): String? = entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
 
     //endregion
 
@@ -3642,6 +3640,10 @@ class TextChapterLayout(
         val optionStr = src.substring(urlMatcher.end())
         val option = GSON.fromJsonObject<Map<String, String>>(optionStr).getOrNull() ?: return false
         val js = option.valueIgnoreCase("js")?.takeIf { it.isNotBlank() } ?: return false
+        if (ParagraphBubbleScriptPolicy.isClickAlias(js, option.valueIgnoreCase("pclick")) ||
+            ParagraphBubbleScriptPolicy.isClickAlias(js, option.valueIgnoreCase("click"))
+        ) return false
+        if (ParagraphBubbleScriptPolicy.hasStaticDisplayHint(option)) return false
         // 必须是可能的段评入口：style=TEXT 或其他强信号
         val style = option.valueIgnoreCase("style")
         val styleText = style.equals("TEXT", ignoreCase = true)
@@ -3677,8 +3679,10 @@ class TextChapterLayout(
                 setBaseUrl(bookChapter.url)
                 setChapter(bookChapter)
             }.evalJS(js, urlNoOption)?.toString()
-            // 过滤无效返回值，避免把 "undefined"/空串写进 src
-            if (result.isNullOrBlank() || result == "undefined" || result == "null") null else result
+            // 点击脚本的无关返回值不能污染正文图片地址。
+            result?.trim()?.takeIf { ParagraphBubbleScriptPolicy.isRenderableSrc(it) }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             AppLog.put("强制气泡JS执行失败: ${e.localizedMessage}", e)
             null
@@ -3717,10 +3721,6 @@ class TextChapterLayout(
         )
         val FORCED_BUBBLE_COLOR_PARAM_REGEX = Regex(
             """(?:^|[?&,])(?:displayColor|color|\${'$'}color|\${'$'}\{color\}|\{\{color\}\})=([^&,\s]{1,32})""",
-            RegexOption.IGNORE_CASE,
-        )
-        val FORCED_BUBBLE_CREATE_SVG_COUNT_REGEX = Regex(
-            """createSvg2?\s*\((?:[^,)]*,){3}\s*([0-9]{1,8})""",
             RegexOption.IGNORE_CASE,
         )
 

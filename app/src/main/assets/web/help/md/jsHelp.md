@@ -644,7 +644,27 @@ cookie.removeCookie(url: String)
 cookie.setWebCookie(url: String, cookie: String)
 ```
 
+## 书源并发工具
+
+普通书源规则可以显式调用以下方法。同名操作按源隔离，不改变书源原有的并发率设置。
+
+- `java.singleFlight(name, action, timeoutMs)`：重叠调用只执行第一个回调，其他调用等待完成。回调不返回结果给等待者，可通过 `sourceCache` 共享结果。
+- `java.lock(name, action, timeoutMs)`：同名回调逐个执行，适合更新同一份数据。
+- `java.tick(name)`：从 0 开始，返回当前值并加一。计数存在内存中，重启或淘汰后重新计数。
+
+名称不能为空，最多 256 个字符。等待时间可省略，默认 15000 毫秒，范围 0～300000 毫秒。超时会报错，不会中断正在执行的回调。
+
+```js
+java.lock('history', function () {
+    sourceCache.put('lastPage', String(page))
+})
+```
+
 ## cache对象的部分可用函数
+
+普通书源的内容和地址规则中，`cache` 先读全局，未命中时再读当前源；写入和删除只操作全局。`globalCache` 只访问全局。当前源有有效标识时，`sourceCache` 只访问该源，和 `source.put` 共用键。删除全局值后，`cache.get` 仍可能读到同名源变量。
+
+`put` 的过期时间对数据库和内存副本同时生效。单独用 `putMemory` 保存的值不设过期时间。字节数组用 `put` 保存、`getByteArray` 读取。
 
 > saveTime单位:秒，可省略\
 > 保存至数据库和缓存文件(50M)，保存的内容较大时请使用`getFile putFile`

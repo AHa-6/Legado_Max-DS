@@ -285,6 +285,14 @@ https://www.baidu.com,{"bodyJs":"if(result)'这里的文本作为访问返回的
 https://dns.google,{"dnsIp":"8.8.8.8"}
 ```
 
+- 地址选项 `method` 支持 `GET`、`POST`、`PUT`、`HEAD`，不区分大小写。`PUT` 可提交表单或 JSON；指定 `Content-Type` 时按该类型发送原始正文。开启 WebView 时先发出 PUT，再渲染返回的页面。例如：
+
+```text
+https://example.org/progress,{"method":"PUT","body":"page=3"}
+```
+
+- 有声书地址可返回内联 m3u8 清单，使用 `data:application/vnd.apple.mpegurl;base64,` 加 Base64 内容，或 `data:application/vnd.apple.mpegurl,` 加百分号编码的清单。首行必须是 `#EXTM3U`，分片、子清单等请使用绝对地址。
+
 - 增加js方法，用于重定向拦截
   - `java.get(urlStr: String, headers: Map<String, String>)`
   - `java.post(urlStr: String, body: String, headers: Map<String, String>)`

@@ -3,6 +3,7 @@ package io.legado.app.help.exoplayer
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
+import android.util.Base64
 import androidx.core.net.toUri
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -21,6 +22,7 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.offline.DefaultDownloadIndex
 import androidx.media3.exoplayer.offline.DefaultDownloaderFactory
 import androidx.media3.exoplayer.offline.DownloadRequest
@@ -47,6 +49,7 @@ import io.legado.app.utils.isJsonArray
 import okhttp3.CacheControl
 import splitties.init.appCtx
 import java.io.File
+import java.io.IOException
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
@@ -797,6 +800,24 @@ object ExoPlayerHelper {
     )
 
     /**
+     * 在 Media3 加载线程规范化内联清单。DataSchemeDataSource 会先解码 URI 再按逗号切分，
+     * 直接传百分号文本会把 EXTINF 的逗号当分隔符。分片仍走原书的请求头和缓存策略。
+     */
+    private fun inlinePlaylistSource(url: String, upstream: DataSource.Factory): MediaSource {
+        val manifest = url.toUri()
+        val factory = ResolvingDataSource.Factory(upstream) { spec ->
+            if (spec.uri != manifest) {
+                spec
+            } else {
+                val text = InlinePlaylistData.decode(url) ?: throw IOException("无效的内联 m3u8 清单")
+                val encoded = Base64.encodeToString(text.toByteArray(), Base64.NO_WRAP)
+                spec.withUri("data:application/vnd.apple.mpegurl;base64,$encoded".toUri())
+            }
+        }
+        return HlsMediaSource.Factory(factory).createMediaSource(MediaItem.fromUri(manifest))
+    }
+
+    /**
      * 音频播放用的媒体源：优先读该书的音频离线缓存目录（已缓存的章节离线可播），
      * [writable] 为 true 时未缓存的章节边播边缓存
      *
@@ -819,6 +840,9 @@ object ExoPlayerHelper {
         }
         if (uris.size <= 1) {
             val singleUrl = uris.firstOrNull() ?: url
+            if (InlinePlaylistData.isPlaylist(singleUrl)) {
+                return inlinePlaylistSource(singleUrl, dataSourceFactory)
+            }
             return progressiveMediaSourceFactory(context, dataSourceFactory).createMediaSource(
                 MediaItem.Builder()
                     .setUri(singleUrl)
@@ -830,11 +854,13 @@ object ExoPlayerHelper {
         val extractorsFactory = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
         val mediaSourceBuilder = ConcatenatingMediaSource2.Builder()
         for (uri in uris) {
-            mediaSourceBuilder.add(
+            val segment = if (InlinePlaylistData.isPlaylist(uri)) {
+                inlinePlaylistSource(uri, dataSourceFactory)
+            } else {
                 ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
-                    .createMediaSource(MediaItem.fromUri(uri)),
-                3000,
-            )
+                    .createMediaSource(MediaItem.fromUri(uri))
+            }
+            mediaSourceBuilder.add(segment, 3000)
         }
         return mediaSourceBuilder.build()
     }

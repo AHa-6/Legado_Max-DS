@@ -162,6 +162,10 @@ fun Request.Builder.postForm(encodedForm: String) {
     post(encodedForm.toRequestBody(formContentType))
 }
 
+fun Request.Builder.putForm(encodedForm: String) {
+    put(encodedForm.toRequestBody(formContentType))
+}
+
 @Suppress("unused")
 fun Request.Builder.postForm(form: Map<String, String>, encoded: Boolean = false) {
     val formBody = FormBody.Builder()
@@ -217,4 +221,8 @@ fun Request.Builder.postJson(json: String?) {
         val requestBody = json.toRequestBody("application/json; charset=UTF-8".toMediaType())
         post(requestBody)
     }
+}
+
+fun Request.Builder.putJson(json: String) {
+    put(json.toRequestBody("application/json; charset=UTF-8".toMediaType()))
 }
