@@ -12,6 +12,7 @@
         android:layout_height="wrap_content"
         app:contentInsetStartWithNavigation="0dp"
         app:contentLayout="@layout/view_search"
+        app:skipTopBarConfig="true"
         app:layout_constraintTop_toTopOf="parent"
         app:title="搜索" />
 

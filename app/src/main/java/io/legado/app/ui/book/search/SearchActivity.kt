@@ -40,7 +40,6 @@ import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.eInkGrayscale
 import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.lib.theme.primaryColor
-import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.ui.about.AppLogDialog
 import io.legado.app.model.blockrule.BlockRuleStore
 import io.legado.app.ui.blockrule.BlockRuleConfigDialog
@@ -48,6 +47,7 @@ import io.legado.app.ui.book.info.BookInfoActivity
 import io.legado.app.ui.book.source.manage.BookSourceActivity
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.ui.widget.components.BookBottomSheet
+import io.legado.app.ui.widget.refreshTopBarContentColor
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.runtime.getValue
@@ -64,6 +64,7 @@ import io.legado.app.utils.invisible
 import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.putPrefInt
 import io.legado.app.utils.setEdgeEffectColor
+import io.legado.app.utils.setLightStatusBar
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.transaction
@@ -81,7 +82,7 @@ import splitties.init.appCtx
 import kotlin.math.abs
 
 class SearchActivity :
-    VMBaseActivity<ActivityBookSearchBinding, SearchViewModel>(),
+    VMBaseActivity<ActivityBookSearchBinding, SearchViewModel>(imageBg = false),
     BookAdapter.CallBack,
     HistoryKeyAdapter.CallBack,
     SearchScopeDialog.Callback,
@@ -127,7 +128,15 @@ class SearchActivity :
     /** 书籍弹窗 ComposeView */
     private var bookSheetComposeView: ComposeView? = null
 
+    override fun setupSystemBar() {
+        super.setupSystemBar()
+        setLightStatusBar(ColorUtils.isColorLight(backgroundColor))
+    }
+
     override fun onActivityCreated(savedInstanceState: Bundle?) {
+        // 搜索页不借用首页壁纸，顶栏与搜索历史共用同一块纯色底。
+        binding.titleBar.setBackgroundColor(backgroundColor)
+        binding.titleBar.refreshTopBarContentColor()
         binding.llInputHelp.setBackgroundColor(backgroundColor)
         initRecyclerView()
         initSearchView()
@@ -272,7 +281,6 @@ class SearchActivity :
     }
 
     private fun initSearchView() {
-        searchView.applyTint(primaryTextColor)
         searchView.isSubmitButtonEnabled = true
         searchView.queryHint = getString(R.string.search_book_key)
         searchView.setOnQueryTextListener(object : SearchView.OnQueryTextListener {

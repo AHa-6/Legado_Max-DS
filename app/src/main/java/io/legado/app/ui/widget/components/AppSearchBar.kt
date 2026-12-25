@@ -27,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.tooling.preview.Preview
@@ -49,7 +50,8 @@ import io.legado.app.ui.theme.pageInputContainerColor
  * @param showClearButton 是否显示右侧清除按钮
  * @param onClear 点击清除按钮回调（null 时不渲染；默认为清空 query）
  * @param modifier Modifier
- * @param containerColor 输入区底色（默认 [pageCardContainerColor]；顶栏等自定义底色场景可覆写）
+ * @param containerColor 输入区底色，默认 [pageInputContainerColor]
+ * @param contentColor 透明输入框可沿用所在顶栏的前景色，未指定时保留列表页配色
  * @param contentPadding 输入区外边距（默认列表页的 16/8；嵌进顶栏等窄条场景传 `PaddingValues(0.dp)`）
  * @param cornerRadius 输入区圆角（默认列表卡片档 8dp；顶栏 36dp 高的小控件传 10dp 更接近药丸收角）
  */
@@ -63,8 +65,11 @@ fun AppSearchBar(
     containerColor: Color = pageInputContainerColor(),
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
     cornerRadius: Dp = 8.dp,
+    contentColor: Color? = null,
     onClear: (() -> Unit)? = { onQueryChange("") }
 ) {
+    val hintColor = contentColor?.copy(alpha = 0.72f)
+        ?: MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -84,7 +89,7 @@ fun AppSearchBar(
                 imageVector = Icons.Default.Search,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                tint = hintColor
             )
             Spacer(modifier = Modifier.width(8.dp))
             // 输入框
@@ -97,7 +102,7 @@ fun AppSearchBar(
                     Text(
                         text = hint,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        color = hintColor
                     )
                 }
                 // 实际输入框
@@ -106,8 +111,9 @@ fun AppSearchBar(
                     onValueChange = onQueryChange,
                     modifier = Modifier.fillMaxWidth(),
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = contentColor ?: MaterialTheme.colorScheme.onSurface
                     ),
+                    cursorBrush = SolidColor(contentColor ?: Color.Black),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { })
@@ -121,7 +127,7 @@ fun AppSearchBar(
                         imageVector = Icons.Default.Clear,
                         contentDescription = stringResource(R.string.clear),
                         modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                        tint = hintColor
                     )
                 }
             }

@@ -27,7 +27,6 @@ import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.lib.theme.eInkGrayscale
 import io.legado.app.ui.theme.AppDimens
-import io.legado.app.ui.theme.pageInputContainerColor
 
 /**
  * NG 形态的下拉动作菜单容器。
@@ -63,7 +62,7 @@ fun NgActionMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         shape = RoundedCornerShape(AppDimens.ngMenuCornerRadius),
-        containerColor = pageInputContainerColor(),
+        containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
         shadowElevation = AppDimens.ngMenuShadowElevation,
         content = content,

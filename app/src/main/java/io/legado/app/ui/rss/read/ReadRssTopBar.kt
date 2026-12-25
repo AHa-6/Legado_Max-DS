@@ -1,6 +1,6 @@
 package io.legado.app.ui.rss.read
 
-import android.app.Activity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -34,11 +35,10 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowInsetsControllerCompat
 import io.legado.app.R
 import io.legado.app.ui.theme.AppDimens
-import io.legado.app.ui.theme.pageTopBarBackground
-import io.legado.app.ui.theme.pageTopBarColors
 import io.legado.app.ui.widget.components.NgActionMenu
 import io.legado.app.ui.widget.components.NgMenuDivider
 import io.legado.app.ui.widget.components.NgMenuRow
+import io.legado.app.utils.activity
 
 /**
  * 阅读订阅源页顶栏（点开某个订阅源之后的那一页）。
@@ -73,10 +73,7 @@ import io.legado.app.ui.widget.components.NgMenuRow
  *
  * ## 状态栏图标
  *
- * 这一页原来由 `TitleBar.applyTopBarConfig()` 顺手把状态栏图标刷成与顶栏内容色同向。
- * 换掉 TitleBar 后这条链路断了，所以这里按 [io.legado.app.ui.theme.PageTopBarColors.contentColor]
- * 的亮度自己设一次 `isAppearanceLightStatusBars`——顶栏是浅色（含浅色壁纸合成后偏亮）时
- * 状态栏用深色图标，反之用浅色。
+ * 网页与首页壁纸无关，顶栏和状态栏统一铺主题背景色，按这块底色决定状态栏图标深浅。
  *
  * @param modifier Modifier（structure.md §3.1：永远是第一个参数）
  * @param title 当前标题，随网页 `onPageFinished` 更新
@@ -98,11 +95,11 @@ internal fun ReadRssTopBar(
     onBack: () -> Unit,
     onAction: (Int) -> Unit,
 ) {
-    val colors = pageTopBarColors()
-    val contentColor = colors.contentColor
+    val backgroundColor = MaterialTheme.colorScheme.background
+    val contentColor = MaterialTheme.colorScheme.onBackground
     var menuExpanded by remember { mutableStateOf(false) }
 
-    ApplyStatusBarIconTint(contentColor)
+    ApplyStatusBarIconTint(backgroundColor)
 
     val titleInset = AppDimens.readRssTopBarActionSlot * ActionSlotCount +
         AppDimens.readRssTopBarTitleGap
@@ -110,7 +107,8 @@ internal fun ReadRssTopBar(
     Column(
         modifier = modifier
             // 背景先于 statusBarsPadding：顶栏底色要盖住状态栏区域，与原来 opaque 的 TitleBar 一致
-            .pageTopBarBackground(colors)
+            .fillMaxWidth()
+            .background(backgroundColor)
             .statusBarsPadding(),
     ) {
         Box(
@@ -309,11 +307,11 @@ private fun NgTopBarIcon(
  * 状态栏会留着深色底 + 白色图标（或反之），与页面顶部形成第二块颜色。
  */
 @Composable
-private fun ApplyStatusBarIconTint(contentColor: Color) {
+private fun ApplyStatusBarIconTint(backgroundColor: Color) {
     val view = LocalView.current
-    val lightStatusBar = contentColor.luminance() > 0.5f
+    val lightStatusBar = backgroundColor.luminance() >= 0.5f
     SideEffect {
-        val activity = view.context as? Activity ?: return@SideEffect
+        val activity = view.activity ?: return@SideEffect
         // 只改状态栏：导航栏底色由 BaseActivity.upNavigationBarColor 按主题设定，
         // 这里跟着顶栏刷会把导航栏图标与它自己的底色弄反（深底深图标）。
         WindowInsetsControllerCompat(activity.window, view)
