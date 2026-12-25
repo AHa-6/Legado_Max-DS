@@ -1,380 +1,153 @@
 package io.legado.app.ui.book.source.manage
 
 import android.content.Context
-import android.graphics.Color
-import android.os.Bundle
-import android.view.View
-import android.view.ViewGroup
-import android.widget.ImageView
-import android.widget.PopupMenu
-import androidx.core.os.bundleOf
-import androidx.core.view.doOnLayout
-import androidx.recyclerview.widget.DiffUtil
-import androidx.recyclerview.widget.RecyclerView
+import android.view.MenuItem
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.ExploreOff
+import androidx.compose.material.icons.outlined.Login
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.VerticalAlignBottom
+import androidx.compose.material.icons.outlined.VerticalAlignTop
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import io.legado.app.R
-import io.legado.app.base.adapter.ItemViewHolder
-import io.legado.app.base.adapter.RecyclerAdapter
 import io.legado.app.data.entities.BookSourcePart
-import io.legado.app.databinding.ItemBookSourceBinding
-import io.legado.app.lib.theme.backgroundColor
 import io.legado.app.model.Debug
 import io.legado.app.ui.login.SourceLoginActivity
-import io.legado.app.ui.widget.recycler.DragSelectTouchHelper
-import io.legado.app.ui.widget.recycler.ItemTouchCallback
-import io.legado.app.utils.ColorUtils
-import io.legado.app.utils.buildMainHandler
-import io.legado.app.utils.gone
-import io.legado.app.utils.invisible
+import io.legado.app.ui.source.SourceAction
+import io.legado.app.ui.source.SourceListState
+import io.legado.app.ui.source.SourceManagementScreen
+import io.legado.app.ui.source.SourceRow
 import io.legado.app.utils.startActivity
-import io.legado.app.utils.visible
-import java.util.Collections
 
-
-class BookSourceAdapter(
-    context: Context,
-    private val callBack: CallBack,
-    private val recyclerView: RecyclerView
-) : RecyclerAdapter<BookSourcePart, ItemBookSourceBinding>(context),
-    ItemTouchCallback.Callback {
-
-    private val selected = linkedSetOf<BookSourcePart>()
+/** 把书源特有的发现标记、登录、调试及校验进度接到共用的源管理列表。 */
+class BookSourceAdapter(private val callBack: CallBack) {
+    internal val state = SourceListState<BookSourcePart>(
+        keyOf = BookSourcePart::bookSourceUrl,
+        orderOf = BookSourcePart::customOrder,
+        withOrder = { item, order -> item.copy(customOrder = order) },
+        saveOrder = callBack::upOrder,
+    )
     private val finalMessageRegex = Regex("成功|失败")
-    private val handler = buildMainHandler()
-    var showSourceHost = false
+    private var checkRevision by mutableIntStateOf(0)
 
-    val selection: List<BookSourcePart>
-        get() {
-            return getItems().filter {
-                selected.contains(it)
-            }
-        }
-
-    fun setSelection(position: Int) {
-        getItem(position)?.let { item ->
-            selected.add(item)
-            notifyItemChanged(position, bundleOf("selected" to null))
-            callBack.upCountView()
-        }
-    }
-
-    val diffItemCallback = object : DiffUtil.ItemCallback<BookSourcePart>() {
-
-        override fun areItemsTheSame(oldItem: BookSourcePart, newItem: BookSourcePart): Boolean {
-            return oldItem.bookSourceUrl == newItem.bookSourceUrl
-        }
-
-        override fun areContentsTheSame(oldItem: BookSourcePart, newItem: BookSourcePart): Boolean {
-            return oldItem.bookSourceName == newItem.bookSourceName
-                    && oldItem.bookSourceGroup == newItem.bookSourceGroup
-                    && oldItem.enabled == newItem.enabled
-                    && oldItem.enabledExplore == newItem.enabledExplore
-                    && oldItem.hasExploreUrl == newItem.hasExploreUrl
-        }
-
-        override fun getChangePayload(oldItem: BookSourcePart, newItem: BookSourcePart): Any? {
-            val payload = Bundle()
-            if (oldItem.bookSourceName != newItem.bookSourceName
-                || oldItem.bookSourceGroup != newItem.bookSourceGroup
-            ) {
-                payload.putBoolean("upName", true)
-            }
-            if (oldItem.enabled != newItem.enabled) {
-                payload.putBoolean("enabled", newItem.enabled)
-            }
-            if (oldItem.enabledExplore != newItem.enabledExplore ||
-                oldItem.hasExploreUrl != newItem.hasExploreUrl
-            ) {
-                payload.putBoolean("upExplore", true)
-            }
-            if (payload.isEmpty) {
-                return null
-            }
-            return payload
-        }
-
-    }
-
-    override fun getViewBinding(parent: ViewGroup): ItemBookSourceBinding {
-        return ItemBookSourceBinding.inflate(inflater, parent, false)
-    }
-
-    override fun convert(
-        holder: ItemViewHolder,
-        binding: ItemBookSourceBinding,
-        item: BookSourcePart,
-        payloads: MutableList<Any>
-    ) {
-        binding.run {
-            if (payloads.isEmpty()) {
-                root.setBackgroundColor(ColorUtils.withAlpha(context.backgroundColor, 0.5f))
-                cbBookSource.text = item.getDisPlayNameGroup()
-                swtEnabled.isChecked = item.enabled
-                cbBookSource.isChecked = selected.contains(item)
-                upCheckSourceMessage(binding, item)
-                upShowExplore(ivExplore, item)
-                upSourceHost(binding, holder.layoutPosition)
-            } else {
-                for (i in payloads.indices) {
-                    val bundle = payloads[i] as Bundle
-                    bundle.keySet().forEach {
-                        when (it) {
-                            "enabled" -> swtEnabled.isChecked = bundle.getBoolean("enabled")
-                            "upName" -> cbBookSource.text = item.getDisPlayNameGroup()
-                            "upExplore" -> upShowExplore(ivExplore, item)
-                            "selected" -> cbBookSource.isChecked = selected.contains(item)
-                            "checkSourceMessage" -> upCheckSourceMessage(binding, item)
-                            "upSourceHost" -> upSourceHost(binding, holder.layoutPosition)
-                        }
-                    }
-                }
-            }
+    @Composable
+    fun Content(onAction: (MenuItem) -> Unit, onDeleteSelection: () -> Unit) {
+        val context = LocalContext.current
+        SourceManagementScreen(
+            state = state,
+            hostOf = callBack::getSourceHost,
+            selectionMenu = R.menu.book_source_sel,
+            onAction = onAction,
+            onDeleteSelection = onDeleteSelection,
+            slideSelection = true,
+        ) { source, selected, onSelect ->
+            SourceRow(
+                name = source.bookSourceName,
+                group = source.bookSourceGroup,
+                enabled = source.enabled,
+                selected = selected,
+                onSelect = onSelect,
+                onEnable = { checked ->
+                    state.replace(source.copy(enabled = checked))
+                    callBack.enable(checked, source)
+                },
+                explore = source.enabledExplore.takeIf { source.hasExploreUrl },
+                menu = { actions(context, source) },
+            )
+            CheckStatus(source.bookSourceUrl)
         }
     }
 
-    override fun registerListener(holder: ItemViewHolder, binding: ItemBookSourceBinding) {
-        binding.apply {
-            swtEnabled.setOnUserCheckedChangeListener { checked ->
-                getItem(holder.layoutPosition)?.let {
-                    it.enabled = checked
-                    callBack.enable(checked, it)
-                }
-            }
-            cbBookSource.setOnUserCheckedChangeListener { checked ->
-                getItem(holder.layoutPosition)?.let {
-                    if (checked) {
-                        selected.add(it)
-                    } else {
-                        selected.remove(it)
-                    }
-                    callBack.upCountView()
-                }
-            }
-            ivEdit.setOnClickListener {
-                getItem(holder.layoutPosition)?.let {
-                    callBack.edit(it)
-                }
-            }
-            ivMenuMore.setOnClickListener {
-                showMenu(ivMenuMore, holder.layoutPosition)
-            }
-        }
-    }
-
-    override fun onCurrentListChanged() {
-        callBack.upCountView()
-        recyclerView.doOnLayout {
-            handler.post {
-                notifyItemRangeChanged(0, itemCount, bundleOf("upSourceHost" to null))
-            }
-        }
-    }
-
-    private fun showMenu(view: View, position: Int) {
-        val source = getItem(position) ?: return
-        val popupMenu = PopupMenu(context, view)
-        popupMenu.inflate(R.menu.book_source_item)
-        popupMenu.menu.findItem(R.id.menu_top).isVisible = callBack.sort == BookSourceSort.Default
-        popupMenu.menu.findItem(R.id.menu_bottom).isVisible =
-            callBack.sort == BookSourceSort.Default
-        val qyMenu = popupMenu.menu.findItem(R.id.menu_enable_explore)
-        if (!source.hasExploreUrl) {
-            qyMenu.isVisible = false
-        } else {
-            if (source.enabledExplore) {
-                qyMenu.setTitle(R.string.disable_explore)
-            } else {
-                qyMenu.setTitle(R.string.enable_explore)
-            }
-        }
-        val loginMenu = popupMenu.menu.findItem(R.id.menu_login)
-        loginMenu.isVisible = source.hasLoginUrl
-        popupMenu.setOnMenuItemClickListener { menuItem ->
-            when (menuItem.itemId) {
-                R.id.menu_top -> callBack.toTop(source)
-                R.id.menu_bottom -> callBack.toBottom(source)
-                R.id.menu_login -> context.startActivity<SourceLoginActivity> {
+    private fun actions(context: Context, source: BookSourcePart): List<SourceAction> = buildList {
+        add(SourceAction(context.getString(R.string.edit), Icons.Outlined.Edit) { callBack.edit(source) })
+        add(SourceAction(context.getString(R.string.search), Icons.Outlined.Search) { callBack.searchBook(source) })
+        add(SourceAction(context.getString(R.string.debug), Icons.Outlined.BugReport) { callBack.debug(source) })
+        if (source.hasLoginUrl) {
+            add(SourceAction(context.getString(R.string.login), Icons.Outlined.Login) {
+                context.startActivity<SourceLoginActivity> {
                     putExtra("type", "bookSource")
                     putExtra("key", source.bookSourceUrl)
                 }
+            })
+        }
+        if (source.hasExploreUrl) {
+            val label = if (source.enabledExplore) R.string.disable_explore else R.string.enable_explore
+            val icon = if (source.enabledExplore) Icons.Outlined.ExploreOff else Icons.Outlined.Explore
+            add(SourceAction(context.getString(label), icon) {
+                callBack.enableExplore(!source.enabledExplore, source)
+            })
+        }
+        if (callBack.sort == BookSourceSort.Default) {
+            add(SourceAction(context.getString(R.string.to_top), Icons.Outlined.VerticalAlignTop) {
+                callBack.toTop(source)
+            })
+            add(SourceAction(context.getString(R.string.to_bottom), Icons.Outlined.VerticalAlignBottom) {
+                callBack.toBottom(source)
+            })
+        }
+        add(SourceAction(context.getString(R.string.delete), Icons.Outlined.Delete, destructive = true) {
+            callBack.del(source)
+        })
+    }
 
-                R.id.menu_search -> callBack.searchBook(source)
-                R.id.menu_debug_source -> callBack.debug(source)
-
-                R.id.menu_del -> {
-                    callBack.del(source)
-                    selected.remove(source)
+    /** 校验服务更新的是普通 Map；只让可见行的校验区订阅刷新，不反复提交整张源列表。 */
+    fun refreshCheckMessages() {
+        if (!Debug.isChecking) {
+            state.items.forEach { source ->
+                val url = source.bookSourceUrl
+                val message = Debug.debugMessageMap[url]
+                if (!message.isNullOrEmpty() && !message.contains(finalMessageRegex)) {
+                    Debug.updateFinalMessage(url, "校验失败")
                 }
-
-                R.id.menu_enable_explore -> {
-                    callBack.enableExplore(!source.enabledExplore, source)
-                }
             }
-            true
         }
-        popupMenu.show()
+        checkRevision++
     }
 
-    private fun upShowExplore(iv: ImageView, source: BookSourcePart) {
-        when {
-            !source.hasExploreUrl -> {
-                iv.invisible()
-            }
-
-            source.enabledExplore -> {
-                iv.setColorFilter(Color.GREEN)
-                iv.visible()
-                iv.contentDescription = context.getString(R.string.tag_explore_enabled)
-            }
-
-            else -> {
-                iv.setColorFilter(Color.RED)
-                iv.visible()
-                iv.contentDescription = context.getString(R.string.tag_explore_disabled)
+    @Composable
+    private fun CheckStatus(url: String) {
+        val message = remember(url, checkRevision) { Debug.debugMessageMap[url].orEmpty() }
+        if (message.isEmpty()) return
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 48.dp, end = 24.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (Debug.isChecking && !message.contains(finalMessageRegex)) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
             }
         }
     }
-
-    private fun upCheckSourceMessage(
-        binding: ItemBookSourceBinding,
-        item: BookSourcePart
-    ) = binding.run {
-        val msg = Debug.debugMessageMap[item.bookSourceUrl] ?: ""
-        ivDebugText.text = msg
-        val isEmpty = msg.isEmpty()
-        var isFinalMessage = msg.contains(finalMessageRegex)
-        if (!Debug.isChecking && !isFinalMessage) {
-            Debug.updateFinalMessage(item.bookSourceUrl, "校验失败")
-            ivDebugText.text = Debug.debugMessageMap[item.bookSourceUrl] ?: ""
-            isFinalMessage = true
-        }
-        ivDebugText.visibility =
-            if (!isEmpty) View.VISIBLE else View.GONE
-        ivProgressBar.visibility =
-            if (isFinalMessage || isEmpty || !Debug.isChecking) View.GONE else View.VISIBLE
-    }
-
-    private fun upSourceHost(binding: ItemBookSourceBinding, position: Int) = binding.run {
-        if (showSourceHost && isItemHeader(position)) {
-            tvHostText.text = getHeaderText(position)
-            tvHostText.visible()
-        } else {
-            tvHostText.gone()
-        }
-    }
-
-    fun selectAll() {
-        getItems().forEach {
-            selected.add(it)
-        }
-        notifyItemRangeChanged(0, itemCount, bundleOf(Pair("selected", null)))
-        callBack.upCountView()
-    }
-
-    fun revertSelection() {
-        getItems().forEach {
-            if (selected.contains(it)) {
-                selected.remove(it)
-            } else {
-                selected.add(it)
-            }
-        }
-        notifyItemRangeChanged(0, itemCount, bundleOf(Pair("selected", null)))
-        callBack.upCountView()
-    }
-
-    fun checkSelectedInterval() {
-        val selectedPosition = linkedSetOf<Int>()
-        getItems().forEachIndexed { index, it ->
-            if (selected.contains(it)) {
-                selectedPosition.add(index)
-            }
-        }
-        val minPosition = Collections.min(selectedPosition)
-        val maxPosition = Collections.max(selectedPosition)
-        val itemCount = maxPosition - minPosition + 1
-        for (i in minPosition..maxPosition) {
-            getItem(i)?.let {
-                selected.add(it)
-            }
-        }
-        notifyItemRangeChanged(minPosition, itemCount, bundleOf(Pair("selected", null)))
-        callBack.upCountView()
-    }
-
-    fun getHeaderText(position: Int): String {
-        val source = getItem(position)!!
-        return callBack.getSourceHost(source.bookSourceUrl)
-    }
-
-    fun isItemHeader(position: Int): Boolean {
-        if (position == 0) return true
-        val lastHost = getHeaderText(position - 1)
-        val curHost = getHeaderText(position)
-        return lastHost != curHost
-    }
-
-    override fun swap(srcPosition: Int, targetPosition: Int): Boolean {
-        val srcItem = getItem(srcPosition)
-        val targetItem = getItem(targetPosition)
-        if (srcItem != null && targetItem != null) {
-            val srcOrder = srcItem.customOrder
-            srcItem.customOrder = targetItem.customOrder
-            targetItem.customOrder = srcOrder
-            movedItems.add(srcItem)
-            movedItems.add(targetItem)
-        }
-        swapItem(srcPosition, targetPosition)
-        return true
-    }
-
-    private val movedItems = hashSetOf<BookSourcePart>()
-
-    override fun onClearView(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder) {
-        if (movedItems.isNotEmpty()) {
-            val sortNumberSet = hashSetOf<Int>()
-            movedItems.forEach {
-                sortNumberSet.add(it.customOrder)
-            }
-            if (movedItems.size > sortNumberSet.size) {
-                callBack.upOrder(getItems().mapIndexed { index, bookSourcePart ->
-                    bookSourcePart.customOrder = if (callBack.isSortAscending) index else -index
-                    bookSourcePart
-                })
-            } else {
-                callBack.upOrder(movedItems.toList())
-            }
-            movedItems.clear()
-        }
-    }
-
-    val dragSelectCallback: DragSelectTouchHelper.Callback =
-        object : DragSelectTouchHelper.AdvanceCallback<BookSourcePart>(Mode.ToggleAndReverse) {
-            override fun currentSelectedId(): MutableSet<BookSourcePart> {
-                return selected
-            }
-
-            override fun getItemId(position: Int): BookSourcePart {
-                return getItem(position)!!
-            }
-
-            override fun updateSelectState(position: Int, isSelected: Boolean): Boolean {
-                getItem(position)?.let {
-                    if (isSelected) {
-                        selected.add(it)
-                    } else {
-                        selected.remove(it)
-                    }
-                    notifyItemChanged(position, bundleOf(Pair("selected", null)))
-                    callBack.upCountView()
-                    return true
-                }
-                return false
-            }
-        }
 
     interface CallBack {
         val sort: BookSourceSort
-        val isSortAscending: Boolean
         fun del(bookSource: BookSourcePart)
         fun edit(bookSource: BookSourcePart)
         fun toTop(bookSource: BookSourcePart)
@@ -384,7 +157,6 @@ class BookSourceAdapter(
         fun upOrder(items: List<BookSourcePart>)
         fun enable(enable: Boolean, bookSource: BookSourcePart)
         fun enableExplore(enable: Boolean, bookSource: BookSourcePart)
-        fun upCountView()
         fun getSourceHost(origin: String): String
     }
 }

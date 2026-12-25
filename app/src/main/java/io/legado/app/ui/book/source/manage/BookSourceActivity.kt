@@ -11,14 +11,11 @@ import android.view.SubMenu
 import android.view.WindowManager
 import androidx.activity.viewModels
 import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.widget.PopupMenu
 import androidx.appcompat.widget.SearchView
-import androidx.core.os.bundleOf
+import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.recyclerview.widget.ItemTouchHelper
-import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.snackbar.Snackbar
 import io.legado.app.R
 import io.legado.app.base.VMBaseActivity
@@ -32,7 +29,6 @@ import io.legado.app.databinding.DialogEditTextBinding
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.lib.dialogs.alert
 import io.legado.app.lib.theme.eInkGrayscale
-import io.legado.app.lib.theme.primaryColor
 import io.legado.app.lib.theme.primaryTextColor
 import io.legado.app.model.CheckSource
 import io.legado.app.model.Debug
@@ -50,10 +46,7 @@ import io.legado.app.ui.browser.WebViewActivity
 import io.legado.app.ui.config.CheckSourceConfig
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.qrcode.QrCodeResult
-import io.legado.app.ui.widget.SelectActionBar
-import io.legado.app.ui.widget.recycler.DragSelectTouchHelper
-import io.legado.app.ui.widget.recycler.ItemTouchCallback
-import io.legado.app.ui.widget.recycler.VerticalDivider
+import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.utils.ACache
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.applyTint
@@ -66,7 +59,6 @@ import io.legado.app.utils.observeEvent
 import io.legado.app.help.ExportResultHandler
 import io.legado.app.utils.StringUtils
 import io.legado.app.utils.sendToClip
-import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.share
 import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.showHelp
@@ -75,6 +67,7 @@ import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.transaction
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -92,15 +85,13 @@ import kotlinx.coroutines.withContext
  */
 class BookSourceActivity :
     VMBaseActivity<ActivityBookSourceBinding, BookSourceViewModel>(),
-    PopupMenu.OnMenuItemClickListener,
     BookSourceAdapter.CallBack,
-    SelectActionBar.CallBack,
     SearchView.OnQueryTextListener {
     override val binding by viewBinding(ActivityBookSourceBinding::inflate)
     override val viewModel by viewModels<BookSourceViewModel>()
     private val importRecordKey = "bookSourceRecordKey"
-    private val adapter by lazy { BookSourceAdapter(this, this, binding.recyclerView) }
-    private val itemTouchCallback by lazy { ItemTouchCallback(adapter) }
+    private val adapter by lazy { BookSourceAdapter(this) }
+    private val listState get() = adapter.state
     private val searchView: SearchView by lazy {
         binding.titleBar.findViewById(R.id.search_view)
     }
@@ -111,11 +102,11 @@ class BookSourceActivity :
     private var groupMenu: SubMenu? = null
     override var sort = BookSourceSort.Default
         private set
-    override var isSortAscending = true
+    var isSortAscending = true
         private set
     private var snackBar: Snackbar? = null
     private var isGroupSourcesByDomain = false
-    private val hostMap = hashMapOf<String, String>()
+    private val hostMap = ConcurrentHashMap<String, String>()
     private var locateSourceUrl: String? = null
     private var locateSourceName: String? = null
     private val qrResult = registerForActivityResult(QrCodeResult()) {
@@ -161,14 +152,13 @@ class BookSourceActivity :
         locateSourceUrl = intent.getStringExtra("locateSourceUrl")
         locateSourceName = intent.getStringExtra("locateSourceName")
         AppLog.put("BookSourceActivity启动: locateSourceUrl=$locateSourceUrl, locateSourceName=$locateSourceName")
-        initRecyclerView()
+        initComposeList()
         initSearchView()
         if (locateSourceUrl != null) {
             searchView.setQuery("", false)
         }
         upBookSource()
         initLiveDataGroup()
-        initSelectActionBar()
         resumeCheckSource()
         if (!LocalConfig.bookSourcesHelpVersionIsLast) {
             showHelp("SourceMBookHelp")
@@ -297,7 +287,6 @@ class BookSourceActivity :
             R.id.menu_group_sources_by_domain -> {
                 item.isChecked = !item.isChecked
                 isGroupSourcesByDomain = item.isChecked
-                adapter.showSourceHost = item.isChecked
                 upBookSource(searchView.query?.toString())
             }
 
@@ -313,20 +302,15 @@ class BookSourceActivity :
         return super.onCompatOptionsItemSelected(item)
     }
 
-    private fun initRecyclerView() {
-        binding.recyclerView.setEdgeEffectColor(primaryColor)
-        binding.recyclerView.addItemDecoration(VerticalDivider(this))
-        binding.recyclerView.adapter = adapter
-        binding.recyclerView.setFastScrollEnabled(true)
-        binding.recyclerView.isVerticalScrollBarEnabled = false
-        binding.recyclerView.recycledViewPool.setMaxRecycledViews(0, 15)
-        // When this page is opened, it is in selection mode
-        val dragSelectTouchHelper =
-            DragSelectTouchHelper(adapter.dragSelectCallback).setSlideArea(16, 50)
-        dragSelectTouchHelper.attachToRecyclerView(binding.recyclerView)
-        dragSelectTouchHelper.activeSlideSelect()
-        // Note: need judge selection first, so add ItemTouchHelper after it.
-        ItemTouchHelper(itemTouchCallback).attachToRecyclerView(binding.recyclerView)
+    private fun initComposeList() {
+        binding.composeList.setViewCompositionStrategy(
+            ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed,
+        )
+        binding.composeList.setContent {
+            LegadoTheme {
+                adapter.Content(onAction = ::onSelectionAction, onDeleteSelection = ::deleteSelection)
+            }
+        }
     }
 
     private fun initSearchView() {
@@ -430,14 +414,12 @@ class BookSourceActivity :
             ).catch {
                 AppLog.put("书源界面更新书源出错", it)
             }.flowOn(IO).conflate().collect { data ->
-                if (locateSourceUrl != null) {
-                    adapter.setItems(data)
-                } else {
-                    adapter.setItems(data, adapter.diffItemCallback, !Debug.isChecking)
-                }
-                itemTouchCallback.isCanDrag =
-                    sort == BookSourceSort.Default &&
-                    !isGroupSourcesByDomain
+                listState.submitItems(
+                    list = data,
+                    manual = sort == BookSourceSort.Default,
+                    ascending = isSortAscending,
+                    byDomain = isGroupSourcesByDomain,
+                )
                 tryLocateSource(data)
                 delay(500)
             }
@@ -455,23 +437,8 @@ class BookSourceActivity :
         }
         locateSourceUrl = null
         locateSourceName = null
-        binding.recyclerView.post {
-            (binding.recyclerView.layoutManager as? LinearLayoutManager)
-                ?.scrollToPositionWithOffset(index, 72.dpToPx())
-                ?: binding.recyclerView.scrollToPosition(index)
-            adapter.setSelection(index)
-            AppLog.put("locate book source done: index=$index")
-        }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        adapter.upResumed(true)
-    }
-
-    override fun onPause() {
-        adapter.upResumed(false)
-        super.onPause()
+        listState.locate(index, clearPrevious = false)
+        AppLog.put("locate book source done: index=$index")
     }
 
     private fun initLiveDataGroup() {
@@ -506,46 +473,28 @@ class BookSourceActivity :
         }
     }
 
-    override fun selectAll(selectAll: Boolean) {
-        if (selectAll) {
-            adapter.selectAll()
-        } else {
-            adapter.revertSelection()
-        }
-    }
-
-    override fun revertSelection() {
-        adapter.revertSelection()
-    }
-
-    override fun onClickSelectBarMainAction() {
+    private fun deleteSelection() {
         alert(titleResource = R.string.draw, messageResource = R.string.sure_del) {
-            yesButton { viewModel.del(adapter.selection) }
+            yesButton { viewModel.del(listState.selection) }
             noButton()
         }
     }
 
-    private fun initSelectActionBar() {
-        binding.selectActionBar.setMainActionText(R.string.delete)
-        binding.selectActionBar.inflateMenu(R.menu.book_source_sel)
-        binding.selectActionBar.setOnMenuItemClickListener(this)
-        binding.selectActionBar.setCallBack(this)
-    }
-
-    override fun onMenuItemClick(item: MenuItem?): Boolean {
-        when (item?.itemId) {
-            R.id.menu_enable_selection -> viewModel.enableSelection(adapter.selection)
-            R.id.menu_disable_selection -> viewModel.disableSelection(adapter.selection)
-            R.id.menu_enable_explore -> viewModel.enableSelectExplore(adapter.selection)
-            R.id.menu_disable_explore -> viewModel.disableSelectExplore(adapter.selection)
+    private fun onSelectionAction(item: MenuItem) {
+        when (item.itemId) {
+            R.id.menu_enable_selection -> viewModel.enableSelection(listState.selection)
+            R.id.menu_disable_selection -> viewModel.disableSelection(listState.selection)
+            R.id.menu_enable_explore -> viewModel.enableSelectExplore(listState.selection)
+            R.id.menu_disable_explore -> viewModel.disableSelectExplore(listState.selection)
             R.id.menu_check_source -> checkSource()
             R.id.menu_check_source_compose -> checkSourceCompose()
-            R.id.menu_top_sel -> viewModel.topSource(*adapter.selection.toTypedArray())
-            R.id.menu_bottom_sel -> viewModel.bottomSource(*adapter.selection.toTypedArray())
+            R.id.menu_top_sel -> viewModel.topSource(*listState.selection.toTypedArray())
+            R.id.menu_bottom_sel -> viewModel.bottomSource(*listState.selection.toTypedArray())
             R.id.menu_add_group -> selectionAddToGroups()
             R.id.menu_remove_group -> selectionRemoveFromGroups()
             R.id.menu_export_selection -> viewModel.saveToFile(
-                adapter,
+                listState.selection,
+                listState.itemCount,
                 searchView.query?.toString(),
                 isSortAscending,
                 sort,
@@ -561,7 +510,8 @@ class BookSourceActivity :
             }
 
             R.id.menu_share_source -> viewModel.saveToFile(
-                adapter,
+                listState.selection,
+                listState.itemCount,
                 searchView.query?.toString(),
                 isSortAscending,
                 sort,
@@ -569,9 +519,8 @@ class BookSourceActivity :
                 share(file)
             }
 
-            R.id.menu_check_selected_interval -> adapter.checkSelectedInterval()
+            R.id.menu_check_selected_interval -> listState.checkSelectedInterval()
         }
-        return true
     }
 
     @SuppressLint("InflateParams")
@@ -583,19 +532,18 @@ class BookSourceActivity :
             }
             customView { alertBinding.root }
             okButton {
-                keepScreenOn(true)
                 alertBinding.editView.text?.toString()?.let {
                     if (it.isNotEmpty()) {
                         CheckSource.keyword = it
                     }
                 }
-                val selectItems = adapter.selection
-                CheckSource.start(this@BookSourceActivity, selectItems)
-                val adapterItems = adapter.getItems()
-                val firstItem = adapterItems.indexOf(selectItems.firstOrNull())
-                val lastItem = adapterItems.indexOf(selectItems.lastOrNull())
-                Debug.isChecking = firstItem >= 0 && lastItem >= 0
-                startCheckMessageRefreshJob(firstItem, lastItem)
+                val selection = listState.selection
+                if (selection.isNotEmpty()) {
+                    keepScreenOn(true)
+                    Debug.isChecking = true
+                    CheckSource.start(this@BookSourceActivity, selection)
+                    startCheckMessageRefreshJob()
+                }
             }
             neutralButton(R.string.check_source_config)
             cancelButton()
@@ -616,7 +564,7 @@ class BookSourceActivity :
         }
         keepScreenOn(true)
         CheckSource.resume(this)
-        startCheckMessageRefreshJob(0, 0)
+        startCheckMessageRefreshJob()
     }
 
     @SuppressLint("InflateParams")
@@ -632,7 +580,7 @@ class BookSourceActivity :
             okButton {
                 alertBinding.editView.text?.toString()?.let {
                     if (it.isNotEmpty()) {
-                        viewModel.selectionAddToGroups(adapter.selection, it)
+                        viewModel.selectionAddToGroups(listState.selection, it)
                     }
                 }
             }
@@ -653,7 +601,7 @@ class BookSourceActivity :
             okButton {
                 alertBinding.editView.text?.toString()?.let {
                     if (it.isNotEmpty()) {
-                        viewModel.selectionRemoveFromGroups(adapter.selection, it)
+                        viewModel.selectionRemoveFromGroups(listState.selection, it)
                     }
                 }
             }
@@ -726,11 +674,8 @@ class BookSourceActivity :
             keepScreenOn(false)
             snackBar?.dismiss()
             snackBar = null
-            adapter.notifyItemRangeChanged(
-                0,
-                adapter.itemCount,
-                bundleOf(Pair("checkSourceMessage", null)),
-            )
+            checkMessageRefreshJob?.cancel()
+            adapter.refreshCheckMessages()
             groups.forEach { group ->
                 if (group.contains("失效") && searchView.query.isEmpty()) {
                     searchView.setQuery("失效", true)
@@ -740,27 +685,12 @@ class BookSourceActivity :
         }
     }
 
-    private fun startCheckMessageRefreshJob(firstItem: Int, lastItem: Int) {
+    private fun startCheckMessageRefreshJob() {
         checkMessageRefreshJob?.cancel()
         checkMessageRefreshJob = lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                while (isActive) {
-                    if (lastItem == 0) {
-                        adapter.notifyItemRangeChanged(
-                            0,
-                            adapter.itemCount,
-                            bundleOf(Pair("checkSourceMessage", null)),
-                        )
-                    } else {
-                        adapter.notifyItemRangeChanged(
-                            firstItem,
-                            lastItem + 1,
-                            bundleOf(Pair("checkSourceMessage", null)),
-                        )
-                    }
-                    if (!Debug.isChecking) {
-                        checkMessageRefreshJob?.cancel()
-                    }
+                while (isActive && Debug.isChecking) {
+                    adapter.refreshCheckMessages()
                     delay(300L)
                 }
             }
@@ -779,11 +709,6 @@ class BookSourceActivity :
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
-    }
-
-    override fun upCountView() {
-        binding.selectActionBar
-            .upCountView(adapter.selection.size, adapter.itemCount)
     }
 
     override fun getSourceHost(origin: String): String = hostMap.getOrPut(origin) {

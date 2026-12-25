@@ -14,23 +14,10 @@
         app:displayHomeAsUp="true"
         app:title="@string/rss_source" />
 
-    <FrameLayout
+    <androidx.compose.ui.platform.ComposeView
+        android:id="@+id/compose_list"
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_weight="1">
-
-        <!-- 列表本体已 Compose 化（RssSourceListScreen）：快速滚动条、多选、
-             行内菜单都在 Compose 侧实现，这里只留一个承载点。 -->
-        <androidx.compose.ui.platform.ComposeView
-            android:id="@+id/compose_list"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent" />
-
-    </FrameLayout>
-
-    <io.legado.app.ui.widget.SelectActionBar
-        android:id="@+id/select_action_bar"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content" />
+        android:layout_weight="1" />
 
 </LinearLayout>

@@ -7,7 +7,6 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.SubMenu
 import androidx.activity.viewModels
-import androidx.appcompat.widget.PopupMenu
 import androidx.appcompat.widget.SearchView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.lifecycleScope
@@ -38,7 +37,7 @@ import io.legado.app.ui.browser.WebViewActivity
 import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.qrcode.QrCodeResult
 import io.legado.app.ui.rss.source.edit.RssSourceEditActivity
-import io.legado.app.ui.widget.SelectActionBar
+import io.legado.app.ui.source.SourceListState
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.utils.isAbsUrl
 import io.legado.app.utils.launch
@@ -52,6 +51,7 @@ import io.legado.app.utils.splitNotBlank
 import io.legado.app.utils.startActivity
 import io.legado.app.utils.transaction
 import io.legado.app.utils.viewbindingdelegate.viewBinding
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -65,17 +65,18 @@ import kotlinx.coroutines.launch
  * 订阅源管理
  */
 class RssSourceActivity :
-    VMBaseActivity<ActivityRssSourceBinding, RssSourceViewModel>(),
-    PopupMenu.OnMenuItemClickListener,
-    SelectActionBar.CallBack,
-    RssSourceListState.CallBack {
+    VMBaseActivity<ActivityRssSourceBinding, RssSourceViewModel>() {
 
     override val binding by viewBinding(ActivityRssSourceBinding::inflate)
     override val viewModel by viewModels<RssSourceViewModel>()
     private val importRecordKey = "rssSourceRecordKey"
 
-    /** 列表状态：选中集、分组开关、定位请求、上下移排序都在这里（取代旧的 RecyclerView Adapter） */
-    private val listState by lazy { RssSourceListState(this) }
+    private val listState = SourceListState<RssSource>(
+        keyOf = RssSource::sourceUrl,
+        orderOf = RssSource::customOrder,
+        withOrder = { item, order -> item.copy(customOrder = order) },
+        saveOrder = { items -> viewModel.update(*items.toTypedArray()) },
+    )
     private val searchView: SearchView by lazy {
         binding.titleBar.findViewById(R.id.search_view)
     }
@@ -112,7 +113,7 @@ class RssSourceActivity :
     /**
      * 域名缓存，避免重复提取
      */
-    private val hostMap = hashMapOf<String, String>()
+    private val hostMap = ConcurrentHashMap<String, String>()
     private var locateSourceUrl: String? = null
     private var locateSourceName: String? = null
     private val qrCodeResult = registerForActivityResult(QrCodeResult()) {
@@ -134,8 +135,6 @@ class RssSourceActivity :
         locateSourceUrl = intent.getStringExtra("locateSourceUrl")
         locateSourceName = intent.getStringExtra("locateSourceName")
         AppLog.put("RssSourceActivity启动: locateSourceUrl=$locateSourceUrl, locateSourceName=$locateSourceName")
-        // 先备好底部多选栏，再挂 Compose 列表：initComposeList 末尾会用 listState 回填多选计数
-        initSelectActionBar()
         initComposeList()
         initSearchView()
         if (locateSourceUrl != null) {
@@ -240,7 +239,6 @@ class RssSourceActivity :
                 item.isChecked = !item.isChecked
                 groupSourcesByDomain = item.isChecked
                 appCtx.putPrefBoolean(PreferKey.rssSourceGroupByDomain, item.isChecked)
-                listState.showSourceHost = item.isChecked
                 upSourceFlow(searchView.query?.toString())
             }
 
@@ -272,8 +270,8 @@ class RssSourceActivity :
         return super.onCompatOptionsItemSelected(item)
     }
 
-    override fun onMenuItemClick(item: MenuItem?): Boolean {
-        when (item?.itemId) {
+    private fun onSelectionAction(item: MenuItem) {
+        when (item.itemId) {
             R.id.menu_enable_selection -> viewModel.enableSelection(listState.selection)
             R.id.menu_disable_selection -> viewModel.disableSelection(listState.selection)
             R.id.menu_add_group -> selectionAddToGroups()
@@ -297,7 +295,6 @@ class RssSourceActivity :
 
             R.id.menu_check_selected_interval -> listState.checkSelectedInterval()
         }
-        return true
     }
 
     private fun initComposeList() {
@@ -308,25 +305,21 @@ class RssSourceActivity :
             LegadoTheme {
                 RssSourceListScreen(
                     state = listState,
-                    onToggleEnabled = { source, checked -> toggleEnabled(source, checked) },
+                    hostOf = ::getSourceHost,
+                    onToggleEnabled = { source, checked ->
+                        val updated = source.copy(enabled = checked)
+                        listState.replace(updated)
+                        viewModel.update(updated)
+                    },
+                    onEdit = ::edit,
+                    onToTop = ::toTop,
+                    onToBottom = ::toBottom,
+                    onDelete = ::del,
+                    onAction = ::onSelectionAction,
+                    onDeleteSelection = ::delSourceDialog,
                 )
             }
         }
-        listState.showSourceHost = groupSourcesByDomain
-        upCountView()
-    }
-
-    /**
-     * 启停开关：实体就地改字段后立刻入库。
-     *
-     * 必须紧跟 [RssSourceListState.notifyChanged]——`RssSource` 是可变实体，对象引用不变，
-     * 不主动通知的话开关会一直显示旧值，直到 Room 回推新列表。
-     */
-    private fun toggleEnabled(source: RssSource, checked: Boolean) {
-        if (source.enabled == checked) return
-        source.enabled = checked
-        viewModel.update(source)
-        listState.notifyChanged()
     }
 
     private fun initSearchView() {
@@ -344,13 +337,6 @@ class RssSourceActivity :
                 }
             })
         }
-    }
-
-    private fun initSelectActionBar() {
-        binding.selectActionBar.setMainActionText(R.string.delete)
-        binding.selectActionBar.inflateMenu(R.menu.rss_source_sel)
-        binding.selectActionBar.setOnMenuItemClickListener(this)
-        binding.selectActionBar.setCallBack(this)
     }
 
     private fun initGroupFlow() {
@@ -401,22 +387,6 @@ class RssSourceActivity :
             }
             cancelButton()
         }
-    }
-
-    override fun selectAll(selectAll: Boolean) {
-        if (selectAll) {
-            listState.selectAll()
-        } else {
-            listState.revertSelection()
-        }
-    }
-
-    override fun revertSelection() {
-        listState.revertSelection()
-    }
-
-    override fun onClickSelectBarMainAction() {
-        delSourceDialog()
     }
 
     private fun delSourceDialog() {
@@ -515,11 +485,12 @@ class RssSourceActivity :
             }.catch {
                 AppLog.put("订阅源管理界面更新数据出错", it)
             }.flowOn(IO).conflate().collect {
-                listState.submitItems(it)
-                // 与原 ItemTouchCallback.isCanDrag 同口径：手动排序且未分组时才允许调顺序
-                listState.canReorder = sort == RssSourceSort.Default && !groupSourcesByDomain
-                // 拖拽/排序落库要用到方向：倒序显示时 customOrder 得反过来写
-                listState.sortAscending = sortAscending
+                listState.submitItems(
+                    list = it,
+                    manual = sort == RssSourceSort.Default,
+                    ascending = sortAscending,
+                    byDomain = groupSourcesByDomain,
+                )
                 tryLocateSource(it)
                 delay(100)
             }
@@ -537,21 +508,11 @@ class RssSourceActivity :
         }
         locateSourceUrl = null
         locateSourceName = null
-        // Compose 侧拿不到 recyclerView.post，改成往状态里投一个定位请求，
-        // 由 RssSourceListScreen 的 LaunchedEffect 消费后复位
-        listState.requestScrollTo(index)
-        listState.setSelection(index)
+        listState.locate(index, clearPrevious = true)
         AppLog.put("locate rss source done: index=$index")
     }
 
-    override fun upCountView() {
-        binding.selectActionBar.upCountView(
-            listState.selection.size,
-            listState.itemCount,
-        )
-    }
-
-    override fun getSourceHost(origin: String): String = hostMap.getOrPut(origin) {
+    private fun getSourceHost(origin: String): String = hostMap.getOrPut(origin) {
         NetworkUtils.getSubDomainOrNull(origin) ?: "#"
     }
 
@@ -594,7 +555,7 @@ class RssSourceActivity :
         }
     }
 
-    override fun del(source: RssSource) {
+    private fun del(source: RssSource) {
         alert(R.string.draw) {
             setMessage(getString(R.string.sure_del) + "\n" + source.sourceName)
             noButton()
@@ -604,17 +565,13 @@ class RssSourceActivity :
         }
     }
 
-    override fun edit(source: RssSource) {
+    private fun edit(source: RssSource) {
         startActivity<RssSourceEditActivity> {
             putExtra("sourceUrl", source.sourceUrl)
         }
     }
 
-    override fun update(vararg source: RssSource) {
-        viewModel.update(*source)
-    }
-
-    override fun toTop(source: RssSource) {
+    private fun toTop(source: RssSource) {
         if (sortAscending) {
             viewModel.topSource(source)
         } else {
@@ -622,15 +579,11 @@ class RssSourceActivity :
         }
     }
 
-    override fun toBottom(source: RssSource) {
+    private fun toBottom(source: RssSource) {
         if (sortAscending) {
             viewModel.bottomSource(source)
         } else {
             viewModel.topSource(source)
         }
-    }
-
-    override fun upOrder() {
-        viewModel.upOrder()
     }
 }
