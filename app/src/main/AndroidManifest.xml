@@ -626,11 +626,12 @@
         <activity
             android:name=".ui.association.FileAssociationActivity"
             android:exported="true"
+            android:icon="@mipmap/ic_file_association"
             android:launchMode="singleTop"
             android:theme="@style/AppTheme.Transparent">
             <!-- VIEW (Open with) action -->
             <!-- Works when an app knows the media type of a file, e.g. Gmail or Chrome. -->
-            <intent-filter>
+            <intent-filter android:icon="@mipmap/ic_file_association">
                 <action android:name="android.intent.action.VIEW" />
 
                 <category android:name="android.intent.category.DEFAULT" />
@@ -657,7 +658,7 @@
                 <data android:mimeType="application/octet-stream" />
             </intent-filter>
             <!-- Works when an app doesn't know the media type, e.g. Dropbox -->
-            <intent-filter>
+            <intent-filter android:icon="@mipmap/ic_file_association">
                 <action android:name="android.intent.action.VIEW" />
 
                 <category android:name="android.intent.category.DEFAULT" />
