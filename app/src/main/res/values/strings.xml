@@ -3696,11 +3696,12 @@ Night: %5$s / %6$s / %7$s / %8$s</string>
     <string name="cache_quality_cleanup_mode">Cleanup mode</string>
     <string name="cache_quality_manual">Manual</string>
     <string name="cache_quality_auto">Automatic</string>
-    <string name="cache_quality_auto_hint">Automatic mode checks local chapter text after a batch cache finishes or when you recheck. It clears empty text and text that matches an enabled rule with a nonblank match. A short chapter alone is kept for review. This setting is global and does not download chapters again.</string>
+    <string name="cache_quality_auto_hint">Automatic cleanup applies to all online text books. After a batch finishes or you stop it, cleanup waits for each book’s downloads, retries and writes to end. Empty text and nonblank matches to enabled rules are removed. When reading, a notice marks excluded text. Short chapters alone are kept. No automatic redownload.</string>
+    <string name="cache_quality_read_notice">[Abnormal chapter text detected. This content is not counted as cached.]</string>
     <string name="cache_quality_auto_confirm_title">Enable automatic cleanup?</string>
-    <string name="cache_quality_auto_confirm">Saving automatic mode will recheck the current report scope immediately and may clear empty text or text matched by enabled rules. Broad rules can match normal chapters. Short chapters alone are kept for review.</string>
-    <string name="cache_quality_auto_check">Recheck and clear</string>
-    <string name="cache_quality_auto_cleared">Automatically cleared %1$d chapter caches in the latest check.</string>
+    <string name="cache_quality_auto_confirm">This checks the current scope now. Empty text and nonblank matches to enabled rules will be cleared without further confirmation. Even if you stop a batch, cleanup waits for downloads and writes to finish. Broad rules may remove valid text.</string>
+    <string name="cache_quality_auto_check">Recheck</string>
+    <string name="cache_quality_auto_cleared">Automatically skipped or cleared %1$d chapters in the latest check.</string>
     <string name="cache_quality_no_pending">Automatic cleanup finished. There are no chapters left to review in this scope.</string>
     <string name="cache_quality_description">Manual mode only reports candidates. Select chapters and confirm to clear their local text cache; short chapters may be normal content.</string>
     <string name="cache_quality_busy">This book is still caching. Wait for it to finish or stop the task before checking or clearing chapters.</string>

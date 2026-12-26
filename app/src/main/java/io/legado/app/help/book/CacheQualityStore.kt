@@ -19,6 +19,8 @@ object CacheQualityStore {
     fun recordFailure(failure: CacheQualityFailure) = reports.recordFailure(failure)
     fun clearFailure(bookUrl: String, chapterUrl: String) = reports.clearFailure(bookUrl, chapterUrl)
     fun checked(check: CacheQualityCheck, issues: List<CacheQualityIssue>) = reports.checked(check, issues)
+    internal fun partiallyCleared(check: CacheQualityCheck, files: Set<String>) =
+        reports.partiallyCleared(check, files)
     fun removeIssues(ids: Set<String>) = reports.removeIssues(ids)
     fun removeBook(bookUrl: String) = reports.removeBook(bookUrl)
     fun clear() = reports.clear()

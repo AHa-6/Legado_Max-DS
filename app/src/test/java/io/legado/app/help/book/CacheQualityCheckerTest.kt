@@ -7,6 +7,17 @@ import org.junit.Test
 
 class CacheQualityCheckerTest {
     @Test
+    fun `异常提示只加在阅读排版副本中且空正文也能显示`() {
+        val original = BookContent(false, listOf("原始内容"), null)
+        val hint = "本次正文不计入缓存。"
+        assertEquals(listOf(hint, "原始内容"), original.withCacheNotice(hint).textList)
+        assertEquals(listOf("原始内容"), original.textList)
+        assertTrue(original === original.withCacheNotice(null))
+        val blank = original.copy(textList = emptyList())
+        assertEquals(listOf(hint), blank.withCacheNotice(hint).textList)
+    }
+
+    @Test
     fun `默认手动且自动只清理空正文和启用规则的有效命中`() {
         val manual = CacheQualitySettings()
         assertFalse(manual.autoClear)
@@ -33,6 +44,21 @@ class CacheQualityCheckerTest {
         assertTrue(eligible(custom, "请稍后再试"))
         assertFalse(eligible(custom, "已停用"))
         assertFalse(eligible(custom, "合法正文"))
+    }
+
+    @Test
+    fun `下载写入前与已缓存正文采用同一自动清理条件`() {
+        val manual = CacheQualitySettings(600, listOf(
+            CacheQualityRule(1, "错误提示"),
+            CacheQualityRule(2, "停用", enabled = false),
+            CacheQualityRule(3, "^\\s*"),
+        ))
+        val auto = manual.copy(autoClear = true)
+        assertFalse(manual.shouldDiscardDownload("错误提示"))
+        assertTrue(auto.shouldDiscardDownload(" \u200B"))
+        assertTrue(auto.shouldDiscardDownload("正文".repeat(400) + "错误提示"))
+        assertFalse(auto.shouldDiscardDownload("  短章"))
+        assertFalse(auto.shouldDiscardDownload("停用"))
     }
 
     @Test

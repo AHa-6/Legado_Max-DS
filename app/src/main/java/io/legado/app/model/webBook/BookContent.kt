@@ -95,6 +95,7 @@ object BookContent {
                 bookSource,
                 mNextChapterUrl,
             )
+            BookHelp.excludeDownloadedText(book, bookChapter, contentData.first)
             return Pair(contentData.first, null)
         }
 

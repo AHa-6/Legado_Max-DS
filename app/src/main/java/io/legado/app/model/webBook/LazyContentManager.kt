@@ -5,7 +5,10 @@ import io.legado.app.constant.AppPattern
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
+import io.legado.app.help.book.BookHelp
+import io.legado.app.help.book.CacheQualityStore
 import io.legado.app.help.book.isAudio
+import io.legado.app.help.book.isOnLineTxt
 import io.legado.app.help.book.isVideo
 import io.legado.app.help.config.AppConfig
 import io.legado.app.utils.HtmlFormatter
@@ -31,7 +34,8 @@ data class PageContent(
 
 interface LazyContentCallback {
     fun onPageLoading(pageIndex: Int) {}
-    fun onPageLoaded(pageIndex: Int, content: String)
+    suspend fun onPageLoaded(pageIndex: Int, content: String)
+    fun onCacheExcluded() {}
 }
 
 class LazyContentManager(
@@ -79,7 +83,7 @@ class LazyContentManager(
             if (isCompleted.get()) return -1
             val maxLoadedIndex = if (pages.isEmpty()) -1 else pages.keys.max()
             val nextIdx = maxLoadedIndex + 1
-            if (isPageLoaded(nextIdx) || isPageLoading(nextIdx)) return -1
+            if (isPageLoading(maxLoadedIndex) || isPageLoaded(nextIdx) || isPageLoading(nextIdx)) return -1
             return nextIdx
         }
     }
@@ -116,7 +120,7 @@ class LazyContentManager(
         callback?.onPageLoading(nextIdx)
 
         prefetchJob?.cancel()
-        prefetchJob = kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+        prefetchJob = scope.launch(Dispatchers.IO) {
             try {
                 val currentIdx = nextIdx - 1
                 val currentPage = pages[currentIdx] ?: return@launch
@@ -124,7 +128,6 @@ class LazyContentManager(
 
                 if (nextUrl.isNullOrBlank()) {
                     AppLog.put("懒加载: 无下一页URL，标记完成")
-                    isCompleted.set(true)
                     saveToCache()
                     totalPages.set(currentIdx + 1)
                     return@launch
@@ -135,7 +138,6 @@ class LazyContentManager(
                     NetworkUtils.getAbsoluteURL(redirectUrl, nextChapterUrl)
                 ) {
                     AppLog.put("懒加载: 下一页URL等于下一章URL，标记完成")
-                    isCompleted.set(true)
                     saveToCache()
                     totalPages.set(currentIdx + 1)
                     return@launch
@@ -192,6 +194,7 @@ class LazyContentManager(
                     AppLog.put("懒加载: 第${nextIdx + 1}页加载成功，内容长度=${content.length}")
 
                     callback?.onPageLoaded(nextIdx, content)
+                    finishIfLastPage(nextIdx)
                 }
             } catch (e: Exception) {
                 AppLog.put("懒加载: 预加载失败: ${e.localizedMessage}", e)
@@ -227,7 +230,6 @@ class LazyContentManager(
 
             val nextUrl = prevPage.nextUrl
             if (nextUrl.isNullOrBlank()) {
-                isCompleted.set(true)
                 saveToCache()
                 totalPages.set(index)
                 return null
@@ -237,7 +239,6 @@ class LazyContentManager(
                 NetworkUtils.getAbsoluteURL(redirectUrl, nextUrl) ==
                 NetworkUtils.getAbsoluteURL(redirectUrl, nextChapterUrl)
             ) {
-                isCompleted.set(true)
                 saveToCache()
                 totalPages.set(index)
                 return null
@@ -289,14 +290,32 @@ class LazyContentManager(
         return !currentPage.nextUrl.isNullOrBlank()
     }
 
+    /** 自动清理不能依赖读者再翻一次页：首屏就可能已经是整章。由阅读线程在本页排好后调用。 */
+    internal fun finishIfLastPage(index: Int) {
+        val page = pages[index] ?: return
+        if (isCompleted.get() || !book.isOnLineTxt || bookChapter.isVolume) return
+        val next = page.nextUrl
+        if (!next.isNullOrBlank() && (nextChapterUrl.isNullOrEmpty() ||
+                NetworkUtils.getAbsoluteURL(redirectUrl, next) != NetworkUtils.getAbsoluteURL(redirectUrl, nextChapterUrl))
+        ) return
+        if (!CacheQualityStore.settings().autoClear) return
+        totalPages.set(index + 1)
+        saveToCache()
+    }
+
     /**
-     * 保存完整内容到缓存文件
+     * 完整正文只处理一次。翻页查询已完成状态时也会调用这里，不能再次写入已拦截的内容。
      */
     fun saveToCache() {
+        if (!isCompleted.compareAndSet(false, true)) return
         try {
             val fullContent = getAllLoadedContent()
-            if (fullContent.isNotBlank()) {
-                io.legado.app.help.book.BookHelp.saveText(book, bookChapter, fullContent)
+            if (fullContent.isBlank() &&
+                (!book.isOnLineTxt || bookChapter.isVolume || !CacheQualityStore.settings().autoClear)
+            ) return
+            if (!BookHelp.saveDownloadedText(book, bookChapter, fullContent)) {
+                callback?.onCacheExcluded()
+            } else {
                 io.legado.app.constant.AppLog.put("懒加载: 已保存完整内容到缓存，章节${bookChapter.index}，长度=${fullContent.length}")
             }
         } catch (e: Exception) {

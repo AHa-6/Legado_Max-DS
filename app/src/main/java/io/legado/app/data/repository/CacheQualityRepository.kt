@@ -50,19 +50,21 @@ class CacheQualityRepository(
             val book = bookDao.getBook(url) ?: manifest?.let(CacheManifestHelper::toBook)
                 ?: return@forEach
             if (!book.isOnLineTxt) return@forEach
-            check(CacheBook.cacheBookMap[url]?.isRun() != true) {
-                appCtx.getString(R.string.cache_quality_busy)
+            if (CacheBook.isBusy(url)) {
+                // 这一书的批量任务会自行检查，不能让它阻断后续空闲书的自动清理。
+                if (settings.autoClear) return@forEach
+                error(appCtx.getString(R.string.cache_quality_busy))
             }
             CacheQualityScanner.check(
                 book, chapters(book, manifest), manifest, settings,
-                canAutoClear = { CacheBook.cacheBookMap[url]?.isRun() != true && !isExporting(url) },
+                canAutoClear = { !CacheBook.isBusy(url) && !isExporting(url) },
                 checkCancellation = { context.ensureActive() },
             )
         }
     }
 
     private fun checkCanClear(url: String) {
-        check(CacheBook.cacheBookMap[url]?.isRun() != true) { appCtx.getString(R.string.cache_quality_busy) }
+        check(!CacheBook.isBusy(url)) { appCtx.getString(R.string.cache_quality_busy) }
         check(!isExporting(url)) { appCtx.getString(R.string.cache_quality_export_busy) }
     }
 

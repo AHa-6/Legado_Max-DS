@@ -3115,11 +3115,12 @@
     <string name="cache_quality_cleanup_mode">清理方式</string>
     <string name="cache_quality_manual">手動</string>
     <string name="cache_quality_auto">自動</string>
-    <string name="cache_quality_auto_hint">自動模式會在批次快取完成或你重新檢查時讀取本機章節正文。空正文，或啟用規則匹配到非空文字的正文會自動清理；僅僅字數偏少的短章會保留供你複核。此設定是全域的，不會自動重新下載章節。</string>
+    <string name="cache_quality_auto_hint">全域自動清理空白正文和啟用規則比對到非空白文字的正文。批次快取完成或主動停止後，等本書下載、重試和寫入都結束再清理。閱讀時在正文中提示不計入快取。僅字數偏少的短章會保留，不自動重新下載。</string>
+    <string name="cache_quality_read_notice">【本章正文異常，本次內容不計入快取。】</string>
     <string name="cache_quality_auto_confirm_title">啟用自動清理？</string>
-    <string name="cache_quality_auto_confirm">儲存自動模式後會立即重新檢查目前報告範圍，可能清理空正文或被啟用規則命中的正文。過於寬泛的規則可能命中正常章節；僅僅短章不會自動清理。</string>
-    <string name="cache_quality_auto_check">重查並清理</string>
-    <string name="cache_quality_auto_cleared">最近一次檢查自動清理了 %1$d 章快取。</string>
+    <string name="cache_quality_auto_confirm">開啟後會立即檢查目前範圍。空白正文及啟用規則比對到非空白文字的正文將自動清理，不再逐章確認。批次快取完成或主動停止後，等本書下載和寫入結束再清理。過寬的規則可能誤刪正常正文。</string>
+    <string name="cache_quality_auto_check">重新檢查</string>
+    <string name="cache_quality_auto_cleared">最近一次檢查自動攔截或清理了 %1$d 章。</string>
     <string name="cache_quality_no_pending">自動清理已完成，目前範圍沒有待複核的章節。</string>
     <string name="cache_quality_description">手動模式只產生報告。選擇章節並確認後才會清理本機正文快取；短章也可能是正常內容。</string>
     <string name="cache_quality_busy">本書仍在快取，請等待完成或停止工作後再檢查、清除章節。</string>

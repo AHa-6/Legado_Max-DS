@@ -47,6 +47,18 @@ internal class CacheQualityReportStore(private val file: File) {
         ))
     }
 
+    /** 单章拦截或扫描中断不代表整本已复查，不覆盖未处理的正文记录及其规则。 */
+    @Synchronized
+    fun partiallyCleared(check: CacheQualityCheck, files: Set<String>) {
+        val report = snapshot()
+        val remaining = report.issues.filter { it.bookUrl == check.bookUrl && it.fileName !in files }
+        val previous = report.checks.firstOrNull { it.bookUrl == check.bookUrl }
+        val partial = if (previous != null && remaining.isNotEmpty()) {
+            check.copy(settings = previous.settings)
+        } else check
+        checked(partial, remaining)
+    }
+
     @Synchronized
     fun removeIssues(ids: Set<String>) {
         val report = snapshot()

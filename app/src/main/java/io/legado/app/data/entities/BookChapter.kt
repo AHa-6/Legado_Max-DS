@@ -100,6 +100,17 @@ data class BookChapter(
     @IgnoredOnParcel
     var titleMD5: String? = null
 
+    // 只跟随本次请求的章节实例；同一本书可能同时批量下载和前台阅读。
+    @Transient
+    @Ignore
+    @IgnoredOnParcel
+    internal var deferCacheCleanup = false
+
+    @Transient
+    @Ignore
+    @IgnoredOnParcel
+    internal var cacheQualityExcluded = false
+
     override fun putVariable(key: String, value: String?): Boolean {
         synchronized(variableMap) {
             if (super.putVariable(key, value)) {

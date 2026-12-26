@@ -197,13 +197,45 @@ object BookHelp {
         content: String,
     ) {
         try {
-            saveText(book, bookChapter, content)
-            // saveImages(bookSource, book, bookChapter, content)
+            if (!saveDownloadedText(book, bookChapter, content)) return
             postEvent(EventBus.SAVE_CONTENT, Pair(book, bookChapter))
         } catch (e: Throwable) {
             e.printStackTrace()
             AppLog.put("保存正文失败 ${book.name} ${bookChapter.title}", e)
         }
+    }
+
+    /** 只检查已完整获取的正文。无下一页规则的懒加载分支原本不写文件，也应提示异常。 */
+    internal fun excludeDownloadedText(book: Book, chapter: BookChapter, content: String): Boolean {
+        chapter.cacheQualityExcluded = false
+        if (!book.isOnLineTxt || chapter.isVolume) return false
+        val settings = CacheQualityStore.settings()
+        val discard = runCatching { settings.shouldDiscardDownload(content) }
+            .onFailure { AppLog.put("AppTag.BookHelp: check downloaded text", it) }
+            .getOrDefault(false)
+        if (!discard || CacheQualityStore.settings() != settings) return false
+        chapter.cacheQualityExcluded = true
+        if (chapter.deferCacheCleanup) {
+            // 任务仍可能检查该章是否缺失。先留到批次结束，不发成功事件、不更新字数。
+            savePendingChapter(File(getCacheDir(book), chapter.getFileName()), content) {
+                hasContent(book, chapter)
+            }
+        } else {
+            runCatching {
+                CacheQualityStore.partiallyCleared(
+                    CacheQualityCheck(book.bookUrl, 1, System.currentTimeMillis(), settings, autoCleared = 1),
+                    emptySet(),
+                )
+            }.onFailure { AppLog.put("AppTag.BookHelp: record cache exclusion", it) }
+        }
+        return true
+    }
+
+    /** 返回值表示是否应计入缓存。用户编辑、反转和本地书仍直接走 saveText。 */
+    internal fun saveDownloadedText(book: Book, chapter: BookChapter, content: String): Boolean {
+        if (excludeDownloadedText(book, chapter, content)) return false
+        saveText(book, chapter, content)
+        return true
     }
 
     fun saveText(

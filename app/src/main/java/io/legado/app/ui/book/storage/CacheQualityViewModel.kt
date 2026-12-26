@@ -244,8 +244,8 @@ class CacheQualityViewModel(private val gateway: CacheQualityGateway) : ViewMode
             updateDraft { copy(editor = invalid, invalidPattern = true) }
             return
         }
-        // 保存会立即重查。自动模式下新增或修改正则也可能扩大清理范围。
-        if (draft.autoClear && !confirmed) {
+        // 只在从手动切到自动时确认一次，已开启后按保存的规则直接处理。
+        if (draft.autoClear && !state.settings.autoClear && !confirmed) {
             updateDraft { copy(confirmAutoClear = true) }
             return
         }

@@ -9,6 +9,10 @@ data class BookContent(
     val effectiveReplaceRules: List<ReplaceRule>?
 ) {
 
+    /** 仅修饰阅读排版副本，不把提示拼回书源响应、净化输入或缓存文件。 */
+    internal fun withCacheNotice(notice: String?): BookContent =
+        if (notice == null) this else copy(textList = listOf(notice) + textList)
+
     override fun toString(): String {
         return textList.joinToString("\n")
     }

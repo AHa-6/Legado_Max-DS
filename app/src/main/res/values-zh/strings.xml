@@ -3679,11 +3679,12 @@
     <string name="cache_quality_cleanup_mode">清理方式</string>
     <string name="cache_quality_manual">手动</string>
     <string name="cache_quality_auto">自动</string>
-    <string name="cache_quality_auto_hint">自动模式会在批量缓存结束或你重新检查时读取本地章节正文。空正文，或启用规则匹配到非空文字的正文会自动清理；仅仅字数偏少的短章会保留供你复核。此设置是全局的，不会自动重新下载章节。</string>
+    <string name="cache_quality_auto_hint">全局自动清理空正文和启用规则命中非空白文字的正文。批量缓存完成或主动停止后，等本书下载、重试和写入都结束再清理。阅读时在正文中提示不计入缓存。仅字数偏少的短章保留，不自动重下。</string>
+    <string name="cache_quality_read_notice">【本章正文异常，本次内容不计入缓存。】</string>
     <string name="cache_quality_auto_confirm_title">启用自动清理？</string>
-    <string name="cache_quality_auto_confirm">保存自动模式后会立即重新检查当前报告范围，可能清理空正文或被启用规则命中的正文。过于宽泛的规则可能命中正常章节；仅仅短章不会自动清理。</string>
-    <string name="cache_quality_auto_check">重查并清理</string>
-    <string name="cache_quality_auto_cleared">最近一次检查自动清理了 %1$d 章缓存。</string>
+    <string name="cache_quality_auto_confirm">开启后会立即检查当前范围。空正文及启用规则命中非空白文字的正文将自动清理，不再逐章确认。批量缓存完成或主动停止后，等本书下载和写入结束再清理。过宽的规则可能误删正常正文。</string>
+    <string name="cache_quality_auto_check">重新检查</string>
+    <string name="cache_quality_auto_cleared">最近一次检查自动拦截或清理了 %1$d 章。</string>
     <string name="cache_quality_no_pending">自动清理已完成，当前范围没有待复核的章节。</string>
     <string name="cache_quality_description">手动模式只生成报告。选择章节并确认后才会清理本地正文缓存；短章也可能是正常内容。</string>
     <string name="cache_quality_busy">本书仍在缓存，请等待结束或停止任务后再检查、清理章节。</string>

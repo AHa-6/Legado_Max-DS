@@ -179,6 +179,25 @@ class CacheQualityViewModelTest {
     }
 
     @Test
+    fun `已开启自动模式后保存并重查不再要求手动确认清理`() = runTest(main.dispatcher) {
+        val gateway = FakeGateway().apply { currentSettings = CacheQualitySettings(autoClear = true) }
+        val vm = CacheQualityViewModel(gateway)
+        vm.open(setOf("a"))
+        advanceUntilIdle()
+        vm.openSettings()
+        vm.editThreshold("300")
+        assertTrue(gateway.checked.isEmpty())
+        vm.saveSettings()
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.settingsDialog)
+        assertTrue(vm.uiState.value.confirmDelete.isEmpty())
+        assertEquals(setOf("a"), gateway.checked)
+        assertTrue(gateway.checkedSettings!!.autoClear)
+        assertTrue(gateway.deleted.isEmpty())
+        vm.dismiss()
+    }
+
+    @Test
     fun `后台自动清理只刷新实际涉及的书且报告只统计当前范围`() = runTest(main.dispatcher) {
         val gateway = FakeGateway()
         val vm = CacheQualityViewModel(gateway)

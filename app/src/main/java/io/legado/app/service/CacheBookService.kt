@@ -21,13 +21,17 @@ import io.legado.app.ui.book.cache.CacheActivity
 import io.legado.app.utils.activityPendingIntent
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.servicePendingIntent
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import splitties.init.appCtx
 import splitties.systemservices.notificationManager
 import java.util.concurrent.Executors
@@ -91,7 +95,13 @@ class CacheBookService : BaseService() {
                 )
 
                 IntentAction.remove -> removeDownload(intent.getStringExtra("bookUrl"))
-                IntentAction.stop -> stopSelf()
+                IntentAction.stop -> {
+                    restoreAllRates()
+                    CacheBook.close(byUser = true)
+                    downloadJob?.cancel()
+                    downloadJob = null
+                    stopSelf()
+                }
             }
         }
         return super.onStartCommand(intent, flags, startId)
@@ -100,16 +110,17 @@ class CacheBookService : BaseService() {
     override fun onDestroy() {
         isRun = false
         restoreAllRates()
-        cachePool.close()
         CacheBook.close()
+        cachePool.close()
         super.onDestroy()
         postEvent(EventBus.UP_DOWNLOAD, "")
     }
 
     private fun addDownloadData(bookUrl: String?, start: Int, end: Int) {
         bookUrl ?: return
-        execute {
+        val preparation = execute(start = CoroutineStart.LAZY) {
             val cacheBook = CacheBook.getOrCreate(bookUrl) ?: return@execute
+            ensureActive()
             // getOrCreate 内部的 updateBookSource 会用数据库副本覆盖所有同源模型的 bookSource，
             // 因此必须在调用后立即重新注入缓存并发率
             applyRateToAll()
@@ -117,29 +128,32 @@ class CacheBookService : BaseService() {
             val book = cacheBook.book
             AppLog.put("📥开始缓存《${book.name}》章节范围:$start-$end")
             if (chapterCount == 0) {
-                cacheBook.setLoading()
                 mutex.withLock {
+                    ensureActive()
                     val name = book.name
                     if (book.tocUrl.isEmpty()) {
                         kotlin.runCatching {
                             WebBook.getBookInfoAwait(cacheBook.bookSource, book)
                         }.onFailure {
-                            removeDownload(bookUrl)
+                            ensureActive()
+                            cacheBook.stop()
                             val msg = "《$name》目录为空且加载详情页失败\n${it.localizedMessage}"
                             AppLog.put(msg, it, true)
                             return@execute
                         }
                     }
                     WebBook.getChapterListAwait(cacheBook.bookSource, book).onFailure {
+                        ensureActive()
                         if (book.totalChapterNum > 0) {
                             book.totalChapterNum = 0
                             book.update()
                         }
-                        removeDownload(bookUrl)
+                        cacheBook.stop()
                         val msg = "《$name》目录为空且加载目录失败\n${it.localizedMessage}"
                         AppLog.put(msg, it, true)
                         return@execute
                     }.getOrNull()?.let { toc ->
+                        ensureActive()
                         appDb.bookChapterDao.insert(*toc.toTypedArray())
                     }
                     book.update()
@@ -150,24 +164,28 @@ class CacheBookService : BaseService() {
             } else {
                 min(end, book.lastChapterIndex)
             }
-            cacheBook.addDownload(start, end2)
+            // 与 stop 共用模型锁。取消若先到，迟到的目录不得重新排队；若后到，stop 会撤销队列。
+            synchronized(cacheBook) {
+                ensureActive()
+                cacheBook.addDownload(start, end2)
+            }
+            ensureActive()
             notificationContent = CacheBook.downloadSummary
             upCacheBookNotification()
         }.onFinally {
-            if (downloadJob == null) {
+            if (isActive && downloadJob == null) {
                 download()
             }
         }
+        CacheBook.prepare(bookUrl, preparation)
     }
 
     private fun removeDownload(bookUrl: String?) {
-        CacheBook.cacheBookMap[bookUrl]?.stop()
+        bookUrl ?: return
+        CacheBook.cancelPreparation(bookUrl, byUser = true)
+        CacheBook.cacheBookMap[bookUrl]?.stop(byUser = true)
         postEvent(EventBus.UP_DOWNLOAD, "")
-        if (downloadJob == null && CacheBook.isRun) {
-            download()
-            return
-        }
-        if (CacheBook.cacheBookMap.isEmpty()) {
+        if (downloadJob == null && !CacheBook.hasPendingStarts) {
             stopSelf()
         }
     }
@@ -219,9 +237,18 @@ class CacheBookService : BaseService() {
         downloadJob?.cancel()
         downloadJob = lifecycleScope.launch(cachePool) {
             CacheBook.startProcessJob(cachePool)
-            AppLog.put("缓存任务全部完成")
-            restoreAllRates()
-            stopSelf()
+            // 旧调度器退出到停服之间若又收到开始请求，不能关掉刚登记的新任务。
+            withContext(Dispatchers.Main.immediate) {
+                downloadJob = null
+                if (CacheBook.hasPendingStarts) return@withContext
+                if (CacheBook.isRun) {
+                    download()
+                } else {
+                    AppLog.put("缓存任务全部完成")
+                    restoreAllRates()
+                    stopSelf()
+                }
+            }
         }
     }
 

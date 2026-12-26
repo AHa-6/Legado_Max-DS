@@ -2,11 +2,22 @@ package io.legado.app.help.book
 
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
+import io.legado.app.model.ReadBook
 import io.legado.app.utils.MD5Utils
 import java.io.File
 
-// 与 BookHelp.saveText 共用；只保护最后一次核对和删除，不锁住整书扫描。
+// 写入与删除共用；不锁住整书扫描。
 internal val chapterTextLock = Any()
+
+/** 批量下载期间保留文件供队列判重；不能覆盖旧清单命中的正文或并发写入的新文件。 */
+internal fun savePendingChapter(file: File, content: String, alreadyCached: () -> Boolean): Boolean =
+    synchronized(chapterTextLock) {
+        if (alreadyCached()) return false
+        file.parentFile?.mkdirs()
+        if (!file.createNewFile()) return false
+        file.writeText(content)
+        true
+    }
 
 /** 只清理扫描时看到的同一份章节正文。文件变化或任务状态不允许时保留文件。 */
 internal fun CacheQualityIssue.deleteIfUnchanged(directory: File, canDelete: () -> Boolean): Boolean {
@@ -23,8 +34,8 @@ internal fun CacheQualityIssue.deleteIfUnchanged(directory: File, canDelete: () 
 /** 只处理本地在线文本缓存，由后台缓存任务或报告仓库在 IO 线程调用。 */
 object CacheQualityScanner {
     /**
-     * 扫描完成后才可清理。普通章节管理删除后的报告刷新不传 [canAutoClear]，不会连带删除别章。
-     * @return 实际自动清理的章数。发生清理时已同步刷新清单。
+     * 每章识别后就地核验和清理。普通章节管理只刷新报告，不传 [canAutoClear]。
+     * @return 实际删除的文件数，非零时已刷新清单。
      */
     fun check(
         book: Book,
@@ -36,59 +47,65 @@ object CacheQualityScanner {
     ): Int {
         if (!book.isOnLineTxt) return 0
         val directory = directory(book, manifest)
-        val fileNames = directory.list()?.toSet().orEmpty()
+        val fileNames = directory.list()?.toMutableSet() ?: mutableSetOf()
         val checker = CacheQualityChecker(settings)
-        var checked = 0
-        val issues = chapters.filterNot { it.isVolume }.mapNotNull { chapter ->
-            checkCancellation()
-            val fileName = CacheManifestHelper.cachedTextFileName(book, chapter, manifest, fileNames)
-                ?: return@mapNotNull null
-            val content = File(directory, fileName).readText()
-            checked++
-            val result = checker.inspect(content)
-            if (!result.suspicious) return@mapNotNull null
-            CacheQualityIssue(
-                bookUrl = book.bookUrl,
-                bookName = book.name,
-                chapterUrl = chapter.url,
-                chapterIndex = chapter.index,
-                chapterTitle = chapter.title,
-                fileName = fileName,
-                contentHash = MD5Utils.md5Encode(content),
-                preview = content.take(160),
-                effectiveCharacterCount = result.effectiveCharacterCount,
-                tooShort = result.tooShort,
-                matches = result.matches,
-            )
-        }
-        checkCancellation()
+        val allowCleanup = settings.autoClear && canAutoClear != null &&
+            directory.canonicalFile.parentFile == File(BookHelp.cachePath).canonicalFile &&
+            directory.canonicalFile == BookHelp.getCacheDir(book).canonicalFile
+        val issues = mutableListOf<CacheQualityIssue>()
         val cleared = hashSetOf<String>()
+        var checked = 0
+        var completed = false
         try {
-            if (settings.autoClear && canAutoClear != null && issues.isNotEmpty() &&
-                directory.canonicalFile.parentFile == File(BookHelp.cachePath).canonicalFile &&
-                directory.canonicalFile == BookHelp.getCacheDir(book).canonicalFile
-            ) {
-                for (issue in issues) {
-                    if (!settings.shouldAutoClear(issue)) continue
-                    checkCancellation()
-                    if (!canAutoClear()) break
+            for (chapter in chapters) {
+                checkCancellation()
+                if (chapter.isVolume) continue
+                val fileName = CacheManifestHelper.cachedTextFileName(book, chapter, manifest, fileNames)
+                    ?: continue
+                val content = File(directory, fileName).readText()
+                val result = checker.inspect(content)
+                checked++
+                if (!result.suspicious) continue
+                val issue = CacheQualityIssue(
+                    bookUrl = book.bookUrl,
+                    bookName = book.name,
+                    chapterUrl = chapter.url,
+                    chapterIndex = chapter.index,
+                    chapterTitle = chapter.title,
+                    fileName = fileName,
+                    contentHash = MD5Utils.md5Encode(content),
+                    preview = content.take(160),
+                    effectiveCharacterCount = result.effectiveCharacterCount,
+                    tooShort = result.tooShort,
+                    matches = result.matches,
+                )
+                if (allowCleanup && canAutoClear != null && settings.shouldAutoClear(issue) && canAutoClear()) {
                     val deleted = issue.deleteIfUnchanged(directory) {
                         checkCancellation()
                         canAutoClear() && CacheQualityStore.settings() == settings
                     }
-                    if (deleted) cleared.add(issue.fileName)
+                    if (deleted) {
+                        cleared.add(fileName)
+                        fileNames.remove(fileName)
+                        ReadBook.onCacheCleared(book.bookUrl, chapter)
+                        continue
+                    }
                 }
+                issues.add(issue)
             }
+            checkCancellation()
+            completed = true
         } finally {
-            // 即使用户在清理中途关闭报告，已删的部分也要从待复核列表移出。
             if (cleared.isNotEmpty()) CacheManifestHelper.refresh(book, chapters)
-            CacheQualityStore.checked(
-                CacheQualityCheck(
-                    book.bookUrl, checked, System.currentTimeMillis(), settings,
-                    autoCleared = cleared.size,
-                ),
-                issues.filterNot { it.fileName in cleared },
+            val check = CacheQualityCheck(
+                book.bookUrl, checked, System.currentTimeMillis(), settings,
+                autoCleared = cleared.size,
             )
+            if (completed) {
+                CacheQualityStore.checked(check, issues)
+            } else if (check.autoCleared > 0) {
+                CacheQualityStore.partiallyCleared(check, cleared)
+            }
         }
         return cleared.size
     }

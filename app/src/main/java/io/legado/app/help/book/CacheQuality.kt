@@ -26,10 +26,19 @@ data class CacheQualitySettings(
     constructor(shortChapterThreshold: Int, rules: List<CacheQualityRule>, autoClear: Boolean = false) :
         this(shortChapterThreshold, gson.toJson(RuleList(rules)), autoClear)
 
-    /** 只用于本轮扫描结果。正常短章和仅匹配空串、空白的正则不能单独触发清理。 */
-    internal fun shouldAutoClear(issue: CacheQualityIssue): Boolean = autoClear && (
-        issue.effectiveCharacterCount == 0 || issue.matches.any { it.text.isNotBlank() }
-    )
+    /** 新下载和磁盘扫描共用清理条件，短章或空白匹配本身不触发清理。 */
+    private fun shouldAutoClear(count: Int, matches: List<CacheQualityMatch>): Boolean =
+        autoClear && (count == 0 || matches.any { it.text.isNotBlank() })
+
+    internal fun shouldAutoClear(issue: CacheQualityIssue): Boolean =
+        shouldAutoClear(issue.effectiveCharacterCount, issue.matches)
+
+    /** 在写文件前识别异常响应，不先覆盖已有的正常缓存。 */
+    internal fun shouldDiscardDownload(content: String): Boolean {
+        if (!autoClear) return false
+        val result = CacheQualityChecker(this).inspect(content)
+        return shouldAutoClear(result.effectiveCharacterCount, result.matches)
+    }
 
     val rules: List<CacheQualityRule>
         get() {

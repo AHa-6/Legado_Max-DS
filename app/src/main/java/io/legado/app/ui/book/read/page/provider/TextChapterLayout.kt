@@ -375,10 +375,8 @@ class TextChapterLayout(
     private var durY = 0f
     private var absStartX = paddingLeft
     private var floatArray = FloatArray(128)
-    private val appendMutex = Mutex()
-    private val pendingLazyContents = ArrayList<String>()
-
-    private var isCompleted = false
+    // 首排和后续正文、提示共用一条排版顺序，不能在首排结束前修改末页。
+    private val appendMutex = Mutex(locked = true)
     private val job: Coroutine<*>
 
     var exception: Throwable? = null
@@ -407,9 +405,8 @@ class TextChapterLayout(
             onException(it)
         }.onCancel {
             channel.cancel()
-        }.onFinally {
-            isCompleted = true
         }
+        job.invokeOnCompletion { appendMutex.unlock() }
         job.start()
     }
 
@@ -418,21 +415,15 @@ class TextChapterLayout(
         listener = null
     }
 
-    fun appendContent(newContents: List<String>) {
+    /** 由阅读协程在 IO 线程调用，完成时末页已经可以刷新。 */
+    suspend fun appendContent(newContents: List<String>) {
         if (newContents.isEmpty()) return
-
-        kotlinx.coroutines.GlobalScope.launch(IO) {
+        appendMutex.withLock {
+            if (job.isCancelled || exception != null) return
             try {
-                AppLog.putReaderDebug("懒加载排版: 请求追加内容，共${newContents.size}段，排版完成状态=$isCompleted")
-                appendMutex.withLock {
-                    if (!isCompleted) {
-                        AppLog.putReaderDebug("懒加载排版: 初始排版未完成，内容入队等待")
-                        pendingLazyContents.addAll(newContents)
-                        return@withLock
-                    }
-                    appendContentInternal(newContents)
-                }
-                AppLog.putReaderDebug("懒加载排版: 追加内容完成")
+                appendContentInternal(newContents)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 AppLog.put("追加内容失败: ${e.localizedMessage}", e)
             }
@@ -440,7 +431,9 @@ class TextChapterLayout(
     }
 
     private suspend fun appendContentInternal(newContents: List<String>) {
-        val processedContents = preprocessBubbleJs(newContents)
+        val processedContents = if (newContents.any { AppPattern.imgPattern.matcher(it).find() }) {
+            preprocessBubbleJs(newContents)
+        } else newContents
         val imageStyle = book.getImageStyle()
         val isTextImageStyle = imageStyle.equals(Book.imgStyleText, true)
         val bodyHighlightStyles = buildBodyHighlightStyles(processedContents)
@@ -794,23 +787,6 @@ class TextChapterLayout(
         } finally {
             listener = null
         }
-
-        // 初始排版完成后，处理排队等待的懒加载内容
-        if (pendingLazyContents.isNotEmpty()) {
-            kotlinx.coroutines.GlobalScope.launch(IO) {
-                try {
-                    appendMutex.withLock {
-                        if (pendingLazyContents.isNotEmpty()) {
-                            AppLog.putReaderDebug("懒加载排版: 初始排版完成，处理排队内容${pendingLazyContents.size}段")
-                            appendContentInternal(pendingLazyContents)
-                            pendingLazyContents.clear()
-                        }
-                    }
-                } catch (e: Exception) {
-                    AppLog.put("处理排队懒加载内容失败: ${e.localizedMessage}", e)
-                }
-            }
-        }
     }
 
     private fun onException(e: Throwable) {
@@ -971,9 +947,12 @@ class TextChapterLayout(
             bodyHighlightStyles = bodyHighlightStyles,
             breakPageAfterImage = isSingleImageStyle,
         )
-        val chapterWordCount = StringUtils.wordCountFormat(wordCount.toString())
-        bookChapter.wordCount = chapterWordCount
-        appDb.bookChapterDao.upWordCount(bookChapter.bookUrl, bookChapter.url, chapterWordCount)
+        // 提示段落以及被排除的正文不能改写目录字数。
+        if (!bookChapter.cacheQualityExcluded) {
+            val chapterWordCount = StringUtils.wordCountFormat(wordCount.toString())
+            bookChapter.wordCount = chapterWordCount
+            appDb.bookChapterDao.upWordCount(bookChapter.bookUrl, bookChapter.url, chapterWordCount)
+        }
         val textPage = pendingTextPage
         val endPadding = 20.dpToPx()
         val durYPadding = durY + endPadding

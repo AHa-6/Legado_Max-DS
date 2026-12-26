@@ -22,7 +22,6 @@ import io.legado.app.help.book.isLocal
 import io.legado.app.help.book.isVideo
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.exoplayer.ExoPlayerHelper
-import io.legado.app.help.coroutine.CompositeCoroutine
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.model.webBook.WebBook
 import io.legado.app.model.debug.ToastContext
@@ -52,13 +51,72 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import java.util.Collections
+import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.CoroutineContext
+
+/**
+ * 每本书单独跟踪批量任务。调用方持有书籍模型的锁，完成通知也在同一把锁下结算。
+ * cancel 只请求取消，阻塞中的正文写入可能还在继续；不能用取消回调或清空队列替代完成通知。
+ */
+internal class CacheBatch(private val owner: Any) {
+    private val tasks = mutableSetOf<Coroutine<*>>()
+    val hasTasks get() = tasks.isNotEmpty()
+    @Volatile
+    var draining = false
+        private set
+    var checkPending = false
+        private set
+    @Volatile
+    var stopped = false
+        private set
+
+    fun enqueue() {
+        stopped = false
+        checkPending = true
+    }
+
+    /** 服务随后销毁时不得撤销用户停止已保留的检查。 */
+    fun stop(byUser: Boolean) {
+        if (stopped) return
+        stopped = true
+        if (!byUser) checkPending = false
+        draining = hasTasks
+        tasks.toList().forEach { it.cancel() }
+    }
+
+    /** 仅注册尚未启动的任务。快速重开时，旧任务仍按停止结算，不恢复旧重试。 */
+    fun start(task: Coroutine<*>, onFinished: (stopped: Boolean) -> Unit) {
+        check(!draining && !stopped)
+        tasks.add(task)
+        task.invokeOnCompletion {
+            synchronized(owner) {
+                val wasStopped = draining
+                tasks.remove(task)
+                if (!hasTasks) draining = false
+                onFinished(wasStopped)
+            }
+        }
+        task.start()
+    }
+
+    fun takeCheck(stoppedDuringPreparation: Boolean = false): Boolean {
+        if (hasTasks || (!checkPending && !stoppedDuringPreparation)) return false
+        checkPending = false
+        return true
+    }
+}
 
 object CacheBook {
 
     val cacheBookMap = ConcurrentHashMap<String, CacheBookModel>()
 
+    // 同一本书可同时收到多个不连续的下载范围，查库和加载目录期间也属于排队中。
+    private val preparing = ConcurrentHashMap<Coroutine<*>, String>()
+    // 查库前还没有模型。按书保留停止意图，合并同书的多个准备任务和已入队范围。
+    private val stoppedPreparations = ConcurrentHashMap.newKeySet<String>()
+    internal val hasPendingStarts get() = preparing.keys.any { !it.isCancelled }
     private val workingState = MutableStateFlow(true)
     private val mutex = Mutex()
 
@@ -157,6 +215,11 @@ object CacheBook {
      * @param bookUrl 书籍URL
      */
     fun remove(context: Context, bookUrl: String) {
+        if (!CacheBookService.isRun) {
+            // 书架预缓存可能由 MainViewModel 调度，不启动一个新服务去停止它。
+            cacheBookMap[bookUrl]?.stop(byUser = true)
+            return
+        }
         context.startService<CacheBookService> {
             action = IntentAction.remove
             putExtra("bookUrl", bookUrl)
@@ -172,15 +235,50 @@ object CacheBook {
             context.startService<CacheBookService> {
                 action = IntentAction.stop
             }
+        } else {
+            close(byUser = true)
         }
     }
 
-    /**
-     * 关闭所有缓存任务并清理资源
-     */
-    fun close() {
-        cacheBookMap.forEach { it.value.stop() }
-        cacheBookMap.clear()
+    /** 先登记再启动，停止时连尚未生成章节队列的请求也一起取消。 */
+    internal fun prepare(bookUrl: String, task: Coroutine<*>) {
+        synchronized(preparing) { preparing[task] = bookUrl }
+        task.invokeOnCompletion {
+            val model = synchronized(preparing) {
+                preparing.remove(task)
+                val current = cacheBookMap[bookUrl]
+                if (current == null && !preparing.containsValue(bookUrl) &&
+                    stoppedPreparations.remove(bookUrl)
+                ) {
+                    checkCachedText(bookUrl)
+                }
+                current
+            }
+            // 不在准备表锁内获取模型锁。已有模型还要等同书的下载、重试和阅读请求。
+            model?.finishBook()
+        }
+        task.start()
+    }
+
+    /** bookUrl 为空表示全部。取消可能同步触发完成通知，所以先登记，再在锁外取消。 */
+    internal fun cancelPreparation(bookUrl: String?, byUser: Boolean) {
+        val tasks = synchronized(preparing) {
+            val selected = preparing.filterValues { bookUrl == null || it == bookUrl }
+            if (byUser) stoppedPreparations.addAll(selected.values)
+            selected.keys
+        }
+        tasks.forEach { it.cancel() }
+    }
+
+    /** 查库期间书籍模型可能还没创建，清理前也要检查这部分排队任务。 */
+    internal fun isBusy(url: String): Boolean =
+        preparing.containsValue(url) || cacheBookMap[url]?.isRun() == true
+
+    /** 仅用户明确停止时保留批量检查。模型由各自最后一个任务移除，不能提前清空。 */
+    fun close(byUser: Boolean = false) {
+        cancelPreparation(null, byUser)
+        cacheBookMap.values.forEach { it.stop(byUser) }
+        if (cacheBookMap.isEmpty()) setWorkingState(true)
         downloadingBySource.clear()
         successDownloadSet.clear()
         errorDownloadMap.clear()
@@ -199,22 +297,16 @@ object CacheBook {
      * @param context 协程上下文
      */
     suspend fun startProcessJob(context: CoroutineContext) = mutex.withLock {
-        setWorkingState(true)
         flow {
-            while (currentCoroutineContext().isActive && cacheBookMap.isNotEmpty()) {
+            while (currentCoroutineContext().isActive && (cacheBookMap.isNotEmpty() || preparing.isNotEmpty())) {
                 var emitted = false
 
                 cacheBookMap.forEach { (_, model) ->
-                    if (!model.isLoading()) {
-                        val sourceUrl = model.bookSource.bookSourceUrl
-                        val currentDownloading = downloadingBySource[sourceUrl]
-                        if (currentDownloading == null || currentDownloading == model.book.bookUrl) {
-                            downloadingBySource[sourceUrl] = model.book.bookUrl
-                            emit(model)
-                            emitted = true
-                        }
-                    }
                     workingState.first { it }
+                    if (model.reserveSource()) {
+                        emit(model)
+                        emitted = true
+                    }
                 }
 
                 if (!emitted) {
@@ -240,6 +332,7 @@ object CacheBook {
 
     val isRun: Boolean
         get() {
+            if (preparing.isNotEmpty()) return true
             cacheBookMap.forEach {
                 if (it.value.isRun()) {
                     return true
@@ -269,19 +362,36 @@ object CacheBook {
     val successDownloadSet: MutableSet<String> = ConcurrentHashMap.newKeySet()
     val errorDownloadMap = ConcurrentHashMap<String, Int>()
 
+    /** 尚未创建模型就停止时只查本地书籍和清单，不为清理发起详情、目录或正文请求。 */
+    private fun checkCachedText(url: String, snapshot: Book? = null) {
+        globalExecutor.execute {
+            runCatching {
+                val finishedBook = snapshot ?: appDb.bookDao.getBook(url) ?: return@execute
+                if (!finishedBook.isOnLineTxt) return@execute
+                val manifest = CacheManifestHelper.read(finishedBook)?.takeIf { it.bookUrl == url }
+                val chapters = appDb.bookChapterDao.getChapterList(url).ifEmpty {
+                    manifest?.let { CacheManifestHelper.toChapters(it) }.orEmpty()
+                }
+                // 后台排队期间也可能启动新的缓存或导出，删除前逐章复核。
+                val cleared = CacheQualityScanner.check(
+                    finishedBook, chapters, manifest,
+                    canAutoClear = {
+                        !isBusy(url) && !ExportBookService.exportProgress.containsKey(url)
+                    },
+                )
+                if (cleared == 0) CacheManifestHelper.refresh(finishedBook)
+            }.onFailure { AppLog.put("AppTag.CacheBook: automatic check failed", it) }
+            postEvent(EventBus.UP_DOWNLOAD, url)
+        }
+    }
+
     class CacheBookModel(var bookSource: BookSource, var book: Book) {
 
         private val waitDownloadSet = linkedSetOf<Int>()
-        private val onDownloadSet = linkedSetOf<Int>()
-        private val tasks = CompositeCoroutine()
-        @Volatile
-        private var isStopped = false
-        private val waitingRetrySet = hashSetOf<Int>()
-        private var qualityCheckPending = false
-
-        /** 下载进度回调线程会读，用 @Volatile 保证可见性 */
-        @Volatile
-        private var isLoading = false
+        // 挂起阅读可能与批量下载同一章。按请求实例结算，不能让先返回的一方提前放行清理。
+        private val onDownloadSet = Collections.newSetFromMap(IdentityHashMap<BookChapter, Boolean>())
+        private val batch = CacheBatch(this)
+        private val waitingRetrySet = Collections.newSetFromMap(IdentityHashMap<BookChapter, Boolean>())
 
         val waitCount get() = waitDownloadSet.size
         val onDownloadCount get() = onDownloadSet.size
@@ -297,7 +407,8 @@ object CacheBook {
         @Synchronized
         fun isRun(): Boolean {
             return waitDownloadSet.isNotEmpty() || onDownloadSet.isNotEmpty() ||
-                waitingRetrySet.isNotEmpty() || isLoading
+                waitingRetrySet.isNotEmpty() || batch.hasTasks || preparing.containsValue(book.bookUrl) ||
+                (batch.checkPending && !batch.stopped && !workingState.value)
         }
 
         /**
@@ -306,38 +417,28 @@ object CacheBook {
          */
         @Synchronized
         fun isStop(): Boolean {
-            return isStopped || !isRun()
+            return batch.stopped || !isRun()
         }
 
-        /**
-         * 判断是否正在加载
-         * @return 是否正在加载
-         */
+        /** 与停止释放书源使用同一把锁，防止旧模型迟到后重新占住同源的其他书。 */
         @Synchronized
-        fun isLoading(): Boolean {
-            return isLoading
+        internal fun reserveSource(): Boolean {
+            if (isLoading() || cacheBookMap[book.bookUrl] !== this) return false
+            val current = downloadingBySource.putIfAbsent(bookSource.bookSourceUrl, book.bookUrl)
+            return current == null || current == book.bookUrl
         }
 
-        /**
-         * 设置加载状态为true
-         */
-        @Synchronized
-        fun setLoading() {
-            isLoading = true
+        private fun isLoading(): Boolean {
+            return batch.stopped || batch.draining || preparing.containsValue(book.bookUrl)
         }
 
-        /**
-         * 停止下载任务
-         */
+        /** 只取消批量任务。阅读请求继续运行，最后一个请求结束后再检查。 */
         @Synchronized
-        fun stop() {
-            isStopped = true
-            qualityCheckPending = false
+        fun stop(byUser: Boolean = false) {
             waitDownloadSet.clear()
-            waitingRetrySet.clear()
-            tasks.clear()
-            isLoading = false
-            downloadingBySource.remove(bookSource.bookSourceUrl)
+            batch.stop(byUser)
+            downloadingBySource.remove(bookSource.bookSourceUrl, book.bookUrl)
+            finishBook()
             postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
         }
 
@@ -348,25 +449,25 @@ object CacheBook {
          */
         @Synchronized
         fun addDownload(start: Int, end: Int) {
-            isStopped = false
-            qualityCheckPending = true
+            batch.enqueue()
             for (i in start..end) {
-                if (!onDownloadSet.contains(i)) {
+                if (batch.draining || onDownloadSet.none { it.index == i }) {
                     waitDownloadSet.add(i)
                 }
             }
             cacheBookMap[book.bookUrl] = this
-            isLoading = false
             postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
         }
 
-        /**
-         * 下载成功回调
-         * @param chapter 书籍章节
-         */
+        /** 被拦截或待批后清理的正文都不计为成功，不清除旧失败记录，也不进入请求重试。 */
         @Synchronized
-        private fun onSuccess(chapter: BookChapter, requested: Boolean = true) {
-            onDownloadSet.remove(chapter.index)
+        private fun onSuccess(chapter: BookChapter, requested: Boolean = true): Boolean {
+            onDownloadSet.remove(chapter)
+            if (chapter.cacheQualityExcluded) {
+                successDownloadSet.remove(chapter.primaryStr())
+                ReadBook.skipAutoDownload(book.bookUrl, chapter.index)
+                return false
+            }
             successDownloadSet.add(chapter.primaryStr())
             errorDownloadMap.remove(chapter.primaryStr())
             if (book.isOnLineTxt && requested) {
@@ -374,6 +475,7 @@ object CacheBook {
                     .onFailure { AppLog.put("AppTag.CacheBook: clear failure record", it) }
             }
             AppLog.putReaderDebug("✅《${book.name}》章节《${chapter.title}》缓存成功")
+            return true
         }
 
         /**
@@ -383,12 +485,12 @@ object CacheBook {
          */
         @Synchronized
         private fun onPreError(chapter: BookChapter, error: Throwable) {
-            waitingRetrySet.add(chapter.index)
+            waitingRetrySet.add(chapter)
             if (error !is ConcurrentException) {
                 errorDownloadMap[chapter.primaryStr()] =
                     (errorDownloadMap[chapter.primaryStr()] ?: 0) + 1
             }
-            onDownloadSet.remove(chapter.index)
+            onDownloadSet.remove(chapter)
         }
 
         /**
@@ -398,8 +500,9 @@ object CacheBook {
          */
         @Synchronized
         private fun onPostError(chapter: BookChapter, error: Throwable, requested: Boolean = true) {
+            if (!waitingRetrySet.remove(chapter) || batch.stopped || batch.draining) return
             //重试3次
-            if ((errorDownloadMap[chapter.primaryStr()] ?: 0) < 3 && !isStopped) {
+            if ((errorDownloadMap[chapter.primaryStr()] ?: 0) < 3) {
                 waitDownloadSet.add(chapter.index)
                 AppLog.putReaderDebug("《${book.name}》章节《${chapter.title}》缓存失败，准备重试\n${error.localizedMessage}")
             } else {
@@ -407,7 +510,7 @@ object CacheBook {
                     "❌《${book.name}》章节《${chapter.title}》缓存失败\n${error.localizedMessage}",
                     error
                 )
-                if (requested && book.isOnLineTxt && !isStopped && error !is CancellationException &&
+                if (requested && book.isOnLineTxt && error !is CancellationException &&
                     error !is ConcurrentException) {
                     runCatching {
                         CacheQualityStore.recordFailure(CacheQualityFailure(
@@ -423,7 +526,6 @@ object CacheBook {
                     }.onFailure { AppLog.put("AppTag.CacheBook: save failure record", it) }
                 }
             }
-            waitingRetrySet.remove(chapter.index)
         }
 
         /**
@@ -439,13 +541,15 @@ object CacheBook {
 
         /**
          * 取消下载回调
-         * @param index 章节索引
+         * @param chapter 本次请求的章节实例
          */
         @Synchronized
-        private fun onCancel(index: Int) {
-            waitingRetrySet.remove(index)
-            onDownloadSet.remove(index)
-            if (!isStopped) waitDownloadSet.add(index)
+        private fun onCancel(chapter: BookChapter) {
+            val waiting = waitingRetrySet.remove(chapter)
+            val downloading = onDownloadSet.remove(chapter)
+            if ((waiting || downloading) && !chapter.cacheQualityExcluded && !batch.stopped && !batch.draining) {
+                waitDownloadSet.add(chapter.index)
+            }
         }
 
         /**
@@ -453,36 +557,45 @@ object CacheBook {
          */
         @Synchronized
         private fun onFinally() {
-            if (waitDownloadSet.isEmpty() && onDownloadSet.isEmpty() && waitingRetrySet.isEmpty()) {
-                finishBook()
-            }
+            finishBook()
             postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
         }
 
         @Synchronized
-        private fun finishBook() {
-            cacheBookMap.remove(book.bookUrl, this)
-            downloadingBySource.remove(bookSource.bookSourceUrl)
-            if (!qualityCheckPending || !book.isOnLineTxt) {
-                CacheManifestHelper.refreshAsync(book)
+        private fun onReadingFinished() {
+            if (batch.stopped || batch.checkPending || book.bookUrl in stoppedPreparations) finishBook()
+            postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
+        }
+
+        /** 队列、目录准备、重试和实际写入均已结束时，只有仍持有本书的模型能结算一次。 */
+        @Synchronized
+        internal fun finishBook() {
+            if (isRun()) return
+            // 与新准备任务登记互斥，避免把刚重开的批次当作上一次停止结算。
+            val stoppedDuringPreparation = synchronized(preparing) {
+                if (preparing.containsValue(book.bookUrl)) return
+                if (!cacheBookMap.remove(book.bookUrl, this)) return
+                stoppedPreparations.remove(book.bookUrl)
+            }
+            downloadingBySource.remove(bookSource.bookSourceUrl, book.bookUrl)
+            if (cacheBookMap.isEmpty() && preparing.isEmpty()) setWorkingState(true)
+            if (!batch.takeCheck(stoppedDuringPreparation) || !book.isOnLineTxt) {
+                if (!batch.stopped) CacheManifestHelper.refreshAsync(book)
                 return
             }
-            qualityCheckPending = false
-            val finishedBook = book.copy()
-            globalExecutor.execute {
-                val url = finishedBook.bookUrl
-                val cleared = runCatching {
-                    val chapters = appDb.bookChapterDao.getChapterList(url)
-                    // 先用旧清单找回缓存时的文件名；后台排队期间也可能启动新的缓存或导出。
-                    CacheQualityScanner.check(
-                        finishedBook, chapters, CacheManifestHelper.read(finishedBook),
-                        canAutoClear = {
-                            cacheBookMap[url]?.isRun() != true && !ExportBookService.exportProgress.containsKey(url)
-                        },
-                    )
-                }.onFailure { AppLog.put("AppTag.CacheBook: automatic check failed", it) }.getOrDefault(0)
-                if (cleared == 0) CacheManifestHelper.refresh(finishedBook)
-                postEvent(EventBus.UP_DOWNLOAD, url)
+            checkCachedText(book.bookUrl, book.copy())
+        }
+
+        private fun startBatchTask(chapter: BookChapter, task: Coroutine<*>) {
+            batch.start(task) { stopped ->
+                if (!stopped && task.isCancelled) {
+                    onCancel(chapter)
+                } else {
+                    // 可能在任务开始前、写入中或重试延时中取消，三个位置都不会再有成功回调。
+                    waitingRetrySet.remove(chapter)
+                    onDownloadSet.remove(chapter)
+                }
+                onFinally()
             }
         }
 
@@ -491,14 +604,14 @@ object CacheBook {
          */
         @Synchronized
         fun download(scope: CoroutineScope, context: CoroutineContext) {
+            // 上游 flow 已发出的模型，可能到这里才遇到停止或目录更新。
+            if (isLoading() || !workingState.value || cacheBookMap[book.bookUrl] !== this) return
             val chapterIndex = waitDownloadSet.firstOrNull()
             if (chapterIndex == null) {
-                if (!isLoading && onDownloadSet.isEmpty() && waitingRetrySet.isEmpty()) {
-                    finishBook()
-                }
+                finishBook()
                 return
             }
-            if (onDownloadSet.contains(chapterIndex)) {
+            if (onDownloadSet.any { it.index == chapterIndex }) {
                 waitDownloadSet.remove(chapterIndex)
                 return
             }
@@ -517,7 +630,7 @@ object CacheBook {
                 // 注意：这里同样要完成待下载/下载中的记账，否则并发下载会重复进入
                 val useVideoCache = book.isVideo
                 waitDownloadSet.remove(chapterIndex)
-                onDownloadSet.add(chapterIndex)
+                onDownloadSet.add(chapter)
                 val cached = CacheManifestHelper.cachedMediaUrl(book, chapter) != null
                 if (cached) {
                     onSuccess(chapter)
@@ -546,9 +659,9 @@ object CacheBook {
                 return
             }
             waitDownloadSet.remove(chapterIndex)
-            onDownloadSet.add(chapterIndex)
+            onDownloadSet.add(chapter)
             if (BookHelp.hasContent(book, chapter)) {
-                val task = Coroutine.async(scope, context, executeContext = context) {
+                val task = Coroutine.async(scope, context, start = CoroutineStart.LAZY, executeContext = context) {
                     BookHelp.getContent(book, chapter)?.let {
                         BookHelp.saveImages(bookSource, book, chapter, it, 1)
                     }
@@ -559,17 +672,12 @@ object CacheBook {
                     //出现错误等待一秒后重新加入待下载列表
                     delay(1000)
                     onPostError(chapter, it, requested = false)
-                }.onCancel {
-                    onCancel(chapterIndex)
-                }.onFinally {
-                    onFinally()
                 }
-                task.invokeOnCompletion {
-                    tasks.delete(task)
-                }
-                tasks.add(task)
+                startBatchTask(chapter, task)
                 return
             }
+            // 只有批量调度器拿到的章节延后清理；阅读请求即便与批量缓存同书也不沿用此标记。
+            chapter.deferCacheCleanup = batch.checkPending
             val task = WebBook.getContent(
                 scope,
                 bookSource,
@@ -587,16 +695,8 @@ object CacheBook {
                 delay(1000)
                 onPostError(chapter, it)
                 downloadFinish(chapter, "获取正文失败\n${it.localizedMessage}")
-            }.onCancel {
-                onCancel(chapterIndex)
-            }.onFinally {
-                onFinally()
             }
-            task.invokeOnCompletion {
-                tasks.delete(task)
-            }
-            tasks.add(task)
-            task.start()
+            startBatchTask(chapter, task)
         }
 
         /**
@@ -617,7 +717,7 @@ object CacheBook {
             scope: CoroutineScope,
             context: CoroutineContext
         ) {
-            val task = Coroutine.async(scope, context, executeContext = context) {
+            val task = Coroutine.async(scope, context, start = CoroutineStart.LAZY, executeContext = context) {
                 val request = ExoPlayerHelper.resolveMediaRequest(bookSource, book, chapter)
                 if (chapter.resourceUrl != request.url) {
                     chapter.resourceUrl = request.url
@@ -638,7 +738,7 @@ object CacheBook {
                             postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
                         }
                     },
-                    shouldCancel = { isStopped }
+                    shouldCancel = { batch.stopped || batch.draining }
                 )
             }.onSuccess {
                 onSuccess(chapter)
@@ -647,15 +747,8 @@ object CacheBook {
                 //出现错误等待一秒后重新加入待下载列表
                 delay(1000)
                 onPostError(chapter, it)
-            }.onCancel {
-                onCancel(chapter.index)
-            }.onFinally {
-                onFinally()
             }
-            task.invokeOnCompletion {
-                tasks.delete(task)
-            }
-            tasks.add(task)
+            startBatchTask(chapter, task)
         }
 
         /**
@@ -666,25 +759,26 @@ object CacheBook {
          */
         suspend fun downloadAwait(chapter: BookChapter): String {
             synchronized(this) {
-                onDownloadSet.add(chapter.index)
+                onDownloadSet.add(chapter)
                 waitDownloadSet.remove(chapter.index)
             }
             try {
                 val content = WebBook.getContentAwait(bookSource, book, chapter)
-                onSuccess(chapter)
-                ReadBook.downloadedChapters.add(chapter.index)
-                ReadBook.downloadFailChapters.remove(chapter.index)
-                return content
-            } catch (e: Exception) {
-                if (e is CancellationException) {
-                    onCancel(chapter.index)
+                if (onSuccess(chapter)) {
+                    ReadBook.downloadedChapters.add(chapter.index)
+                    ReadBook.downloadFailChapters.remove(chapter.index)
                 }
+                return content
+            } catch (e: CancellationException) {
+                onCancel(chapter)
+                throw e
+            } catch (e: Exception) {
                 onError(chapter, e)
                 ReadBook.downloadFailChapters[chapter.index] =
                     (ReadBook.downloadFailChapters[chapter.index] ?: 0) + 1
                 return "获取正文失败\n${e.localizedMessage}"
             } finally {
-                postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
+                onReadingFinished()
             }
         }
 
@@ -702,10 +796,10 @@ object CacheBook {
             semaphore: Semaphore?,
             resetPageOffset: Boolean = false
         ) {
-            if (onDownloadSet.contains(chapter.index)) {
+            if (onDownloadSet.any { it.index == chapter.index }) {
                 return
             }
-            onDownloadSet.add(chapter.index)
+            onDownloadSet.add(chapter)
             waitDownloadSet.remove(chapter.index)
             WebBook.getContent(
                 scope,
@@ -716,9 +810,10 @@ object CacheBook {
                 executeContext = IO,
                 semaphore = semaphore
             ).onSuccess { content ->
-                onSuccess(chapter)
-                ReadBook.downloadedChapters.add(chapter.index)
-                ReadBook.downloadFailChapters.remove(chapter.index)
+                if (onSuccess(chapter)) {
+                    ReadBook.downloadedChapters.add(chapter.index)
+                    ReadBook.downloadFailChapters.remove(chapter.index)
+                }
                 downloadFinish(chapter, content, resetPageOffset)
             }.onError {
                 onError(chapter, it)
@@ -726,10 +821,11 @@ object CacheBook {
                     (ReadBook.downloadFailChapters[chapter.index] ?: 0) + 1
                 downloadFinish(chapter, "获取正文失败\n${it.localizedMessage}", resetPageOffset)
             }.onCancel {
-                onCancel(chapter.index)
+                onCancel(chapter)
+                onReadingFinished()
                 downloadFinish(chapter, "download canceled", resetPageOffset, true)
             }.onFinally {
-                postEvent(EventBus.UP_DOWNLOAD, book.bookUrl)
+                onReadingFinished()
             }.start()
         }
 

@@ -1,5 +1,6 @@
 package io.legado.app.model
 
+import io.legado.app.R
 import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PageAnim.scrollPageAnim
@@ -730,6 +731,65 @@ object ReadBook : CoroutineScope by MainScope() {
         }
     }
 
+    private val cacheNotice: String get() = appCtx.getString(R.string.cache_quality_read_notice)
+
+    /** 只阻止阅读预下载补回刚清理的章节，不影响读者主动刷新。 */
+    internal fun skipAutoDownload(bookUrl: String, index: Int) {
+        if (book?.bookUrl != bookUrl) return
+        downloadFailChapters[index] = ReadConstants.MAX_DOWNLOAD_FAIL_COUNT
+        downloadedChapters.remove(index)
+    }
+
+    /** 懒加载或批后扫描的结果晚于首屏排版，只续排提示，不重新请求正文。 */
+    internal fun onCacheCleared(bookUrl: String, chapter: BookChapter, fromLazy: Boolean = false) {
+        if (book?.bookUrl != bookUrl) return
+        if (!fromLazy) skipAutoDownload(bookUrl, chapter.index)
+        if (chapter.index !in durChapterIndex - 1..durChapterIndex + 1) return
+        launch(Main) {
+            if (book?.bookUrl != bookUrl) return@launch
+            val target = textChapter(chapter.index - durChapterIndex) ?: return@launch
+            if (target.chapter.bookUrl != bookUrl || target.chapter.url != chapter.url) return@launch
+            if (fromLazy) {
+                // 同一章重新打开过也不能接受上次的回调。
+                if (target.chapter !== chapter) return@launch
+                skipAutoDownload(bookUrl, chapter.index)
+            } else {
+                if (target.chapter.cacheQualityExcluded || !target.isFullyLoaded()) return@launch
+                target.chapter.cacheQualityExcluded = true
+            }
+            appendAndRefresh(target, listOf(cacheNotice))
+        }
+    }
+
+    /** 排版完成再刷新；续排期间可能已经切书、换章或重排了同一章。 */
+    private suspend fun appendAndRefresh(target: TextChapter, paragraphs: List<String>) {
+        withContext(IO) { target.appendContent(paragraphs) }
+        val offset = target.chapter.index - durChapterIndex
+        if (book?.bookUrl == target.chapter.bookUrl && textChapter(offset) === target) {
+            callBack?.upContent(offset, false)
+        }
+    }
+
+    private fun lazyCallback(chapter: BookChapter) = object : LazyContentCallback {
+        override fun onCacheExcluded() {
+            onCacheCleared(chapter.bookUrl, chapter, fromLazy = true)
+        }
+
+        override fun onPageLoading(pageIndex: Int) {
+            AppLog.putReaderDebug("懒加载: 章节${chapter.index} 第${pageIndex + 1}页 开始加载")
+        }
+
+        override suspend fun onPageLoaded(pageIndex: Int, content: String) {
+            AppLog.putReaderDebug("懒加载回调: 章节${chapter.index} 第${pageIndex + 1}页 加载完成，准备追加到排版")
+            val paragraphs = content.split("\n").filter { it.isNotBlank() }
+            withContext(Main) {
+                val target = textChapter(chapter.index - durChapterIndex) ?: return@withContext
+                if (book?.bookUrl != chapter.bookUrl || target.chapter !== chapter) return@withContext
+                appendAndRefresh(target, paragraphs)
+            }
+        }
+    }
+
     private fun loadContentLazy(
         book: Book,
         chapter: BookChapter,
@@ -739,30 +799,13 @@ object ReadBook : CoroutineScope by MainScope() {
     ) {
         Coroutine.async {
             val bookSource = bookSource!!
-            val lazyCallback = object : LazyContentCallback {
-                override fun onPageLoading(pageIndex: Int) {
-                    AppLog.putReaderDebug("懒加载: 章节${chapter.index} 第${pageIndex + 1}页 开始加载")
-                }
-                override fun onPageLoaded(pageIndex: Int, content: String) {
-                    AppLog.putReaderDebug("懒加载回调: 章节${chapter.index} 第${pageIndex + 1}页 加载完成，准备追加到排版")
-                    curTextChapter?.let { textChapter ->
-                        // 按段落分割，确保段落间距正常排版
-                        val paragraphs = content.split("\n").filter { it.isNotBlank() }
-                        textChapter.appendContent(paragraphs)
-                        AppLog.putReaderDebug("懒加载回调: 已追加到 TextChapter")
-                        kotlinx.coroutines.GlobalScope.launch(Main) {
-                            callBack?.upContent(0, false)
-                        }
-                    }
-                }
-            }
             val (content, lazyContent) = WebBook.getContentLazyAwait(
-                scope = this,
+                scope = this@ReadBook,
                 bookSource = bookSource,
                 book = book,
                 bookChapter = chapter,
                 nextChapterUrl = nextChapterUrl(book, chapter),
-                callback = lazyCallback
+                callback = lazyCallback(chapter)
             )
             contentLoadFinishLazy(
                 book = book,
@@ -790,34 +833,17 @@ object ReadBook : CoroutineScope by MainScope() {
                 val book = book!!
                 val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, index)!!
                 val bookSource = bookSource
-                if (BookHelp.getContent(book, chapter) != null) {
-                    val content = BookHelp.getContent(book, chapter)!!
-                    contentLoadFinishAwait(book, chapter, content, upContent, resetPageOffset)
+                val cachedContent = BookHelp.getContent(book, chapter)
+                if (cachedContent != null) {
+                    contentLoadFinishAwait(book, chapter, cachedContent, upContent, resetPageOffset)
                 } else if (bookSource != null && bookSource.nextPageLazyLoad) {
-                    val lazyCallback = object : LazyContentCallback {
-                        override fun onPageLoading(pageIndex: Int) {
-                            AppLog.putReaderDebug("懒加载: 章节${chapter.index} 第${pageIndex + 1}页 开始加载")
-                        }
-                        override fun onPageLoaded(pageIndex: Int, content: String) {
-                            AppLog.putReaderDebug("懒加载回调: 章节${chapter.index} 第${pageIndex + 1}页 加载完成，准备追加到排版")
-                            curTextChapter?.let { textChapter ->
-                        // 按段落分割，确保段落间距正常排版
-                        val paragraphs = content.split("\n").filter { it.isNotBlank() }
-                        textChapter.appendContent(paragraphs)
-                                AppLog.putReaderDebug("懒加载回调: 已追加到 TextChapter")
-                                kotlinx.coroutines.GlobalScope.launch(Main) {
-                                    callBack?.upContent(0, false)
-                                }
-                            }
-                        }
-                    }
                     val (content, lazyContent) = WebBook.getContentLazyAwait(
                         scope = this@ReadBook,
                         bookSource = bookSource,
                         book = book,
                         bookChapter = chapter,
                         nextChapterUrl = nextChapterUrl(book, chapter),
-                        callback = lazyCallback
+                        callback = lazyCallback(chapter)
                     )
                     contentLoadFinishLazy(book, chapter, content, lazyContent, upContent, resetPageOffset)
                 } else {
@@ -848,6 +874,8 @@ object ReadBook : CoroutineScope by MainScope() {
             downloadedChapters.add(chapter.index)
         } else {
             delay(ReadConstants.PRE_DOWNLOAD_DELAY_MS)
+            // 延时期间可能刚好完成自动清理。
+            if ((downloadFailChapters[index] ?: 0) >= ReadConstants.MAX_DOWNLOAD_FAIL_COUNT) return
             if (addLoading(index)) {
                 download(downloadScope, chapter, false, preDownloadSemaphore)
             }
@@ -930,6 +958,7 @@ object ReadBook : CoroutineScope by MainScope() {
             )
             val contents = contentProcessor
                 .getContent(book, chapter, content, includeTitle = false)
+                .withCacheNotice(if (chapter.cacheQualityExcluded) cacheNotice else null)
             ensureActive()
             val textChapter = ChapterProvider.getTextChapterAsync(
                 this, book, chapter, displayTitle, contents, simulatedChapterSize
@@ -1039,6 +1068,7 @@ object ReadBook : CoroutineScope by MainScope() {
             )
             val contents = contentProcessor
                 .getContent(book, chapter, content, includeTitle = false)
+                .withCacheNotice(if (chapter.cacheQualityExcluded) cacheNotice else null)
             val textChapter = ChapterProvider.getTextChapterAsync(
                 this@ReadBook, book, chapter, displayTitle, contents, simulatedChapterSize
             )
@@ -1122,10 +1152,12 @@ object ReadBook : CoroutineScope by MainScope() {
             )
             val contents = contentProcessor
                 .getContent(book, chapter, content, includeTitle = false)
+                .withCacheNotice(if (chapter.cacheQualityExcluded) cacheNotice else null)
             ensureActive()
             val textChapter = ChapterProvider.getTextChapterAsync(
                 this, book, chapter, displayTitle, contents, simulatedChapterSize
             )
+            if (chapter.cacheQualityExcluded) skipAutoDownload(book.bookUrl, chapter.index)
             if (lazyContent != null) {
                 textChapter.lazyContent = lazyContent
                 textChapter.useLazyLoading = true
@@ -1179,6 +1211,7 @@ object ReadBook : CoroutineScope by MainScope() {
                     }
                 }
             }
+            lazyContent?.finishIfLastPage(0)
         } catch (e: CancellationException) {
             return
         } catch (e: Exception) {

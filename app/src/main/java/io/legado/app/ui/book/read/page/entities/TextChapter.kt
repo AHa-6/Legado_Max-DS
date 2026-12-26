@@ -53,7 +53,8 @@ data class TextChapter(
     val bookmarkHighlights: List<Bookmark>
         get() = layout?.chapterBookmarks ?: emptyList()
 
-    fun appendContent(newContents: List<String>) {
+    /** 等待本次续排完成，避免提示先于最后一页显示。 */
+    suspend fun appendContent(newContents: List<String>) {
         layout?.appendContent(newContents)
     }
 
