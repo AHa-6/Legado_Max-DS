@@ -3,6 +3,7 @@ package io.legado.app.help
 import android.webkit.JavascriptInterface
 import android.webkit.WebSettings
 import androidx.annotation.Keep
+import androidx.appcompat.app.AppCompatActivity
 import cn.hutool.core.codec.Base64
 import cn.hutool.core.util.HexUtil
 import com.script.rhino.rhinoContext
@@ -24,6 +25,7 @@ import io.legado.app.help.http.StrResponse
 import io.legado.app.help.source.SourceHelp
 import io.legado.app.help.source.SourceVerificationHelp
 import io.legado.app.help.source.getSourceType
+import io.legado.app.help.webView.showSourceBrowser
 import io.legado.app.model.Debug
 import io.legado.app.model.analyzeRule.AnalyzeRule
 import io.legado.app.model.analyzeRule.AnalyzeUrl
@@ -322,6 +324,24 @@ interface JsExtensions : JsEncodeUtils {
     @JavascriptInterface
     fun openVideoPlayer(url: String, title: String, isFloat: Boolean) {
         SourceHelp.openVideoPlayer(getSource(), url, title, isFloat)
+    }
+
+    // Rhino 按实参数量查找方法。简写也必须经过可覆盖的四参入口，不能绕过段评取址。
+    fun showBrowser(url: String) = showBrowser(url, null, null, null)
+
+    fun showBrowser(url: String, html: String?) = showBrowser(url, html, null, null)
+
+    fun showBrowser(url: String, html: String?, preloadJs: String?) =
+        showBrowser(url, html, preloadJs, null)
+
+    /**
+     * 以当前源在前台页面弹出网页，不等待返回值。提供 [html] 时 [url] 用作基础地址。
+     * [preloadJs] 为预注入脚本，[config] 为底部弹窗的 JSON 配置。
+     */
+    fun showBrowser(url: String, html: String?, preloadJs: String?, config: String?) {
+        rhinoContextOrNull?.ensureActive()
+        val activity = LifecycleHelp.getCurrentActivity() as? AppCompatActivity ?: return
+        activity.showSourceBrowser(getSource(), 0, url, html, preloadJs, config)
     }
 
     /** 同一书源内合并同名并发调用，后续调用等待完成，不返回回调的值。 */

@@ -133,6 +133,7 @@ object BuiltInApiCatalog {
         "readTxtFile",
         "replaceFont",
         "s2t",
+        "showBrowser",
         "singleFlight",
         "startBrowser",
         "startBrowserAwait",

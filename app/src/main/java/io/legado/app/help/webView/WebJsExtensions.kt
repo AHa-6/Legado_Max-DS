@@ -3,6 +3,7 @@ package io.legado.app.help.webView
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.exception.NoStackTraceException
@@ -15,9 +16,31 @@ import io.legado.app.ui.widget.dialog.BottomWebViewDialog
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.showDialogFragment
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.util.UUID
+
+/** 书源规则与网页桥都可能在后台线程调用。只把源标识和页面参数交给当前窗口。 */
+internal fun AppCompatActivity.showSourceBrowser(
+    source: BaseSource?,
+    bookType: Int,
+    url: String,
+    html: String?,
+    preloadJs: String?,
+    config: String?,
+) {
+    val sourceKey = source?.getKey() ?: return
+    lifecycleScope.launch {
+        // 最近一次恢复的 Activity 可能已经退到后台，不等它重新进入前台再补弹。
+        if (isFinishing || isDestroyed || lifecycle.currentState != Lifecycle.State.RESUMED ||
+            supportFragmentManager.isStateSaved
+        ) {
+            return@launch
+        }
+        showDialogFragment(BottomWebViewDialog(sourceKey, bookType, url, html, preloadJs, config))
+    }
+}
 
 @Suppress("unused")
 class WebJsExtensions(
@@ -30,53 +53,38 @@ class WebJsExtensions(
     private val callbackRef: WeakReference<Callback> = WeakReference(callback)
     private val webViewRef: WeakReference<WebView?> = WeakReference(webView)
 
+    // 在主线程创建桥时绑定这一代视图，避免 JavaBridge 线程访问已销毁的 viewLifecycleOwner。
+    private val viewScope = callback?.viewScope
+
     interface Callback {
+        val viewScope: CoroutineScope
         fun upConfig(config: String)
     }
 
     @JavascriptInterface
     fun upConfig(config: String) {
-        callbackRef.get()?.upConfig(config)
+        viewScope?.launch { callbackRef.get()?.upConfig(config) }
     }
 
     @JavascriptInterface
-    fun showBrowser(url: String) {
+    override fun showBrowser(url: String) {
         showBrowser(url, null, null, null)
     }
 
     @JavascriptInterface
-    fun showBrowser(url: String, html: String?) {
+    override fun showBrowser(url: String, html: String?) {
         showBrowser(url, html, null, null)
     }
 
     @JavascriptInterface
-    fun showBrowser(url: String, html: String?, preloadJs: String?) {
+    override fun showBrowser(url: String, html: String?, preloadJs: String?) {
         showBrowser(url, html, preloadJs, null)
     }
 
-    /**
-     * 弹出底部 WebView 对话框
-     *
-     * useWeb 内联页面只注入了同步的 java/source/cache（无异步桥），需要异步请求能力时可用本函数，
-     * 对话框内会注入完整 JS 桥，preloadJs 中可直接使用 ajaxAwait 等异步函数。
-     *
-     * JS 接口方法运行在 WebView 的 JavaBridge 线程，必须切回主线程再弹 DialogFragment。
-     */
+    /** 内嵌网页使用自己的宿主和书籍类型；传入预注入脚本时可使用异步桥。 */
     @JavascriptInterface
-    fun showBrowser(url: String, html: String?, preloadJs: String?, config: String?) {
-        val activity = activityRef.get() ?: return
-        val source = getSource() ?: return
-        activity.lifecycleScope.launch {
-            // 页面已销毁或已保存状态时再 show 会抛 IllegalStateException，直接放弃
-            if (activity.isFinishing || activity.isDestroyed
-                || activity.supportFragmentManager.isStateSaved
-            ) {
-                return@launch
-            }
-            activity.showDialogFragment(
-                BottomWebViewDialog(source.getKey(), bookType, url, html, preloadJs, config)
-            )
-        }
+    override fun showBrowser(url: String, html: String?, preloadJs: String?, config: String?) {
+        activityRef.get()?.showSourceBrowser(getSource(), bookType, url, html, preloadJs, config)
     }
 
     /**
@@ -84,8 +92,8 @@ class WebJsExtensions(
      */
     @JavascriptInterface
     fun request(funName: String, jsParam: Array<String?>, id: String) {
-        val activity = activityRef.get() ?: return
-        Coroutine.async(activity.lifecycleScope) {
+        val scope = viewScope ?: activityRef.get()?.lifecycleScope ?: return
+        Coroutine.async(scope) {
             val params = Array(6) { i -> jsParam.getOrNull(i) }
             val p0 = params[0]
             val p1 = params[1]
@@ -428,6 +436,17 @@ class WebJsExtensions(
                     delete JSBridgeCallbacks[id];
                 }
             };""".trimIndent()
+        }
+
+        internal val nameSourceCache by lazy { "s$nameCache" }
+
+        // 只有底部弹窗绑定了这个接口，不在其他页面的共享注入脚本中声明同名变量。
+        internal val browserInjection by lazy {
+            "$JS_INJECTION\n" + """
+                const globalCache = cache;
+                const sourceCache = window.$nameSourceCache;
+                delete window.$nameSourceCache;
+            """.trimIndent()
         }
 
         val JS_INJECTION2 by lazy { """

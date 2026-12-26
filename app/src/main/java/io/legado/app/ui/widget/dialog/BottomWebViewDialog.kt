@@ -2,7 +2,6 @@ package io.legado.app.ui.widget.dialog
 
 import android.annotation.SuppressLint
 import android.app.Dialog
-import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.net.Uri
@@ -29,6 +28,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.annotation.Keep
 import androidx.appcompat.app.AppCompatActivity
+import androidx.collection.LruCache
 import androidx.core.net.toUri
 import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.lifecycleScope
@@ -40,17 +40,19 @@ import io.legado.app.constant.AppLog
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.databinding.DialogWebViewBinding
+import io.legado.app.help.SourceWebCacheManager
 import io.legado.app.help.WebCacheManager
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.review.ReviewSnapshotResourceStore
 import io.legado.app.help.webView.PooledWebView
 import io.legado.app.help.webView.WebJsExtensions
-import io.legado.app.help.webView.WebJsExtensions.Companion.JS_INJECTION
 import io.legado.app.help.webView.WebJsExtensions.Companion.basicJs
+import io.legado.app.help.webView.WebJsExtensions.Companion.browserInjection
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameBasic
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameCache
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameJava
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameSource
+import io.legado.app.help.webView.WebJsExtensions.Companion.nameSourceCache
 import io.legado.app.help.webView.WebViewPool
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.ui.association.OnLineImportActivity
@@ -86,13 +88,17 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.get
 import io.legado.app.utils.writeBytes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers.IO
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.lang.ref.WeakReference
 import java.net.URLDecoder
 import java.util.Date
+import java.util.UUID
 import androidx.core.graphics.createBitmap
 
 private const val ARG_REVIEW_RESOURCE_BOOK_URL = "reviewResourceBookUrl"
@@ -100,6 +106,13 @@ private const val ARG_REVIEW_RESOURCE_BOOK_URL = "reviewResourceBookUrl"
 class BottomWebViewDialog() :
     BottomSheetDialogFragment(R.layout.dialog_web_view),
     WebJsExtensions.Callback {
+
+    companion object {
+        private const val ARG_HTML_CACHE_KEY = "htmlCacheKey"
+
+        // 大网页不随 Fragment 状态写入 Binder。旋转重建还要读取，交给 LRU 淘汰。
+        private val htmlCache = LruCache<String, String>(4)
+    }
 
     constructor(
         sourceKey: String,
@@ -115,7 +128,11 @@ class BottomWebViewDialog() :
             putString("sourceKey", sourceKey)
             putInt("bookType", bookType)
             putString("url", url)
-            putString("html", html)
+            html?.let {
+                val key = UUID.randomUUID().toString()
+                htmlCache.put(key, it)
+                putString(ARG_HTML_CACHE_KEY, key)
+            }
             putString("preloadJs", preloadJs)
             putString("config", config)
             putString("title", title)
@@ -124,14 +141,10 @@ class BottomWebViewDialog() :
     }
 
     private val binding by viewBinding(DialogWebViewBinding::bind)
-    private val bottomSheet by lazy {
-        dialog?.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
-    }
-    private val behavior by lazy {
-        bottomSheet?.let { sheet ->
-            BottomSheetBehavior.from(sheet)
-        }
-    }
+    override val viewScope get() = viewLifecycleOwner.lifecycleScope
+    private val bottomSheet get() = dialog?.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
+    private val behavior get() = bottomSheet?.let { BottomSheetBehavior.from(it) }
+    private var unregisterWebBack: (() -> Unit)? = null
     private val displayMetrics by lazy { resources.displayMetrics }
     private val selectImageDir = registerForActivityResult(HandleFileContract()) {
         it.uri?.let { uri ->
@@ -148,12 +161,6 @@ class BottomWebViewDialog() :
     private var originOrientation: Int? = null
     private var needClearHistory = true
     private var headerMap: Map<String, String> = emptyMap()
-
-    override fun onAttach(context: Context) {
-        super.onAttach(context)
-        pooledWebView = WebViewPool.acquire(context)
-        currentWebView = pooledWebView.realWebView
-    }
 
     @Suppress("DEPRECATION")
     override fun onCreateDialog(savedInstanceState: Bundle?): Dialog {
@@ -421,60 +428,44 @@ class BottomWebViewDialog() :
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        pooledWebView = WebViewPool.acquire(view.context)
+        currentWebView = pooledWebView.realWebView
+        needClearHistory = true
         view.setBackgroundColor(0)
         arguments?.getString("title")?.takeIf { it.isNotBlank() }?.let { title ->
             binding.tvTitle.text = title
             binding.tvTitle.visible()
         }
         binding.webViewContainer.addView(currentWebView)
-        lifecycleScope.launch(IO) {
-            val args = arguments
-            if (args == null) {
-                dismiss()
-                return@launch
-            }
-            val sourceKey = args.getString("sourceKey") ?: return@launch
-            val url = args.getString("url") ?: return@launch
-            kotlin.runCatching {
-                source = appDb.bookSourceDao.getBookSource(sourceKey)
+        val args = arguments ?: return dismiss()
+        val sourceKey = args.getString("sourceKey") ?: return dismiss()
+        val url = args.getString("url") ?: return dismiss()
+        val htmlCacheKey = args.getString(ARG_HTML_CACHE_KEY)
+        val htmlArg = htmlCacheKey?.let { htmlCache[it] }
+        if (htmlCacheKey != null && htmlArg == null) {
+            // 进程被回收或条目已淘汰时，不能把离线快照的基础地址当成联网请求。
+            context?.toastOnUi(getString(R.string.content_empty))
+            return dismiss()
+        }
+        preloadJs = args.getString("preloadJs")
+        viewScope.launch(IO) {
+            try {
+                val pageSource: BaseSource? = appDb.bookSourceDao.getBookSource(sourceKey)
                     ?: appDb.rssSourceDao.getByKey(sourceKey)
-                if (source == null) {
-                    activity?.toastOnUi("no find source")
-                    dismiss()
+                if (pageSource == null) {
+                    withContext(Dispatchers.Main) {
+                        activity?.toastOnUi("no find source")
+                        dismiss()
+                    }
                     return@launch
                 }
-                args.getString("config")?.let { json ->
-                    try {
-                        GSON.fromJsonObject<Config>(json).getOrThrow().let { config ->
-                            activity?.runOnUiThread {
-                                setConfig(config, true)
-                            }
-                        }
-                        true
-                    } catch (e: Exception) {
-                        AppLog.put("config err", e)
-                        null
-                    }
-                } ?: run {
-                    activity?.runOnUiThread {
-                        bottomSheet?.let { sheet ->
-                            val layoutParams = sheet.layoutParams
-                            layoutParams.height = ViewGroup.LayoutParams.MATCH_PARENT
-                            sheet.layoutParams = layoutParams
-                        }
-                        setLongClickSaveImg()
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            currentWebView.setOnScrollChangeListener { _, _, scrollY, _, _ ->
-                                behavior?.isDraggable = scrollY == 0
-                            }
-                        }
-                    }
+                val config = args.getString("config")?.let { json ->
+                    GSON.fromJsonObject<Config>(json).onFailure { AppLog.put("config err", it) }.getOrNull()
                 }
-                preloadJs = args.getString("preloadJs")
-                val analyzeUrl =
-                    AnalyzeUrl(url, source = source, coroutineContext = coroutineContext)
-                headerMap = analyzeUrl.headerMap
-                val htmlArg = args.getString("html")
+                withContext(Dispatchers.Main) {
+                    setConfig(config ?: Config(), first = true)
+                }
+                val analyzeUrl = AnalyzeUrl(url, source = pageSource, coroutineContext = coroutineContext)
                 val spliceHtml = if (htmlArg == null && analyzeUrl.isSimpleGetRequest()) {
                     null
                 } else {
@@ -500,18 +491,22 @@ class BottomWebViewDialog() :
                     }
                 }
                 val bookType = args.getInt("bookType", 0)
-                currentWebView.post {
+                withContext(Dispatchers.Main) {
+                    source = pageSource
+                    headerMap = analyzeUrl.headerMap
                     currentWebView.onResume() // 缓存库拿的需要激活
                     initWebView(analyzeUrl.url, spliceHtml, analyzeUrl.headerMap, bookType)
                     currentWebView.clearHistory()
                 }
-            }.onFailure {
-                currentWebView.post {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
                     currentWebView.resumeTimers()
                     currentWebView.onResume()
                     currentWebView.loadDataWithBaseURL(
                         url,
-                        it.stackTraceToString(),
+                        e.stackTraceToString(),
                         "text/html",
                         "utf-8",
                         url,
@@ -522,49 +517,46 @@ class BottomWebViewDialog() :
         }
         dialog?.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                if (binding.customWebView.size > 0) { // 网页全屏
-                    customWebViewCallback?.onCustomViewHidden()
-                    return@setOnKeyListener true
-                }
-                if (currentWebView.canGoBack()) {
-                    val list = currentWebView.copyBackForwardList()
-                    val size = list.size
-                    if (size == 1) {
-                        dismiss()
-                        return@setOnKeyListener true
-                    }
-                    val currentIndex = list.currentIndex
-                    val currentItem = list.currentItem
-                    val currentUrl = currentItem?.originalUrl ?: BLANK_HTML
-                    val currentTitle = currentItem?.title
-                    var steps = 1
-                    for (i in currentIndex - 1 downTo 0) {
-                        val item = list.getItemAtIndex(i)
-                        val itemUrl = item.originalUrl
-                        if (itemUrl == BLANK_HTML) {
-                            dismiss()
-                            return@setOnKeyListener true
-                        }
-                        if (itemUrl != currentUrl || currentTitle != item.title) {
-                            break
-                        }
-                        if (currentUrl == DATA_HTML) {
-                            break
-                        }
-                        steps++
-                    }
-                    if (steps == size) {
-                        dismiss()
-                        return@setOnKeyListener true
-                    }
-                    currentWebView.goBackOrForward(-steps)
-                    return@setOnKeyListener true
-                }
-                dismiss()
-                return@setOnKeyListener true
+                handleWebBack()
+                true
+            } else {
+                false
             }
-            false
         }
+        registerWebBack()
+    }
+
+    // Android 16 的预测性返回可能不再派发按键，优先于 BottomSheet 的默认关闭操作。
+    private fun registerWebBack() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || unregisterWebBack != null) return
+        val dispatcher = dialog?.window?.onBackInvokedDispatcher ?: return
+        val callback = android.window.OnBackInvokedCallback { handleWebBack() }
+        dispatcher.registerOnBackInvokedCallback(
+            android.window.OnBackInvokedDispatcher.PRIORITY_OVERLAY,
+            callback,
+        )
+        unregisterWebBack = { dispatcher.unregisterOnBackInvokedCallback(callback) }
+    }
+
+    private fun handleWebBack() {
+        if (binding.customWebView.size > 0) {
+            customWebViewCallback?.onCustomViewHidden()
+            return
+        }
+        if (currentWebView.canGoBack()) {
+            val history = currentWebView.copyBackForwardList()
+            val current = history.currentItem
+            val currentUrl = current?.originalUrl ?: BLANK_HTML
+            for (i in history.currentIndex - 1 downTo 0) {
+                val item = history.getItemAtIndex(i)
+                if (item.originalUrl == BLANK_HTML) break
+                if (item.originalUrl != currentUrl || item.title != current?.title || currentUrl == DATA_HTML) {
+                    currentWebView.goBackOrForward(i - history.currentIndex)
+                    return
+                }
+            }
+        }
+        dismiss()
     }
 
     private fun initWebView(
@@ -585,6 +577,7 @@ class BottomWebViewDialog() :
             }
             currentWebView.addJavascriptInterface(source, nameSource)
             currentWebView.addJavascriptInterface(WebCacheManager, nameCache)
+            currentWebView.addJavascriptInterface(SourceWebCacheManager(source.getKey()), nameSourceCache)
         }
         if (html == null) {
             currentWebView.loadUrl(url, headerMap)
@@ -616,10 +609,12 @@ class BottomWebViewDialog() :
 
     private fun saveImage(webPic: String?, uri: Uri) {
         webPic ?: return
-        Coroutine.async(lifecycleScope) {
+        val ctx = context ?: return
+        Coroutine.async(viewScope) {
             val fileName = "${AppConst.fileNameFormat.format(Date(System.currentTimeMillis()))}.jpg"
             val byteArray = webData2bitmap(webPic) ?: throw NoStackTraceException("NULL")
-            uri.writeBytes(requireContext(), fileName, byteArray)
+            ensureActive()
+            uri.writeBytes(ctx, fileName, byteArray)
         }.onError {
             ACache.get().remove(imagePathKey)
             context?.toastOnUi("保存图片失败:${it.localizedMessage}")
@@ -640,7 +635,15 @@ class BottomWebViewDialog() :
     }
 
     override fun onDestroyView() {
+        unregisterWebBack?.invoke()
+        unregisterWebBack = null
+        dialog?.setOnKeyListener(null)
         customWebViewCallback?.onCustomViewHidden()
+        currentWebView.removeJavascriptInterface(nameBasic)
+        currentWebView.removeJavascriptInterface(nameJava)
+        currentWebView.removeJavascriptInterface(nameSource)
+        currentWebView.removeJavascriptInterface(nameCache)
+        currentWebView.removeJavascriptInterface(nameSourceCache)
         WebViewPool.release(pooledWebView)
         originOrientation?.let {
             activity?.requestedOrientation = it
@@ -650,11 +653,7 @@ class BottomWebViewDialog() :
 
     override fun upConfig(config: String) {
         try {
-            lifecycleScope.launch(Dispatchers.Main) {
-                GSON.fromJsonObject<Config>(config).getOrThrow().let { config ->
-                    setConfig(config)
-                }
-            }
+            setConfig(GSON.fromJsonObject<Config>(config).getOrThrow())
         } catch (e: Exception) {
             AppLog.put("config err", e)
         }
@@ -663,13 +662,14 @@ class BottomWebViewDialog() :
     @Suppress("unused")
     private class JSInterface(dialog: BottomWebViewDialog) {
         private val dialogRef: WeakReference<BottomWebViewDialog> = WeakReference(dialog)
+        private val scope = dialog.viewScope
 
         @JavascriptInterface
         fun lockOrientation(orientation: String) {
-            val fra = dialogRef.get() ?: return
-            val ctx = fra.requireActivity()
-            if (fra.isFullScreen && fra.dialog?.isShowing == true) {
-                fra.lifecycleScope.launch(Dispatchers.Main) {
+            scope.launch {
+                val fra = dialogRef.get() ?: return@launch
+                val ctx = fra.activity ?: return@launch
+                if (fra.isFullScreen && fra.dialog?.isShowing == true) {
                     ctx.requestedOrientation = when (orientation) {
                         "portrait", "portrait-primary" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                         "portrait-secondary" -> ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT
@@ -685,11 +685,9 @@ class BottomWebViewDialog() :
 
         @JavascriptInterface
         fun onCloseRequested() {
-            val fra = dialogRef.get() ?: return
-            if (fra.dialog?.isShowing == true) {
-                fra.lifecycleScope.launch(Dispatchers.Main) {
-                    fra.dismiss()
-                }
+            scope.launch {
+                val fra = dialogRef.get() ?: return@launch
+                if (fra.dialog?.isShowing == true) fra.dismiss()
             }
         }
     }
@@ -874,7 +872,7 @@ class BottomWebViewDialog() :
                 return WebResourceResponse(
                     "text/javascript",
                     "utf-8",
-                    ByteArrayInputStream("(() => {$JS_INJECTION\n$preloadJs\n})();".toByteArray()),
+                    ByteArrayInputStream("(() => {$browserInjection\n$preloadJs\n})();".toByteArray()),
                 )
             }
             return super.shouldInterceptRequest(view, request)

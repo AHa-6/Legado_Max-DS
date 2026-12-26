@@ -280,3 +280,39 @@ object WebCacheManager {
         CacheManager.delete(key)
     }
 }
+
+/** 弹窗网页使用与源变量相同的键空间，只保留源标识，不持有书源或页面。 */
+@Keep
+@Suppress("unused")
+class SourceWebCacheManager(private val sourceKey: String) {
+    private fun scopedKey(key: String) = SourceCacheKey.scoped(sourceKey, key) ?: key
+
+    @JavascriptInterface
+    @JvmOverloads
+    fun put(key: String, value: String, saveTime: Int = 0) =
+        WebCacheManager.put(scopedKey(key), value, saveTime)
+
+    @JavascriptInterface
+    @JvmOverloads
+    fun get(key: String, onlyDisk: Boolean = false) = WebCacheManager.get(scopedKey(key), onlyDisk)
+
+    @JavascriptInterface
+    fun delete(key: String) = WebCacheManager.delete(scopedKey(key))
+
+    @JavascriptInterface
+    fun putMemory(key: String, value: String) = WebCacheManager.putMemory(scopedKey(key), value)
+
+    @JavascriptInterface
+    fun getFromMemory(key: String) = WebCacheManager.getFromMemory(scopedKey(key))
+
+    @JavascriptInterface
+    fun deleteMemory(key: String) = WebCacheManager.deleteMemory(scopedKey(key))
+
+    @JavascriptInterface
+    @JvmOverloads
+    fun putFile(key: String, value: String, saveTime: Int = 0) =
+        WebCacheManager.putFile(scopedKey(key), value, saveTime)
+
+    @JavascriptInterface
+    fun getFile(key: String) = WebCacheManager.getFile(scopedKey(key))
+}

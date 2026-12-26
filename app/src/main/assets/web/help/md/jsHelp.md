@@ -85,12 +85,6 @@ java.showPhoto(src: String)
 > 只在`登录界面按钮`被触发、`界面按钮的回调`事件、`发现按钮`函数、`图片链接click键`、`购买规则`中有效
 
 ```js
-//用内置浏览器打开本地html
-* @param url 指定网页的基础URL，解决本地网页跨越问题
-* @param html 加载的内容
-* @param preloadJs 预注入js，用法同订阅源预注入js规则
-* @param config 界面配置，json字符串，
-java.showBrowser(url: String, html: String, preloadJs: String? = null, config: String? = null)
 //复制文本到剪贴板
 java.copyText(text: String)
 //实时更新登录界面用户信息，upLoginData(null)会全部重置为默认值
@@ -108,8 +102,6 @@ java.clearTtsCache()
 //刷新发现，仅限发现按钮
 java.refreshExplore()
 ```
-
-[showBrowser](https://github.com/Luoyacheng/legado/wiki/java.showBrowser%E5%87%BD%E6%95%B0%E4%BB%8B%E7%BB%8D)函数介绍
 
 [AnalyzeUrl](https://github.com/gedoor/legado/blob/master/app/src/main/java/io/legado/app/model/analyzeRule/AnalyzeUrl.kt) 部分函数
 
@@ -229,6 +221,22 @@ java.startBrowser(url: String, title: String, html: String? = null)
 * @param refetchAfterSuccess 为false时获取最终展示界面的源码
 java.startBrowserAwait(url: String, title: String, refetchAfterSuccess: Boolean = false, html: String? = null): StrResponse
 ```
+
+- 书源自定义网页弹窗 `java.showBrowser(url, html, preloadJs, config)`
+
+普通书源规则也能在当前页面底部弹出网页，不必先进入登录界面或 `<useweb>` 页面。只传 `url` 时打开链接；传入 `html` 时直接显示该 HTML，`url` 用作相对链接的基础地址。`preloadJs` 是预注入脚本，`config` 是弹窗配置的 JSON 字符串。末尾参数可省略，中间跳过的参数用 `null` 占位。
+
+```js
+// 半屏公告：直接传 HTML，不需要包裹 <useweb> 标签
+java.showBrowser(baseUrl, '<h2>书源公告</h2><p>今晚维护，部分章节可能暂时无法访问。</p>', null,
+    JSON.stringify({ heightPercentage: 0.5, expandedCornersRadius: 18 }))
+```
+
+预注入脚本 `preloadJs` 里，`cache` 和 `globalCache` 指向同一份全局缓存。只想记住当前书源或订阅源的选择时，用 `sourceCache`，例如 `sourceCache.put('notice', 'read')` 和 `sourceCache.get('notice')`。它也支持内存缓存和文件缓存。
+
+调用后规则继续执行，不等待用户输入或关闭。没有关联源或可用的前台页面时不弹出。需要等待用户填写图片验证码时，仍用 `java.getVerificationCode(imageUrl)`。
+
+[showBrowser](https://github.com/Luoyacheng/legado/wiki/java.showBrowser%E5%87%BD%E6%95%B0%E4%BB%8B%E7%BB%8D)函数介绍
 
 - 调试
 

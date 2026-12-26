@@ -6,13 +6,12 @@ import io.legado.app.R
 import io.legado.app.constant.EventBus
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.HttpTTS
+import io.legado.app.help.webView.showSourceBrowser
 import io.legado.app.model.ReadAloud
 import io.legado.app.ui.rss.read.RssJsExtensions
-import io.legado.app.ui.widget.dialog.BottomWebViewDialog
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.sendToClip
-import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.launch
@@ -82,20 +81,9 @@ open class SourceLoginJsExtensions(
         }
     }
 
-    @JvmOverloads
-    open fun showBrowser(url: String, html: String? = null, preloadJs: String? = null, config: String? = null) {
-        val activity = activityRef.get() ?: return
-        val source = getSource() ?: return
-        activity.showDialogFragment(
-            BottomWebViewDialog(
-                source.getKey(),
-                bookType,
-                url,
-                html,
-                preloadJs,
-                config
-            )
-        )
+    /** 登录及点击脚本只使用原页面；离线段评可覆盖此入口，仅提取地址。 */
+    override fun showBrowser(url: String, html: String?, preloadJs: String?, config: String?) {
+        activityRef.get()?.showSourceBrowser(getSource(), bookType, url, html, preloadJs, config)
     }
 
 }
