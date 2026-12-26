@@ -433,13 +433,8 @@ object AppDimens {
     val rssTopBarFieldVerticalPadding: Dp = 10.dp
     /** 搜索框与动作钮之间的间距：8dp 够分开两者又不浪费窄条宽度 */
     val rssTopBarActionSpacing: Dp = 8.dp
-    /**
-     * 顶栏内搜索框与动作钮的圆角（同 NG `NgSearchBar` / `NgSearchBarActionButton` 的 10dp）。
-     *
-     * 比列表页搜索框的 8dp 大一档：顶栏控件的可见块只有 36dp 高，8dp 圆角在这么小的
-     * 方块上仍是「方片」，10dp 才接近 NG 那种药丸收角。
-     */
-    val rssTopBarCornerRadius: Dp = 10.dp
+    /** 订阅首页 36dp 高的透明搜索框，描边和输入区使用相同的圆角。 */
+    val rssTopBarCornerRadius: Dp = 16.dp
     /** 顶栏动作钮可见块尺寸（同 NG 的 36dp；外圈另留 48dp 命中区） */
     val rssTopBarActionSize: Dp = 36.dp
 

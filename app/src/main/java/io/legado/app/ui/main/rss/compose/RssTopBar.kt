@@ -1,5 +1,6 @@
 package io.legado.app.ui.main.rss.compose
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -14,9 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -24,7 +22,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -123,6 +125,7 @@ internal fun RssTopBar(
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val searchOutlineColor = colors.contentColor.copy(alpha = 0.35f)
         AppSearchBar(
             query = query,
             onQueryChange = onQueryChange,
@@ -131,8 +134,8 @@ internal fun RssTopBar(
                 .weight(1f)
                 .padding(vertical = AppDimens.rssTopBarFieldVerticalPadding)
                 .border(
-                    width = 1.dp,
-                    color = colors.contentColor.copy(alpha = 0.5f),
+                    width = 0.6.dp,
+                    color = searchOutlineColor,
                     shape = RoundedCornerShape(AppDimens.rssTopBarCornerRadius),
                 ),
             containerColor = Color.Transparent,
@@ -247,11 +250,27 @@ private fun RssTopBarAction(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = Icons.Outlined.GridView,
-            contentDescription = contentDescription,
-            tint = if (pressed) contentColor.copy(alpha = 0.55f) else contentColor,
+        Canvas(
             modifier = Modifier.size(20.dp),
-        )
+            contentDescription = contentDescription,
+        ) {
+            // 保持四格空心，独立控制笔画和内外圆角，不加按钮底板。
+            val tint = contentColor.copy(alpha = if (pressed) 0.51f else 0.79f)
+            val stroke = Stroke(width = 1.25.dp.toPx())
+            val side = 5.5.dp.toPx()
+            val step = 8.5.dp.toPx()
+            val start = (size.minDimension - side - step) / 2f
+            repeat(4) { index ->
+                val column = index % 2
+                val row = index / 2
+                drawRoundRect(
+                    color = tint,
+                    topLeft = Offset(start + column * step, start + row * step),
+                    size = Size(side, side),
+                    cornerRadius = CornerRadius(1.5.dp.toPx()),
+                    style = stroke,
+                )
+            }
+        }
     }
 }

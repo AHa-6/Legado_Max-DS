@@ -127,7 +127,7 @@ fun AppSearchBar(
                         imageVector = Icons.Default.Clear,
                         contentDescription = stringResource(R.string.clear),
                         modifier = Modifier.size(18.dp),
-                        tint = hintColor
+                        tint = contentColor?.copy(alpha = 0.75f) ?: hintColor
                     )
                 }
             }
