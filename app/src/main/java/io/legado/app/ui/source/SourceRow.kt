@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,8 +42,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.shadow.Shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -49,10 +52,12 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.legado.app.R
@@ -61,6 +66,7 @@ import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.eInkGrayscale
 import io.legado.app.lib.theme.getPrimaryTextColor
 import io.legado.app.lib.theme.transparentNavBar
+import io.legado.app.ui.theme.pageCardElevatedContainerColor
 import io.legado.app.ui.theme.pageInputContainerColor
 import io.legado.app.utils.ColorUtils
 import io.legado.app.utils.splitNotBlank
@@ -71,6 +77,7 @@ internal class SourceAction(
     val text: String,
     val icon: ImageVector? = null,
     val destructive: Boolean = false,
+    val checked: Boolean = false,
     val onClick: () -> Unit,
 )
 
@@ -98,7 +105,14 @@ internal fun SourceRow(
             modifier = Modifier
                 .weight(1f)
                 .heightIn(min = if (groupText.isEmpty()) 52.dp else 60.dp)
-                .toggleable(selected, role = Role.Checkbox) { onSelect() }
+                // 选择与抬起反馈由外层整行绘制，避免文字区单独亮出一块矩形。
+                .toggleable(
+                    value = selected,
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    role = Role.Checkbox,
+                    onValueChange = { onSelect() },
+                )
                 .padding(end = 4.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -182,6 +196,7 @@ private fun SourceSwitch(name: String, checked: Boolean, onChange: (Boolean) -> 
 private fun SourceMenu(
     sourceName: String? = null,
     enabled: Boolean = true,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
     explore: Boolean? = null,
     actions: () -> List<SourceAction>,
 ) {
@@ -197,9 +212,9 @@ private fun SourceMenu(
                     .background(if (expanded) colors.primaryContainer else Color.Transparent, RoundedCornerShape(12.dp))
                     .padding(8.dp),
                 tint = when {
-                    !enabled -> colors.onSurface.copy(alpha = 0.38f)
+                    !enabled -> tint.copy(alpha = 0.38f)
                     expanded -> colors.onPrimaryContainer
-                    else -> colors.onSurface.copy(alpha = 0.78f)
+                    else -> tint.copy(alpha = 0.78f)
                 },
             )
         }
@@ -211,49 +226,76 @@ private fun SourceMenu(
                     .semantics { contentDescription = state },
             )
         }
-        DropdownMenu(
-            expanded = expanded && enabled,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier.widthIn(min = 112.dp, max = 216.dp)
-                .heightIn(max = 416.dp)
-                .eInkGrayscale(),
-            shape = RoundedCornerShape(16.dp),
-            containerColor = pageInputContainerColor(),
-            tonalElevation = 0.dp,
-            shadowElevation = 4.dp,
-        ) {
-            actions().forEach { action ->
-                if (action.destructive) {
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = Dp.Hairline)
-                }
-                val icon = action.icon
-                DropdownMenuItem(
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    contentPadding = PaddingValues(horizontal = 16.dp),
-                    leadingIcon = if (icon == null) null else {
-                        {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp),
-                                tint = if (action.destructive) colors.error else colors.onSurfaceVariant,
-                            )
-                        }
-                    },
-                    text = {
-                        Text(
-                            text = action.text,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (action.destructive) colors.error else colors.onSurface,
-                        )
-                    },
-                    onClick = {
-                        expanded = false
-                        action.onClick()
-                    },
-                )
+        SourceDropdown(expanded && enabled, { expanded = false }, actions)
+    }
+}
+
+/** 顶栏、行内和底栏共用一个限高、可滚动的单列菜单。 */
+@Composable
+internal fun SourceDropdown(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    actions: () -> List<SourceAction>,
+) {
+    val colors = MaterialTheme.colorScheme
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        modifier = Modifier.widthIn(min = 112.dp, max = 216.dp)
+            .heightIn(max = 416.dp)
+            .eInkGrayscale(),
+        shape = RoundedCornerShape(16.dp),
+        containerColor = pageInputContainerColor(),
+        tonalElevation = 0.dp,
+        shadowElevation = 4.dp,
+    ) {
+        actions().forEach { action ->
+            if (action.destructive) {
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp), thickness = Dp.Hairline)
             }
+            val icon = action.icon
+            DropdownMenuItem(
+                modifier = Modifier.heightIn(min = SourceActionSize).semantics {
+                    if (action.checked) selected = true
+                },
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                leadingIcon = if (icon == null) null else {
+                    {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = if (action.destructive) colors.error else colors.onSurfaceVariant,
+                        )
+                    }
+                },
+                trailingIcon = if (action.checked) {
+                    { Icon(Icons.Filled.Check, null, Modifier.size(20.dp), tint = colors.primary) }
+                } else null,
+                text = {
+                    Text(
+                        text = action.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (action.destructive) colors.error else colors.onSurface,
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    action.onClick()
+                },
+            )
         }
+    }
+}
+
+/** 只解析现有资源的标题、顺序和 ID，不显示原生弹窗。 */
+@Composable
+internal fun rememberSourceMenuItems(@MenuRes menuRes: Int): List<MenuItem> {
+    val context = LocalContext.current
+    val anchor = LocalView.current
+    return remember(context, anchor, menuRes) {
+        val menu = PopupMenu(context, anchor).apply { inflate(menuRes) }.menu
+        List(menu.size()) { menu.getItem(it) }
     }
 }
 
@@ -266,54 +308,62 @@ internal fun SourceSelectionBar(
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
-    val anchor = LocalView.current
+    val entries = rememberSourceMenuItems(menuRes)
     val selected = state.selectedCount
     val active = selected > 0
     val all = active && selected == state.itemCount
-    val background = if (context.transparentNavBar) Color.Transparent else Color(context.bottomBackground)
-    val foreground = Color(context.getPrimaryTextColor(ColorUtils.isColorLight(context.bottomBackground)))
+    // 透明顶栏主题下仍要有独立底板；导航栏留白放在底板内，避免悬空。
+    val background = if (context.transparentNavBar) pageCardElevatedContainerColor() else Color(context.bottomBackground)
+    val foreground = if (context.transparentNavBar) MaterialTheme.colorScheme.onSurface else {
+        Color(context.getPrimaryTextColor(ColorUtils.isColorLight(context.bottomBackground)))
+    }
     val actionColor = foreground.copy(alpha = if (active) 1f else 0.38f)
-    Row(
-        Modifier.fillMaxWidth().navigationBarsPadding()
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-            .clip(MaterialTheme.shapes.large)
-            .background(background)
-            .padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    val barShape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
+    Surface(
+        modifier = Modifier.fillMaxWidth().dropShadow(
+            shape = barShape,
+            shadow = Shadow(
+                radius = 3.dp,
+                color = Color.Black.copy(alpha = 0.06f),
+                offset = DpOffset(0.dp, (-1).dp),
+            ),
+        ),
+        shape = barShape,
+        color = background,
     ) {
         Row(
-            Modifier.weight(1f).heightIn(min = 48.dp).toggleable(all, role = Role.Checkbox) {
-                state.selectAll(it)
-            },
+            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 12.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SourceCheck(all, foreground)
-            Text(
-                text = stringResource(
-                    if (all) R.string.select_cancel_count else R.string.select_all_count,
-                    selected, state.itemCount,
-                ),
-                style = MaterialTheme.typography.bodyMedium,
-                color = foreground,
-            )
-        }
-        for (label in listOf(R.string.revert_selection, R.string.delete)) {
-            Box(
-                Modifier.heightIn(min = 48.dp).clickable(enabled = active, role = Role.Button) {
-                    if (label == R.string.delete) onDelete() else state.revertSelection()
-                }.padding(horizontal = 12.dp),
-                contentAlignment = Alignment.Center,
+            Row(
+                Modifier.weight(1f).heightIn(min = 48.dp).toggleable(all, role = Role.Checkbox) {
+                    state.selectAll(it)
+                },
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(stringResource(label), color = actionColor, style = MaterialTheme.typography.bodyMedium)
+                SourceCheck(all, foreground)
+                Text(
+                    text = stringResource(
+                        if (all) R.string.select_cancel_count else R.string.select_all_count,
+                        selected, state.itemCount,
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = foreground,
+                )
             }
-        }
-        // 只用原菜单资源解析标题和 ID，弹层由 Compose 绘制，批量操作仍交给各自 Activity。
-        val entries = remember(context, anchor, menuRes) {
-            val menu = PopupMenu(context, anchor).apply { inflate(menuRes) }.menu
-            List(menu.size()) { menu.getItem(it) }
-        }
-        SourceMenu(enabled = active) {
-            entries.map { item -> SourceAction(item.title.toString()) { onAction(item) } }
+            for (label in listOf(R.string.revert_selection, R.string.delete)) {
+                Box(
+                    Modifier.heightIn(min = 48.dp).clickable(enabled = active, role = Role.Button) {
+                        if (label == R.string.delete) onDelete() else state.revertSelection()
+                    }.padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(stringResource(label), color = actionColor, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            SourceMenu(enabled = active, tint = foreground) {
+                entries.map { item -> SourceAction(item.title.toString()) { onAction(item) } }
+            }
         }
     }
 }

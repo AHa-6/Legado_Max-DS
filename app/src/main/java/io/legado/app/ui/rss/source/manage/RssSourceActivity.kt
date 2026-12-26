@@ -3,11 +3,11 @@ package io.legado.app.ui.rss.source.manage
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.os.Bundle
-import android.view.Menu
 import android.view.MenuItem
-import android.view.SubMenu
 import androidx.activity.viewModels
-import androidx.appcompat.widget.SearchView
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
@@ -20,7 +20,6 @@ import io.legado.app.databinding.ActivityRssSourceBinding
 import io.legado.app.databinding.DialogEditTextBinding
 import io.legado.app.utils.ACache
 import io.legado.app.utils.NetworkUtils
-import io.legado.app.utils.applyTint
 import io.legado.app.utils.cnCompare
 import io.legado.app.utils.dpToPx
 import io.legado.app.utils.getPrefBoolean
@@ -28,8 +27,6 @@ import io.legado.app.utils.getPrefInt
 import io.legado.app.utils.putPrefBoolean
 import io.legado.app.utils.putPrefInt
 import io.legado.app.lib.dialogs.alert
-import io.legado.app.lib.theme.eInkGrayscale
-import io.legado.app.lib.theme.primaryTextColor
 import splitties.init.appCtx
 import io.legado.app.ui.association.ImportRssSourceDialog
 import io.legado.app.ui.association.ImportUrlDialogHelper
@@ -38,6 +35,7 @@ import io.legado.app.ui.file.HandleFileContract
 import io.legado.app.ui.qrcode.QrCodeResult
 import io.legado.app.ui.rss.source.edit.RssSourceEditActivity
 import io.legado.app.ui.source.SourceListState
+import io.legado.app.ui.source.SourceManagementPage
 import io.legado.app.ui.theme.LegadoTheme
 import io.legado.app.utils.isAbsUrl
 import io.legado.app.utils.launch
@@ -49,7 +47,6 @@ import io.legado.app.utils.showDialogFragment
 import io.legado.app.utils.showHelp
 import io.legado.app.utils.splitNotBlank
 import io.legado.app.utils.startActivity
-import io.legado.app.utils.transaction
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers.IO
@@ -77,38 +74,22 @@ class RssSourceActivity :
         withOrder = { item, order -> item.copy(customOrder = order) },
         saveOrder = { items -> viewModel.update(*items.toTypedArray()) },
     )
-    private val searchView: SearchView by lazy {
-        binding.titleBar.findViewById(R.id.search_view)
-    }
+    private var query by mutableStateOf("")
+    private var groups by mutableStateOf(emptyList<String>())
+    private val sortModes = mapOf(
+        R.id.menu_sort_manual to RssSourceSort.Default,
+        R.id.menu_sort_name to RssSourceSort.Name,
+        R.id.menu_sort_url to RssSourceSort.Url,
+        R.id.menu_sort_time to RssSourceSort.Update,
+        R.id.menu_sort_enable to RssSourceSort.Enable,
+    )
     private var sourceFlowJob: Job? = null
-    private var groups = arrayListOf<String>()
-    private var groupMenu: SubMenu? = null
 
-    /**
-     * 订阅源排序方式，使用 SharedPreferences 持久化保存
-     * 读取时从配置中获取，默认值为手动排序
-     * 写入时同步保存到配置中
-     */
-    var sort = RssSourceSort.entries[appCtx.getPrefInt(PreferKey.rssSourceSort, 0)]
-        private set(value) {
-            field = value
-            appCtx.putPrefInt(PreferKey.rssSourceSort, value.ordinal)
-        }
-
-    /**
-     * 排序方向，使用 SharedPreferences 持久化保存
-     * true=升序，false=降序
-     */
-    var sortAscending = appCtx.getPrefBoolean(PreferKey.rssSourceSortAscending, true)
-        private set(value) {
-            field = value
-            appCtx.putPrefBoolean(PreferKey.rssSourceSortAscending, value)
-        }
-
-    /**
-     * 是否按域名分组，使用 SharedPreferences 持久化保存
-     */
-    private var groupSourcesByDomain = appCtx.getPrefBoolean(PreferKey.rssSourceGroupByDomain, false)
+    var sort by mutableStateOf(RssSourceSort.entries[appCtx.getPrefInt(PreferKey.rssSourceSort, 0)])
+        private set
+    var sortAscending by mutableStateOf(appCtx.getPrefBoolean(PreferKey.rssSourceSortAscending, true))
+        private set
+    private var groupSourcesByDomain by mutableStateOf(appCtx.getPrefBoolean(PreferKey.rssSourceGroupByDomain, false))
 
     /**
      * 域名缓存，避免重复提取
@@ -135,11 +116,7 @@ class RssSourceActivity :
         locateSourceUrl = intent.getStringExtra("locateSourceUrl")
         locateSourceName = intent.getStringExtra("locateSourceName")
         AppLog.put("RssSourceActivity启动: locateSourceUrl=$locateSourceUrl, locateSourceName=$locateSourceName")
-        initComposeList()
-        initSearchView()
-        if (locateSourceUrl != null) {
-            searchView.setQuery("", false)
-        }
+        initComposePage()
         initGroupFlow()
         upSourceFlow()
     }
@@ -151,43 +128,24 @@ class RssSourceActivity :
         locateSourceName = intent.getStringExtra("locateSourceName")
         AppLog.put("RssSourceActivity onNewIntent: locateSourceUrl=$locateSourceUrl, locateSourceName=$locateSourceName")
         if (locateSourceUrl != null) {
-            searchView.setQuery("", false)
+            upSourceFlow("")
+        }
+    }
+
+    private fun isTopActionChecked(id: Int): Boolean = when (id) {
+        R.id.menu_sort_desc -> !sortAscending
+        R.id.menu_group_sources_by_domain -> groupSourcesByDomain
+        else -> sortModes[id] == sort
+    }
+
+    private fun onTopAction(id: Int) {
+        sortModes[id]?.let { mode ->
+            sort = mode
+            appCtx.putPrefInt(PreferKey.rssSourceSort, mode.ordinal)
             upSourceFlow()
+            return
         }
-    }
-
-    override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
-        menuInflater.inflate(R.menu.rss_source, menu)
-        return super.onCompatCreateOptionsMenu(menu)
-    }
-
-    /**
-     * 准备选项菜单，恢复菜单选中状态
-     * 从持久化配置中读取排序设置，同步到菜单项
-     * 注意：menu_group_sources_by_domain 在主菜单中，不在 action_sort 子菜单中
-     */
-    override fun onPrepareOptionsMenu(menu: Menu): Boolean {
-        groupMenu = menu.findItem(R.id.menu_group)?.subMenu
-        val sortSubMenu = menu.findItem(R.id.action_sort).subMenu!!
-        // 恢复排序方向（升序/降序）菜单状态
-        sortSubMenu.findItem(R.id.menu_sort_desc).isChecked = !sortAscending
-        sortSubMenu.setGroupCheckable(R.id.menu_group_sort, true, true)
-        // 恢复排序方式菜单选中状态
-        when (sort) {
-            RssSourceSort.Default -> sortSubMenu.findItem(R.id.menu_sort_manual)?.isChecked = true
-            RssSourceSort.Name -> sortSubMenu.findItem(R.id.menu_sort_name)?.isChecked = true
-            RssSourceSort.Url -> sortSubMenu.findItem(R.id.menu_sort_url)?.isChecked = true
-            RssSourceSort.Update -> sortSubMenu.findItem(R.id.menu_sort_time)?.isChecked = true
-            RssSourceSort.Enable -> sortSubMenu.findItem(R.id.menu_sort_enable)?.isChecked = true
-        }
-        // 按域名分组菜单在主菜单中，需要直接从 menu 查找
-        menu.findItem(R.id.menu_group_sources_by_domain)?.isChecked = groupSourcesByDomain
-        upGroupMenu()
-        return super.onPrepareOptionsMenu(menu)
-    }
-
-    override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
+        when (id) {
             R.id.menu_add -> startActivity<RssSourceEditActivity>()
             R.id.menu_import_local -> importDoc.launch {
                 mode = HandleFileContract.FILE
@@ -201,61 +159,14 @@ class RssSourceActivity :
 
             R.id.menu_sort_desc -> {
                 sortAscending = !sortAscending
-                item.isChecked = !sortAscending
-                upSourceFlow(searchView.query?.toString())
-            }
-
-            R.id.menu_sort_manual -> {
-                item.isChecked = true
-                sort = RssSourceSort.Default
-                upSourceFlow(searchView.query?.toString())
-            }
-
-            R.id.menu_sort_name -> {
-                item.isChecked = true
-                sort = RssSourceSort.Name
-                upSourceFlow(searchView.query?.toString())
-            }
-
-            R.id.menu_sort_url -> {
-                item.isChecked = true
-                sort = RssSourceSort.Url
-                upSourceFlow(searchView.query?.toString())
-            }
-
-            R.id.menu_sort_time -> {
-                item.isChecked = true
-                sort = RssSourceSort.Update
-                upSourceFlow(searchView.query?.toString())
-            }
-
-            R.id.menu_sort_enable -> {
-                item.isChecked = true
-                sort = RssSourceSort.Enable
-                upSourceFlow(searchView.query?.toString())
+                appCtx.putPrefBoolean(PreferKey.rssSourceSortAscending, sortAscending)
+                upSourceFlow()
             }
 
             R.id.menu_group_sources_by_domain -> {
-                item.isChecked = !item.isChecked
-                groupSourcesByDomain = item.isChecked
-                appCtx.putPrefBoolean(PreferKey.rssSourceGroupByDomain, item.isChecked)
-                upSourceFlow(searchView.query?.toString())
-            }
-
-            R.id.menu_enabled_group -> {
-                searchView.setQuery(getString(R.string.enabled), true)
-            }
-
-            R.id.menu_disabled_group -> {
-                searchView.setQuery(getString(R.string.disabled), true)
-            }
-
-            R.id.menu_group_login -> {
-                searchView.setQuery(getString(R.string.need_login), true)
-            }
-
-            R.id.menu_group_null -> {
-                searchView.setQuery(getString(R.string.no_group), true)
+                groupSourcesByDomain = !groupSourcesByDomain
+                appCtx.putPrefBoolean(PreferKey.rssSourceGroupByDomain, groupSourcesByDomain)
+                upSourceFlow()
             }
 
             R.id.menu_content_query -> {
@@ -263,11 +174,7 @@ class RssSourceActivity :
             }
 
             R.id.menu_help -> showHelp("SourceMRssHelp")
-            else -> if (item.groupId == R.id.source_group) {
-                searchView.setQuery("group:${item.title}", true)
-            }
         }
-        return super.onCompatOptionsItemSelected(item)
     }
 
     private fun onSelectionAction(item: MenuItem) {
@@ -297,54 +204,46 @@ class RssSourceActivity :
         }
     }
 
-    private fun initComposeList() {
-        binding.composeList.setViewCompositionStrategy(
+    private fun initComposePage() {
+        binding.root.setViewCompositionStrategy(
             ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed,
         )
-        binding.composeList.setContent {
+        binding.root.setContent {
             LegadoTheme {
-                RssSourceListScreen(
-                    state = listState,
-                    hostOf = ::getSourceHost,
-                    onToggleEnabled = { source, checked ->
-                        val updated = source.copy(enabled = checked)
-                        listState.replace(updated)
-                        viewModel.update(updated)
-                    },
-                    onEdit = ::edit,
-                    onToTop = ::toTop,
-                    onToBottom = ::toBottom,
-                    onDelete = ::del,
-                    onAction = ::onSelectionAction,
-                    onDeleteSelection = ::delSourceDialog,
-                )
-            }
-        }
-    }
-
-    private fun initSearchView() {
-        binding.titleBar.findViewById<SearchView>(R.id.search_view).let {
-            it.applyTint(primaryTextColor)
-            it.onActionViewExpanded()
-            it.queryHint = getString(R.string.search_rss_source)
-            it.clearFocus()
-            it.setOnQueryTextListener(object : SearchView.OnQueryTextListener {
-                override fun onQueryTextSubmit(query: String?): Boolean = false
-
-                override fun onQueryTextChange(newText: String?): Boolean {
-                    upSourceFlow(newText)
-                    return false
+                SourceManagementPage(
+                    menuRes = R.menu.rss_source,
+                    hint = R.string.search_rss_source,
+                    query = query,
+                    groups = groups,
+                    isChecked = ::isTopActionChecked,
+                    onBack = onBackPressedDispatcher::onBackPressed,
+                    onQueryChange = ::upSourceFlow,
+                    onAction = ::onTopAction,
+                ) {
+                    RssSourceListScreen(
+                        state = listState,
+                        hostOf = ::getSourceHost,
+                        onToggleEnabled = { source, checked ->
+                            val updated = source.copy(enabled = checked)
+                            listState.replace(updated)
+                            viewModel.update(updated)
+                        },
+                        onEdit = ::edit,
+                        onToTop = ::toTop,
+                        onToBottom = ::toBottom,
+                        onDelete = ::del,
+                        onAction = ::onSelectionAction,
+                        onDeleteSelection = ::delSourceDialog,
+                    )
                 }
-            })
+            }
         }
     }
 
     private fun initGroupFlow() {
         lifecycleScope.launch {
             appDb.rssSourceDao.flowGroups().conflate().collect {
-                groups.clear()
-                groups.addAll(it)
-                upGroupMenu()
+                groups = it
             }
         }
     }
@@ -396,20 +295,12 @@ class RssSourceActivity :
         }
     }
 
-    private fun upGroupMenu() = groupMenu?.transaction { menu ->
-        menu.removeGroup(R.id.source_group)
-        groups.forEach {
-            // 分组名是用户自定义的（可能带表情符号），且这个下拉是 AppCompat 自己开的窗口，
-            // 挂不了整层灰阶，只能把标题本身按灰阶绘制（见 CharSequence.eInkGrayscale）
-            menu.add(R.id.source_group, Menu.NONE, Menu.NONE, it.eInkGrayscale())
-        }
-    }
-
-    private fun upSourceFlow(searchKey: String? = null) {
+    private fun upSourceFlow(searchKey: String = query) {
+        query = searchKey
         sourceFlowJob?.cancel()
         sourceFlowJob = lifecycleScope.launch {
             when {
-                searchKey.isNullOrBlank() -> {
+                searchKey.isBlank() -> {
                     appDb.rssSourceDao.flowAll()
                 }
 
