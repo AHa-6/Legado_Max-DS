@@ -4,6 +4,8 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:background="?attr/selectableItemBackground"
+    android:minHeight="48dp"
     android:padding="16dp">
 
     <io.legado.app.ui.widget.image.CoverImageView
@@ -40,9 +42,26 @@
         android:textColor="@color/secondaryText"
         android:textSize="14sp"
         app:layout_constraintLeft_toRightOf="@+id/iv_cover"
-        app:layout_constraintRight_toLeftOf="@+id/iv_download"
+        app:layout_constraintRight_toLeftOf="@+id/tv_quality"
         app:layout_constraintTop_toBottomOf="@+id/tv_name"
         tools:text="@string/author" />
+
+    <!-- 整行书籍信息可点，提示只占作者行，不挤占书名和下载进度。 -->
+    <TextView
+        android:id="@+id/tv_quality"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:paddingStart="6dp"
+        android:paddingEnd="6dp"
+        android:contentDescription="@string/cache_quality_title"
+        android:text="@string/cache_quality_quick_check"
+        android:textColor="?attr/colorAccent"
+        android:textSize="13sp"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="@id/tv_author"
+        app:layout_constraintRight_toLeftOf="@id/iv_download"
+        app:layout_constraintTop_toTopOf="@id/tv_author"
+        tools:visibility="visible" />
 
     <TextView
         android:id="@+id/tv_download"
