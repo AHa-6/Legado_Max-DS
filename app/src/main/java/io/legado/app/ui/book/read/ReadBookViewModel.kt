@@ -225,12 +225,15 @@ class ReadBookViewModel(application: Application) : BaseViewModel(application) {
     /**
      * 加载目录
      */
-    fun loadChapterList(book: Book) {
-        execute {
+    fun loadChapterList(book: Book, onComplete: (() -> Unit)? = null) {
+        // 浮窗要等目录落库后再查，先挂回调，避免本地小书瞬间完成时漏掉通知。
+        executeLazy {
             if (loadChapterListAwait(book)) {
                 ReadBook.upMsg(null)
             }
-        }
+        }.onFinally {
+            onComplete?.invoke()
+        }.start()
     }
 
     private suspend fun loadChapterListAwait(book: Book): Boolean {

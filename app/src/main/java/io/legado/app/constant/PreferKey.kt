@@ -229,6 +229,7 @@ object PreferKey {
     const val autoAddShelfMinMinutes = "autoAddShelfMinMinutes"
     const val ignoreAudioFocus = "ignoreAudioFocus"
     const val parallelExportBook = "parallelExportBook"
+    const val readCatalogStyle = "readCatalogStyle"
     const val progressBarBehavior = "progressBarBehavior"
     const val sourceEditMaxLine = "sourceEditMaxLine"
     const val sourceEditTruncateLongText = "sourceEditTruncateLongText"

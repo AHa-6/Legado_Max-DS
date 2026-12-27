@@ -106,6 +106,8 @@ import io.legado.app.ui.book.searchContent.SearchContentActivity
 import io.legado.app.ui.book.searchContent.SearchResult
 import io.legado.app.model.SourceCallBack
 import io.legado.app.ui.book.source.edit.BookSourceEditActivity
+import io.legado.app.ui.book.toc.ReadCatalogDialog
+import io.legado.app.ui.book.toc.ReadCatalogStyle
 import io.legado.app.ui.book.toc.TocActivityResult
 import io.legado.app.ui.book.toc.rule.TxtTocRuleDialog
 import io.legado.app.ui.browser.WebViewActivity
@@ -1928,9 +1930,20 @@ class ReadBookActivity :
      * 打开目录
      */
     override fun openChapterList() {
-        ReadBook.book?.let {
-            tocActivity.launch(it.bookUrl)
+        val book = ReadBook.book ?: return
+        val style = ReadCatalogStyle.fromValue(getPrefString(PreferKey.readCatalogStyle))
+        if (style == ReadCatalogStyle.PAGE) {
+            tocActivity.launch(book.bookUrl)
+            return
         }
+        val manager = supportFragmentManager
+        if (manager.isStateSaved || manager.findFragmentByTag(ReadCatalogDialog.TAG) != null) return
+        // 自动翻页和朗读面板本身就占一层，点其目录按钮时保留原面板。
+        val fromReaderPanel = bottomDialog == 1 && manager.fragments.any {
+            it.isVisible && (it is AutoReadDialog || it is ReadAloudDialog)
+        }
+        if (bottomDialog != 0 && !fromReaderPanel) return
+        ReadCatalogDialog.newInstance(style, book.bookUrl).show(manager, ReadCatalogDialog.TAG)
     }
 
     /**

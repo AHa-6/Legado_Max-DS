@@ -23,6 +23,7 @@ import io.legado.app.model.ReadBook
 import io.legado.app.ui.book.read.ReadBookActivity
 import io.legado.app.ui.book.read.TextMenuConfigDialog
 import io.legado.app.ui.book.read.page.provider.ChapterProvider
+import io.legado.app.ui.book.toc.ReadCatalogStyle
 import io.legado.app.ui.widget.components.dialog.BaseComposeDialogFragment
 import io.legado.app.ui.widget.number.NumberPickerDialog
 import io.legado.app.utils.canvasrecorder.CanvasRecorderFactory
@@ -35,12 +36,7 @@ import io.legado.app.utils.putPrefString
 /**
  * 阅读界面「更多设置」面板。
  *
- * ## 这次重写的原因
- *
- * 旧实现是 `BasePrefDialogFragment` + `ReadPreferenceFragment` + `pref_config_read.xml`
- * 的纯 preference 列表：35 项配置平铺在一个纵向列表里，界面/翻页/排版/文字四类混排，
- * 没有页签也没有分组，竖屏手机上要滑三四个屏幕才能翻完。重写后按
- * [ReadMoreConfigTab] 拆成三页（界面 11 / 翻页 13 / 正文 11），**项目集合一项没变**。
+ * 首页提供翻页、正文、浮窗快捷入口，界面设置直接展示在下方。
  *
  * ## 保留的行为（逐条对照旧实现搬过来的，不是重新设计）
  *
@@ -51,12 +47,7 @@ import io.legado.app.utils.putPrefString
  * - 6 个点击弹窗：自定义按键 / 点击区域 / 文本菜单配置 / 两个阈值 / 两个动画速度
  * - `optimizeRender` 在画布录制不可用时整项不显示（判据仍用 `CanvasRecorderFactory.isSupport`）
  *
- * ## 与 NG 的差异（有意为之）
- *
- * NG 的同类面板用 540dp 固定窗高 + `NgGlassSurface` 毛玻璃 + `NgSlider`。本仓没有那套
- * 设计系统组件，且阅读页需要与用户自定义阅读背景同色，所以窗高沿用旧的 60% 屏高、
- * 配色见 [rememberReadMoreConfigColors]。NG 独有的 `readCatalogStyle` / `bookImageStyle` /
- * `textToolbar` 三项本仓没有对应功能，未移植。
+ * 目录样式在下次打开目录时读取，不重建阅读页，也不触发正文重排。
  */
 class MoreConfigDialog : BaseComposeDialogFragment() {
 
@@ -187,6 +178,9 @@ class MoreConfigDialog : BaseComposeDialogFragment() {
                 PreferKey.doublePageHorizontal,
                 "0",
             ).orEmpty(),
+            PreferKey.readCatalogStyle to ReadCatalogStyle.fromValue(
+                context.getPrefString(PreferKey.readCatalogStyle),
+            ).value,
             PreferKey.progressBarBehavior to context.getPrefString(
                 PreferKey.progressBarBehavior,
                 "page",
@@ -214,6 +208,9 @@ class MoreConfigDialog : BaseComposeDialogFragment() {
                     R.array.double_page_title,
                     R.array.double_page_value,
                 ),
+                PreferKey.readCatalogStyle to ReadCatalogStyle.entries.map { style ->
+                    ReadMoreConfigOption(style.value, getString(style.label))
+                },
                 PreferKey.progressBarBehavior to options(
                     R.array.progress_bar_behavior_title,
                     R.array.progress_bar_behavior_value,

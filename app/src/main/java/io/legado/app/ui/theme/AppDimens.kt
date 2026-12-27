@@ -15,6 +15,39 @@ import androidx.compose.ui.unit.dp
  */
 object AppDimens {
 
+    // 阅读页目录浮窗
+    const val CATALOG_SIDE_FRACTION = 0.75f
+    const val CATALOG_SHEET_FRACTION = 0.80f
+    const val CATALOG_SCRIM_ALPHA = 0.48f
+    const val READ_SETTINGS_VALUE_FRACTION = 0.53f
+    val catalogSideMaxWidth = 420.dp
+    val catalogCurrentMarkWidth = 3.dp
+    val catalogTouchTarget = 48.dp
+    val catalogHandleWidth = 36.dp
+    val catalogHandleHeight = 4.dp
+    val catalogNormalRowHeight = 56.dp
+    val catalogBookHeaderMinHeight = 90.dp
+    val catalogBookCoverWidth = 46.dp
+    val catalogBookCoverHeight = 64.dp
+    val catalogBookHeaderHorizontalPadding = 14.dp
+    val catalogBookHeaderSpacing = 14.dp
+    val catalogBookTitleAuthorSpacing = 4.dp
+    val catalogSmallIconSize = 16.dp
+    val catalogBottomTabHeight = 52.dp
+    val catalogCompactRowHeight = 52.dp
+    val catalogChapterStart = 28.dp
+    val catalogChapterEnd = 15.dp
+    val catalogLockStart = 9.dp
+    val catalogCompactRowVerticalPadding = 10.dp
+    val catalogNormalRowHorizontalPadding = 18.dp
+    val catalogNormalRowVerticalPadding = 15.dp
+    val catalogBookmarkHorizontalPadding = 20.dp
+    val catalogBookmarkBottomPadding = 12.dp
+    val readSettingsGroupPadding = 15.dp
+    val readSettingsShortcutIcon = 19.dp
+    val readSettingsChevron = 17.dp
+    val readSettingsRowMinHeight = 49.dp
+
     // ── 手动备份目标面板 ──
     val backupTargetCardMinHeight: Dp = 96.dp
     val backupTargetIconSize: Dp = 28.dp

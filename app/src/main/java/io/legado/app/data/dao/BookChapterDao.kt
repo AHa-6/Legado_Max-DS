@@ -6,6 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import io.legado.app.data.entities.BookChapter
+import kotlinx.coroutines.flow.Flow
 
 /**
  * 书章节数据访问接口
@@ -33,6 +34,9 @@ interface BookChapterDao {
 
     @Query("select count(url) from chapters where bookUrl = :bookUrl")
     fun getChapterCount(bookUrl: String): Int
+
+    @Query("SELECT COUNT(*) FROM chapters WHERE bookUrl = :bookUrl")
+    fun observeChapterCount(bookUrl: String): Flow<Int>
 
     @Query("select bookUrl, count(url) as count from chapters where isVolume = 0 group by bookUrl")
     suspend fun getChapterCounts(): List<BookChapterCount>

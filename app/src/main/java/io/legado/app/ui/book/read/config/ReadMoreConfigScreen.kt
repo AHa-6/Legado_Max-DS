@@ -1,5 +1,8 @@
 package io.legado.app.ui.book.read.config
 
+import android.graphics.Color as AndroidColor
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -7,7 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +24,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -33,8 +37,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -43,32 +50,30 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.lerp
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.core.graphics.ColorUtils as AndroidColorUtils
+import androidx.core.graphics.toColorInt
 import io.legado.app.R
 import io.legado.app.constant.PreferKey
+import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.getPrimaryTextColor
+import io.legado.app.ui.theme.AppDimens
+import io.legado.app.ui.theme.composeActionShape
+import io.legado.app.ui.theme.composePanelRadius
+import io.legado.app.ui.theme.composePanelShape
 import io.legado.app.utils.ColorUtils
 
-/**
- * 阅读页「更多设置」面板的三个页签。
- *
- * 改造前这里是一份 35 项的 preference 列表（`res/xml/pref_config_read.xml`）：界面、翻页、
- * 排版、文字四类配置混排在一起，竖屏手机上要滑三四屏才能看全，而且没有任何分组边界，
- * 用户反馈里「找一项设置要来回滑」正是这个结构造成的。
- *
- * 这里沿用 NG 的三段式拆分，但**只搬蝶书真实存在的 35 项**：
- * 界面 11 项、翻页 13 项、正文 11 项（排版 6 + 文字与图片 5）。
- * NG 独有而本仓没有实现的项（`readCatalogStyle` / `bookImageStyle` / `textToolbar`）
- * 一律不移植——那会凭空造出功能。
- */
-internal enum class ReadMoreConfigTab {
-    INTERFACE,
-    PAGE,
-    CONTENT,
+/** 界面是首页；浮窗的两个分段共用一级返回路径。 */
+internal enum class ReadMoreConfigTab(val title: Int) {
+    INTERFACE(R.string.read_more_settings_title),
+    PAGE(R.string.read_settings_tab_page),
+    CONTENT(R.string.read_settings_tab_content),
+    FLOATING(R.string.read_settings_floating),
+    COLORS(R.string.read_settings_floating),
 }
 
 /**
@@ -124,52 +129,67 @@ internal data class ReadMoreConfigActions(
     val onAction: (String) -> Unit,
 )
 
-/**
- * 面板配色。
- *
- * **不能用 `MaterialTheme.colorScheme`**：阅读页的背景是用户可自定义的阅读主题
- * （护眼绿、羊皮纸、纯黑……），跟 App 主题不是一套色板。用 MaterialTheme 会在
- * 阅读页上浮出一块 App 主题色的方块（改造前的 preference 面板就是靠 XML theme
- * 单独取色的）。这里与 [io.legado.app.ui.book.read.ReadMenu] 取同一口径：
- * 底色取 `bottomBackground`，文字取与之对比的 `getPrimaryTextColor`，
- * 强调色取 `accentColor`。
- */
+/** 阅读设置和目录浮窗共用阅读菜单配色，不能只替换底色而继续用应用主题的前景。 */
 internal data class ReadMoreConfigColors(
+    val isLight: Boolean,
+    val gradient: Brush,
     val container: Color,
     val content: Color,
     val secondary: Color,
     val accent: Color,
     val onAccent: Color,
+    val group: Color,
+    val selected: Color,
     val divider: Color,
 )
 
 @Composable
-internal fun rememberReadMoreConfigColors(): ReadMoreConfigColors {
+internal fun rememberReadMoreConfigColors(
+    followPage: Boolean = AppConfig.readBarStyleFollowPage,
+): ReadMoreConfigColors {
     val context = LocalContext.current
-    // 只在进入面板时取一次：面板生命周期短，阅读主题色不会在它开着的时候被改
-    return remember(context) {
-        val background = context.bottomBackground
-        val content = context.getPrimaryTextColor(ColorUtils.isColorLight(background))
+    return remember(context, followPage) {
+        val page = ReadBookConfig.durConfig
+        // 与 ReadMenu 一致，仅纯色阅读背景参与跟随。
+        val pageColor = if (followPage && page.curBgType() == 0) {
+            runCatching { page.curBgStr().toColorInt() }.getOrNull()
+        } else null
+        val background = ColorUtils.stripAlpha(pageColor ?: context.bottomBackground)
+        val isLight = ColorUtils.isColorLight(background)
+        val textColor = if (pageColor != null) page.curTextColor() else context.getPrimaryTextColor(isLight)
+        val content = if (AndroidColorUtils.calculateContrast(textColor, background) >= 4.5) {
+            textColor
+        } else if (AndroidColorUtils.calculateLuminance(background) > 0.179) {
+            AndroidColor.BLACK
+        } else {
+            AndroidColor.WHITE
+        }
+        val groupColor = ColorUtils.blendColors(background, AndroidColor.WHITE, if (isLight) 0.92f else 0.08f)
         val accent = context.accentColor
-        val accentColor = Color(accent)
+        val accentColor = Color(
+            if (AndroidColorUtils.calculateContrast(accent, background) >= 4.5) accent
+            else ColorUtils.blendColors(accent, content, 0.65f),
+        )
+        val selectedColor = ColorUtils.blendColors(groupColor, accent, if (isLight) 0.16f else 0.28f)
+        val top = ColorUtils.blendColors(background, AndroidColor.WHITE, if (isLight) 0.32f else 0.03f)
+        val bottom = ColorUtils.blendColors(background, accent, if (isLight) 0.045f else 0.02f)
         ReadMoreConfigColors(
+            isLight = isLight,
+            gradient = Brush.verticalGradient(listOf(Color(top), Color(background), Color(bottom))),
             container = Color(background),
             content = Color(content),
             secondary = Color(content).copy(alpha = 0.62f),
             accent = accentColor,
             // 主色偏亮时白字看不清，这里按亮度翻转（与 NG 的 selectedContentColor 同逻辑）
             onAccent = if (accentColor.luminance() > 0.5f) Color.Black else Color.White,
+            group = Color(groupColor),
+            selected = Color(selectedColor),
             divider = Color(content).copy(alpha = 0.12f),
         )
     }
 }
 
-/**
- * 阅读页「更多设置」面板。
- *
- * 结构：标题 → 三段页签 → 可滚动设置列表。页签只切内容，不重建整个面板，
- * 所以三项之间来回点不会丢滚动位置以外的任何状态。
- */
+/** 阅读设置首页和快捷入口的子页在同一窗口内切换。 */
 @Composable
 internal fun ReadMoreConfigScreen(
     modifier: Modifier = Modifier,
@@ -177,40 +197,60 @@ internal fun ReadMoreConfigScreen(
     state: ReadMoreConfigUiState,
     actions: ReadMoreConfigActions,
 ) {
-    val colors = rememberReadMoreConfigColors()
+    val colors = rememberReadMoreConfigColors(state.boolean(PreferKey.readBarStyleFollowPage))
+    val isHome = tab == ReadMoreConfigTab.INTERFACE
+    val goHome = { actions.onTabSelected(ReadMoreConfigTab.INTERFACE) }
+    BackHandler(enabled = !isHome, onBack = goHome)
+    val radius = composePanelRadius()
     Column(
         modifier = modifier
             .fillMaxSize()
-            // 顶部圆角：面板从屏幕底边升起，与阅读页之间要有一条弧线过渡，
-            // 直角会在自定义背景上显得像「贴了一块板」
-            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-            .background(colors.container)
-            .padding(top = 10.dp, bottom = 6.dp),
+            .clip(RoundedCornerShape(topStart = radius, topEnd = radius))
+            .background(colors.gradient)
+            .padding(vertical = AppDimens.panelTopPadding),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(
-            text = stringResource(R.string.read_more_settings_title),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(40.dp)
-                .padding(horizontal = 16.dp),
-            color = colors.content,
-            fontSize = 18.sp,
-            lineHeight = 40.sp,
-            fontWeight = FontWeight.Medium,
+        Spacer(
+            Modifier.size(AppDimens.catalogHandleWidth, AppDimens.catalogHandleHeight)
+                .background(colors.divider, composeActionShape()),
         )
-        ReadMoreConfigDock(
-            selectedTab = tab,
-            colors = colors,
-            onSelected = actions.onTabSelected,
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
-        Spacer(Modifier.height(4.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-        ) {
+        Box(Modifier.fillMaxWidth().heightIn(min = AppDimens.catalogTouchTarget)) {
+            if (!isHome) {
+                IconButton(onClick = goHome, modifier = Modifier.align(Alignment.CenterStart)) {
+                    Icon(
+                        painterResource(R.drawable.ic_arrow_back),
+                        contentDescription = stringResource(R.string.back),
+                        tint = colors.content,
+                    )
+                }
+            }
+            Text(
+                text = stringResource(tab.title),
+                modifier = Modifier.align(Alignment.Center).padding(horizontal = AppDimens.catalogTouchTarget),
+                style = lerp(MaterialTheme.typography.titleMedium, MaterialTheme.typography.titleLarge, 1f / 3f),
+                fontWeight = FontWeight.Medium,
+                color = colors.content,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (tab == ReadMoreConfigTab.FLOATING || tab == ReadMoreConfigTab.COLORS) {
+            ReadMoreConfigDock(
+                selectedTab = tab,
+                colors = colors,
+                onSelected = actions.onTabSelected,
+                modifier = Modifier.padding(horizontal = AppDimens.screenPadding),
+            )
+            Spacer(Modifier.height(AppDimens.panelTopPadding))
+        }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
             when (tab) {
+                ReadMoreConfigTab.FLOATING, ReadMoreConfigTab.COLORS -> FloatingSettingsPage(
+                    showColors = tab == ReadMoreConfigTab.COLORS,
+                    state = state,
+                    actions = actions,
+                    colors = colors,
+                )
                 ReadMoreConfigTab.INTERFACE -> InterfaceSettingsPage(
                     state = state,
                     actions = actions,
@@ -233,7 +273,17 @@ internal fun ReadMoreConfigScreen(
     }
 }
 
-/** 界面页：屏幕方向、超时、系统栏、刘海、双页、进度条行为、工具栏。 */
+@Composable
+private fun SettingsGroup(colors: ReadMoreConfigColors, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier = Modifier.fillMaxWidth()
+            .background(colors.group, composePanelShape())
+            .padding(horizontal = AppDimens.readSettingsGroupPadding),
+        content = content,
+    )
+}
+
+/** 只展示已有功能入口，不为尚未接入的设置创建占位行。 */
 @Composable
 private fun InterfaceSettingsPage(
     state: ReadMoreConfigUiState,
@@ -241,86 +291,134 @@ private fun InterfaceSettingsPage(
     colors: ReadMoreConfigColors,
 ) {
     SettingsColumn {
-        ChoiceSettingRow(
-            title = stringResource(R.string.screen_direction),
-            selectedValue = state.value(PreferKey.screenOrientation),
-            options = state.optionsOf(PreferKey.screenOrientation),
-            colors = colors,
-            onSelected = { actions.onValueChanged(PreferKey.screenOrientation, it) },
-        )
-        ReadMoreDivider(colors)
-        ChoiceSettingRow(
-            title = stringResource(R.string.keep_light),
-            selectedValue = state.value(PreferKey.keepLight),
-            options = state.optionsOf(PreferKey.keepLight),
-            colors = colors,
-            onSelected = { actions.onValueChanged(PreferKey.keepLight, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.pt_hide_status_bar),
-            checked = state.boolean(PreferKey.hideStatusBar),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.hideStatusBar, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.pt_hide_navigation_bar),
-            checked = state.boolean(PreferKey.hideNavigationBar),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.hideNavigationBar, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.read_body_to_lh),
-            checked = state.boolean(PreferKey.readBodyToLh),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.readBodyToLh, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.padding_display_cutouts),
-            checked = state.boolean(PreferKey.paddingDisplayCutouts),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.paddingDisplayCutouts, it) },
-        )
-        ReadMoreDivider(colors)
-        ChoiceSettingRow(
-            title = stringResource(R.string.double_page_horizontal),
-            selectedValue = state.value(PreferKey.doublePageHorizontal),
-            options = state.optionsOf(PreferKey.doublePageHorizontal),
-            colors = colors,
-            onSelected = { actions.onValueChanged(PreferKey.doublePageHorizontal, it) },
-        )
-        ReadMoreDivider(colors)
-        ChoiceSettingRow(
-            title = stringResource(R.string.progress_bar_behavior),
-            selectedValue = state.value(PreferKey.progressBarBehavior),
-            options = state.optionsOf(PreferKey.progressBarBehavior),
-            colors = colors,
-            onSelected = { actions.onValueChanged(PreferKey.progressBarBehavior, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.show_brightness_view),
-            checked = state.boolean(PreferKey.showBrightnessView),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.showBrightnessView, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.show_read_title_addition),
-            checked = state.boolean(PreferKey.showReadTitleAddition),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.showReadTitleAddition, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.read_bar_style_follow_page),
-            checked = state.boolean(PreferKey.readBarStyleFollowPage),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.readBarStyleFollowPage, it) },
-        )
+        ReadMoreSectionLabel(stringResource(R.string.read_settings_shortcuts), colors)
+        SettingsGroup(colors) {
+            val links = listOf(
+                ReadMoreConfigTab.PAGE to R.drawable.ic_auto_page,
+                ReadMoreConfigTab.CONTENT to R.drawable.ic_chapter_list,
+                ReadMoreConfigTab.FLOATING to R.drawable.ic_float_window,
+            )
+            links.forEachIndexed { index, (target, icon) ->
+                if (index > 0) ReadMoreDivider(colors)
+                ActionSettingRow(
+                    title = stringResource(target.title),
+                    icon = icon,
+                    colors = colors,
+                    onClick = { actions.onTabSelected(target) },
+                )
+            }
+        }
+        ReadMoreSectionLabel(stringResource(R.string.read_settings_tab_interface), colors)
+        SettingsGroup(colors) {
+            ChoiceSettingRow(
+                title = stringResource(R.string.screen_direction),
+                selectedValue = state.value(PreferKey.screenOrientation),
+                options = state.optionsOf(PreferKey.screenOrientation),
+                colors = colors,
+                onSelected = { actions.onValueChanged(PreferKey.screenOrientation, it) },
+            )
+            ReadMoreDivider(colors)
+            ChoiceSettingRow(
+                title = stringResource(R.string.keep_light),
+                selectedValue = state.value(PreferKey.keepLight),
+                options = state.optionsOf(PreferKey.keepLight),
+                colors = colors,
+                onSelected = { actions.onValueChanged(PreferKey.keepLight, it) },
+            )
+            ReadMoreDivider(colors)
+            SwitchSettingRow(
+                title = stringResource(R.string.pt_hide_status_bar),
+                checked = state.boolean(PreferKey.hideStatusBar),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.hideStatusBar, it) },
+            )
+            ReadMoreDivider(colors)
+            SwitchSettingRow(
+                title = stringResource(R.string.pt_hide_navigation_bar),
+                checked = state.boolean(PreferKey.hideNavigationBar),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.hideNavigationBar, it) },
+            )
+            ReadMoreDivider(colors)
+            SwitchSettingRow(
+                title = stringResource(R.string.read_body_to_lh),
+                checked = state.boolean(PreferKey.readBodyToLh),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.readBodyToLh, it) },
+            )
+            ReadMoreDivider(colors)
+            SwitchSettingRow(
+                title = stringResource(R.string.padding_display_cutouts),
+                checked = state.boolean(PreferKey.paddingDisplayCutouts),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.paddingDisplayCutouts, it) },
+            )
+            ReadMoreDivider(colors)
+            ChoiceSettingRow(
+                title = stringResource(R.string.double_page_horizontal),
+                selectedValue = state.value(PreferKey.doublePageHorizontal),
+                options = state.optionsOf(PreferKey.doublePageHorizontal),
+                colors = colors,
+                onSelected = { actions.onValueChanged(PreferKey.doublePageHorizontal, it) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun FloatingSettingsPage(
+    showColors: Boolean,
+    state: ReadMoreConfigUiState,
+    actions: ReadMoreConfigActions,
+    colors: ReadMoreConfigColors,
+) {
+    SettingsColumn {
+        SettingsGroup(colors) {
+            if (showColors) {
+                SwitchSettingRow(
+                    title = stringResource(R.string.read_bar_style_follow_page),
+                    checked = state.boolean(PreferKey.readBarStyleFollowPage),
+                    colors = colors,
+                    onCheckedChange = { actions.onBooleanChanged(PreferKey.readBarStyleFollowPage, it) },
+                )
+            } else {
+                ChoiceSettingRow(
+                    title = stringResource(R.string.read_catalog_style),
+                    selectedValue = state.value(PreferKey.readCatalogStyle),
+                    options = state.optionsOf(PreferKey.readCatalogStyle),
+                    colors = colors,
+                    onSelected = { actions.onValueChanged(PreferKey.readCatalogStyle, it) },
+                )
+                ReadMoreDivider(colors)
+                ChoiceSettingRow(
+                    title = stringResource(R.string.progress_bar_behavior),
+                    selectedValue = state.value(PreferKey.progressBarBehavior),
+                    options = state.optionsOf(PreferKey.progressBarBehavior),
+                    colors = colors,
+                    onSelected = { actions.onValueChanged(PreferKey.progressBarBehavior, it) },
+                )
+                ReadMoreDivider(colors)
+                SwitchSettingRow(
+                    title = stringResource(R.string.show_brightness_view),
+                    checked = state.boolean(PreferKey.showBrightnessView),
+                    colors = colors,
+                    onCheckedChange = { actions.onBooleanChanged(PreferKey.showBrightnessView, it) },
+                )
+                ReadMoreDivider(colors)
+                SwitchSettingRow(
+                    title = stringResource(R.string.show_read_title_addition),
+                    checked = state.boolean(PreferKey.showReadTitleAddition),
+                    colors = colors,
+                    onCheckedChange = { actions.onBooleanChanged(PreferKey.showReadTitleAddition, it) },
+                )
+                ReadMoreDivider(colors)
+                ActionSettingRow(
+                    title = stringResource(R.string.text_menu_config),
+                    colors = colors,
+                    onClick = { actions.onAction(ReadMoreConfigKeys.TEXT_MENU_CONFIG) },
+                )
+            }
+        }
     }
 }
 
@@ -332,106 +430,102 @@ private fun PageSettingsPage(
     colors: ReadMoreConfigColors,
 ) {
     SettingsColumn {
-        SwitchSettingRow(
-            title = stringResource(R.string.mouse_wheel_page),
-            checked = state.boolean(PreferKey.mouseWheelPage),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.mouseWheelPage, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.volume_key_page),
-            checked = state.boolean(PreferKey.volumeKeyPage),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.volumeKeyPage, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.volume_key_page_on_play),
-            checked = state.boolean(PreferKey.volumeKeyPageOnPlay),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.volumeKeyPageOnPlay, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.key_page_on_long_press),
-            checked = state.boolean(PreferKey.keyPageOnLongPress),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.keyPageOnLongPress, it) },
-        )
-        ReadMoreDivider(colors)
-        ActionSettingRow(
-            title = stringResource(R.string.page_touch_slop_title),
-            value = state.actionValue(PreferKey.pageTouchSlop),
-            colors = colors,
-            onClick = { actions.onAction(PreferKey.pageTouchSlop) },
-        )
-        ReadMoreDivider(colors)
-        ActionSettingRow(
-            title = stringResource(R.string.page_touch_click_title),
-            value = state.actionValue(PreferKey.pageTouchClick),
-            colors = colors,
-            onClick = { actions.onAction(PreferKey.pageTouchClick) },
-        )
-        ReadMoreDivider(colors)
-        ActionSettingRow(
-            title = stringResource(R.string.touch_page_anim_speed_title),
-            value = state.actionValue(PreferKey.touchPageAnimSpeed),
-            colors = colors,
-            onClick = { actions.onAction(PreferKey.touchPageAnimSpeed) },
-        )
-        ReadMoreDivider(colors)
-        ActionSettingRow(
-            title = stringResource(R.string.key_page_anim_speed_title),
-            value = state.actionValue(PreferKey.keyPageAnimSpeed),
-            colors = colors,
-            onClick = { actions.onAction(PreferKey.keyPageAnimSpeed) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.no_anim_scroll_page),
-            checked = state.boolean(PreferKey.noAnimScrollPage),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.noAnimScrollPage, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.disable_return_key),
-            checked = state.boolean(ReadMoreConfigKeys.DISABLE_RETURN_KEY),
-            colors = colors,
-            onCheckedChange = {
-                actions.onBooleanChanged(ReadMoreConfigKeys.DISABLE_RETURN_KEY, it)
-            },
-        )
-        ReadMoreDivider(colors)
-        ActionSettingRow(
-            title = stringResource(R.string.custom_page_key),
-            colors = colors,
-            onClick = { actions.onAction(ReadMoreConfigKeys.CUSTOM_PAGE_KEY) },
-        )
-        ReadMoreDivider(colors)
-        ActionSettingRow(
-            title = stringResource(R.string.click_regional_config),
-            colors = colors,
-            onClick = { actions.onAction(ReadMoreConfigKeys.CLICK_REGIONAL_CONFIG) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.auto_change_source),
-            checked = state.boolean(PreferKey.autoChangeSource),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.autoChangeSource, it) },
-        )
+        SettingsGroup(colors) {
+            SwitchSettingRow(
+                title = stringResource(R.string.mouse_wheel_page),
+                checked = state.boolean(PreferKey.mouseWheelPage),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.mouseWheelPage, it) },
+            )
+            ReadMoreDivider(colors)
+            SwitchSettingRow(
+                title = stringResource(R.string.volume_key_page),
+                checked = state.boolean(PreferKey.volumeKeyPage),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.volumeKeyPage, it) },
+            )
+            ReadMoreDivider(colors)
+            SwitchSettingRow(
+                title = stringResource(R.string.volume_key_page_on_play),
+                checked = state.boolean(PreferKey.volumeKeyPageOnPlay),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.volumeKeyPageOnPlay, it) },
+            )
+            ReadMoreDivider(colors)
+            SwitchSettingRow(
+                title = stringResource(R.string.key_page_on_long_press),
+                checked = state.boolean(PreferKey.keyPageOnLongPress),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.keyPageOnLongPress, it) },
+            )
+            ReadMoreDivider(colors)
+            ActionSettingRow(
+                title = stringResource(R.string.page_touch_slop_title),
+                value = state.actionValue(PreferKey.pageTouchSlop),
+                colors = colors,
+                onClick = { actions.onAction(PreferKey.pageTouchSlop) },
+            )
+            ReadMoreDivider(colors)
+            ActionSettingRow(
+                title = stringResource(R.string.page_touch_click_title),
+                value = state.actionValue(PreferKey.pageTouchClick),
+                colors = colors,
+                onClick = { actions.onAction(PreferKey.pageTouchClick) },
+            )
+            ReadMoreDivider(colors)
+            ActionSettingRow(
+                title = stringResource(R.string.touch_page_anim_speed_title),
+                value = state.actionValue(PreferKey.touchPageAnimSpeed),
+                colors = colors,
+                onClick = { actions.onAction(PreferKey.touchPageAnimSpeed) },
+            )
+            ReadMoreDivider(colors)
+            ActionSettingRow(
+                title = stringResource(R.string.key_page_anim_speed_title),
+                value = state.actionValue(PreferKey.keyPageAnimSpeed),
+                colors = colors,
+                onClick = { actions.onAction(PreferKey.keyPageAnimSpeed) },
+            )
+            ReadMoreDivider(colors)
+            SwitchSettingRow(
+                title = stringResource(R.string.no_anim_scroll_page),
+                checked = state.boolean(PreferKey.noAnimScrollPage),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.noAnimScrollPage, it) },
+            )
+            ReadMoreDivider(colors)
+            SwitchSettingRow(
+                title = stringResource(R.string.disable_return_key),
+                checked = state.boolean(ReadMoreConfigKeys.DISABLE_RETURN_KEY),
+                colors = colors,
+                onCheckedChange = {
+                    actions.onBooleanChanged(ReadMoreConfigKeys.DISABLE_RETURN_KEY, it)
+                },
+            )
+            ReadMoreDivider(colors)
+            ActionSettingRow(
+                title = stringResource(R.string.custom_page_key),
+                colors = colors,
+                onClick = { actions.onAction(ReadMoreConfigKeys.CUSTOM_PAGE_KEY) },
+            )
+            ReadMoreDivider(colors)
+            ActionSettingRow(
+                title = stringResource(R.string.click_regional_config),
+                colors = colors,
+                onClick = { actions.onAction(ReadMoreConfigKeys.CLICK_REGIONAL_CONFIG) },
+            )
+            ReadMoreDivider(colors)
+            SwitchSettingRow(
+                title = stringResource(R.string.auto_change_source),
+                checked = state.boolean(PreferKey.autoChangeSource),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.autoChangeSource, it) },
+            )
+        }
     }
 }
 
-/**
- * 正文页：排版 6 项 + 文字与图片 5 项。
- *
- * 这一页有两个语义不同的分组（排版只管字形行距，文字与图片管交互），
- * 所以是三个 Tab 里唯一带分组标题的。标题不是新增功能，只是把旧列表里
- * 原本靠「位置相邻」暗示的分类说清楚。
- */
+/** 正文页：排版、文字与图片。 */
 @Composable
 private fun ContentSettingsPage(
     state: ReadMoreConfigUiState,
@@ -443,88 +537,92 @@ private fun ContentSettingsPage(
             text = stringResource(R.string.read_settings_group_typesetting),
             colors = colors,
         )
-        SwitchSettingRow(
-            title = stringResource(R.string.use_zh_layout),
-            checked = state.boolean(PreferKey.useZhLayout),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.useZhLayout, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.allow_punct_at_line_start),
-            checked = state.boolean(PreferKey.allowPunctAtLineStart),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.allowPunctAtLineStart, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.text_full_justify),
-            checked = state.boolean(PreferKey.textFullJustify),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.textFullJustify, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.text_bottom_justify),
-            checked = state.boolean(PreferKey.textBottomJustify),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.textBottomJustify, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.adapt_special_style),
-            checked = state.boolean(PreferKey.adaptSpecialStyle),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.adaptSpecialStyle, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.keep_blank_line),
-            checked = state.boolean(PreferKey.keepBlankLine),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.keepBlankLine, it) },
-        )
+        SettingsGroup(colors) {
+            SwitchSettingRow(
+                title = stringResource(R.string.use_zh_layout),
+                checked = state.boolean(PreferKey.useZhLayout),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.useZhLayout, it) },
+            )
+            ReadMoreDivider(colors)
+            SwitchSettingRow(
+                title = stringResource(R.string.allow_punct_at_line_start),
+                checked = state.boolean(PreferKey.allowPunctAtLineStart),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.allowPunctAtLineStart, it) },
+            )
+            ReadMoreDivider(colors)
+            SwitchSettingRow(
+                title = stringResource(R.string.text_full_justify),
+                checked = state.boolean(PreferKey.textFullJustify),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.textFullJustify, it) },
+            )
+            ReadMoreDivider(colors)
+            SwitchSettingRow(
+                title = stringResource(R.string.text_bottom_justify),
+                checked = state.boolean(PreferKey.textBottomJustify),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.textBottomJustify, it) },
+            )
+            ReadMoreDivider(colors)
+            SwitchSettingRow(
+                title = stringResource(R.string.adapt_special_style),
+                checked = state.boolean(PreferKey.adaptSpecialStyle),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.adaptSpecialStyle, it) },
+            )
+            ReadMoreDivider(colors)
+            SwitchSettingRow(
+                title = stringResource(R.string.keep_blank_line),
+                checked = state.boolean(PreferKey.keepBlankLine),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.keepBlankLine, it) },
+            )
+        }
         ReadMoreSectionLabel(
             text = stringResource(R.string.read_settings_group_text_image),
             colors = colors,
         )
-        SwitchSettingRow(
-            title = stringResource(R.string.selectText),
-            checked = state.boolean(PreferKey.textSelectAble),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.textSelectAble, it) },
-        )
-        ReadMoreDivider(colors)
-        SwitchSettingRow(
-            title = stringResource(R.string.expand_text_menu),
-            checked = state.boolean(PreferKey.expandTextMenu),
-            colors = colors,
-            onCheckedChange = { actions.onBooleanChanged(PreferKey.expandTextMenu, it) },
-        )
-        ReadMoreDivider(colors)
-        ActionSettingRow(
-            title = stringResource(R.string.text_menu_config),
-            colors = colors,
-            onClick = { actions.onAction(ReadMoreConfigKeys.TEXT_MENU_CONFIG) },
-        )
-        ReadMoreDivider(colors)
-        ChoiceSettingRow(
-            title = stringResource(R.string.click_image_way),
-            selectedValue = state.value(PreferKey.clickImgWay),
-            options = state.optionsOf(PreferKey.clickImgWay),
-            colors = colors,
-            onSelected = { actions.onValueChanged(PreferKey.clickImgWay, it) },
-        )
-        // 画布录制不可用时这一项没有任何作用，旧实现是运行时把 preference 摘掉，
-        // 这里同样不显示（判据仍是 CanvasRecorderFactory.isSupport）
-        if (state.optimizeRenderSupported) {
+        SettingsGroup(colors) {
+            SwitchSettingRow(
+                title = stringResource(R.string.selectText),
+                checked = state.boolean(PreferKey.textSelectAble),
+                colors = colors,
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.textSelectAble, it) },
+            )
             ReadMoreDivider(colors)
             SwitchSettingRow(
-                title = stringResource(R.string.enable_optimize_render),
-                checked = state.boolean(PreferKey.optimizeRender),
+                title = stringResource(R.string.expand_text_menu),
+                checked = state.boolean(PreferKey.expandTextMenu),
                 colors = colors,
-                onCheckedChange = { actions.onBooleanChanged(PreferKey.optimizeRender, it) },
+                onCheckedChange = { actions.onBooleanChanged(PreferKey.expandTextMenu, it) },
             )
+            ReadMoreDivider(colors)
+            ActionSettingRow(
+                title = stringResource(R.string.text_menu_config),
+                colors = colors,
+                onClick = { actions.onAction(ReadMoreConfigKeys.TEXT_MENU_CONFIG) },
+            )
+            ReadMoreDivider(colors)
+            ChoiceSettingRow(
+                title = stringResource(R.string.click_image_way),
+                selectedValue = state.value(PreferKey.clickImgWay),
+                options = state.optionsOf(PreferKey.clickImgWay),
+                colors = colors,
+                onSelected = { actions.onValueChanged(PreferKey.clickImgWay, it) },
+            )
+            // 画布录制不可用时这一项没有任何作用，旧实现是运行时把 preference 摘掉，
+            // 这里同样不显示（判据仍是 CanvasRecorderFactory.isSupport）
+            if (state.optimizeRenderSupported) {
+                ReadMoreDivider(colors)
+                SwitchSettingRow(
+                    title = stringResource(R.string.enable_optimize_render),
+                    checked = state.boolean(PreferKey.optimizeRender),
+                    colors = colors,
+                    onCheckedChange = { actions.onBooleanChanged(PreferKey.optimizeRender, it) },
+                )
+            }
         }
     }
 }
@@ -535,29 +633,33 @@ private fun SettingsColumn(content: @Composable ColumnScope.() -> Unit) {
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = AppDimens.screenPadding),
         content = content,
     )
 }
 
-/** 分组标题：只有正文页用，字号比正文行小一档，避免和设置项抢注意力。 */
+/** 分组标题。 */
 @Composable
 private fun ReadMoreSectionLabel(text: String, colors: ReadMoreConfigColors) {
     Text(
         text = text,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 10.dp, bottom = 2.dp),
-        color = colors.secondary,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.Medium,
+            .padding(
+                start = AppDimens.readSettingsGroupPadding,
+                top = AppDimens.panelSpacing,
+                bottom = AppDimens.panelTopPadding,
+            ),
+        color = colors.accent,
+        style = lerp(MaterialTheme.typography.labelMedium, MaterialTheme.typography.labelLarge, 0.5f),
+        fontWeight = FontWeight.SemiBold,
     )
 }
 
 /**
  * 开关行。
  *
- * 可点击热区放在整行（`heightIn(min = 48.dp)`），开关本身传 `onCheckedChange = null`
+ * 可点击热区放在整行（最小高度 49dp），开关本身传 `onCheckedChange = null`
  * ——让行统一处理点击，既满足 §15.3 的 48dp 下限，也不会出现「点开关触发两次」。
  */
 @Composable
@@ -571,7 +673,7 @@ private fun SwitchSettingRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = AppDimens.readSettingsRowMinHeight)
             .clickable(role = Role.Switch) { onCheckedChange(!checked) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -579,11 +681,11 @@ private fun SwitchSettingRow(
             text = title,
             modifier = Modifier.weight(1f),
             color = colors.content,
-            fontSize = 15.sp,
-            maxLines = 1,
+            style = lerp(MaterialTheme.typography.bodyMedium, MaterialTheme.typography.bodyLarge, 0.5f),
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(AppDimens.panelHorizontalPadding))
         Switch(
             checked = checked,
             onCheckedChange = null,
@@ -596,6 +698,13 @@ private fun SwitchSettingRow(
             ),
         )
     }
+}
+
+/** 右侧值按内容收缩，长文案最多占约半行，给左侧标题留出空间。 */
+private fun Modifier.limitSettingValue() = layout { measurable, constraints ->
+    val limit = (constraints.maxWidth * AppDimens.READ_SETTINGS_VALUE_FRACTION).toInt()
+    val value = measurable.measure(constraints.copy(maxWidth = limit.coerceAtLeast(constraints.minWidth)))
+    layout(value.width, value.height) { value.placeRelative(0, 0) }
 }
 
 /**
@@ -621,36 +730,39 @@ private fun ChoiceSettingRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp),
+            .heightIn(min = AppDimens.readSettingsRowMinHeight)
+            .clickable(role = Role.Button) { expanded = true },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = title,
             modifier = Modifier.weight(1f),
             color = colors.content,
-            fontSize = 15.sp,
-            maxLines = 1,
+            style = lerp(MaterialTheme.typography.bodyMedium, MaterialTheme.typography.bodyLarge, 0.5f),
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
         Box(
             modifier = Modifier
-                .heightIn(min = 48.dp)
-                .clickable(role = Role.Button) { expanded = true },
+                .limitSettingValue()
+                .padding(start = AppDimens.panelRowTitleSpacing)
+                .heightIn(min = AppDimens.readSettingsRowMinHeight),
             contentAlignment = Alignment.CenterEnd,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = selectedLabel,
-                    color = colors.accent,
-                    fontSize = 14.sp,
+                    modifier = Modifier.weight(1f, fill = false),
+                    color = colors.secondary,
+                    style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.width(AppDimens.panelRowTitleSpacing))
                 Icon(
                     painter = painterResource(R.drawable.ic_arrow_right),
                     contentDescription = null,
-                    modifier = Modifier.size(18.dp),
+                    modifier = Modifier.size(AppDimens.readSettingsChevron),
                     tint = colors.secondary,
                 )
             }
@@ -669,7 +781,7 @@ private fun ChoiceSettingRow(
                                 } else {
                                     colors.content
                                 },
-                                fontSize = 15.sp,
+                                style = lerp(MaterialTheme.typography.bodyMedium, MaterialTheme.typography.bodyLarge, 0.5f),
                             )
                         },
                         onClick = {
@@ -690,43 +802,54 @@ private fun ActionSettingRow(
     title: String,
     colors: ReadMoreConfigColors,
     value: String? = null,
+    icon: Int? = null,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = AppDimens.readSettingsRowMinHeight)
             .clickable(role = Role.Button, onClick = onClick),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (icon != null) {
+            Image(
+                painter = painterResource(icon),
+                contentDescription = null,
+                modifier = Modifier.size(AppDimens.readSettingsShortcutIcon),
+                colorFilter = ColorFilter.tint(colors.secondary),
+            )
+            Spacer(Modifier.width(AppDimens.panelSpacing))
+        }
         Text(
             text = title,
             modifier = Modifier.weight(1f),
             color = colors.content,
-            fontSize = 15.sp,
-            maxLines = 1,
+            style = lerp(MaterialTheme.typography.bodyMedium, MaterialTheme.typography.bodyLarge, 0.5f),
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
         if (!value.isNullOrBlank()) {
             Text(
                 text = value,
+                modifier = Modifier.limitSettingValue().padding(start = AppDimens.panelRowTitleSpacing),
                 color = colors.secondary,
-                fontSize = 14.sp,
+                style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(AppDimens.panelRowTitleSpacing))
         }
         Icon(
             painter = painterResource(R.drawable.ic_arrow_right),
             contentDescription = null,
-            modifier = Modifier.size(18.dp),
+            modifier = Modifier.size(AppDimens.readSettingsChevron),
             tint = colors.secondary,
         )
     }
 }
 
-/** 三段页签。等分、圆角药丸底，选中项填主色——与订阅源页的分段控件同一套语言。 */
+/** 浮窗页的配色和布局分段。 */
 @Composable
 private fun ReadMoreConfigDock(
     modifier: Modifier = Modifier,
@@ -735,17 +858,15 @@ private fun ReadMoreConfigDock(
     onSelected: (ReadMoreConfigTab) -> Unit,
 ) {
     val tabs = listOf(
-        ReadMoreConfigTab.INTERFACE to stringResource(R.string.read_settings_tab_interface),
-        ReadMoreConfigTab.PAGE to stringResource(R.string.read_settings_tab_page),
-        ReadMoreConfigTab.CONTENT to stringResource(R.string.read_settings_tab_content),
+        ReadMoreConfigTab.COLORS to stringResource(R.string.read_settings_colors),
+        ReadMoreConfigTab.FLOATING to stringResource(R.string.read_settings_layout),
     )
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(38.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(colors.content.copy(alpha = 0.08f))
-            .padding(3.dp),
+            .clip(composePanelShape())
+            .background(colors.group)
+            .padding(AppDimens.panelRowTitleSpacing),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         tabs.forEach { (tab, label) ->
@@ -753,10 +874,10 @@ private fun ReadMoreConfigDock(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(8.dp))
+                    .heightIn(min = AppDimens.catalogTouchTarget)
+                    .clip(composeActionShape())
                     .then(
-                        if (isSelected) Modifier.background(colors.accent) else Modifier
+                        if (isSelected) Modifier.background(colors.selected) else Modifier
                     )
                     .semantics {
                         role = Role.Tab
@@ -767,9 +888,9 @@ private fun ReadMoreConfigDock(
             ) {
                 Text(
                     text = label,
-                    color = if (isSelected) colors.onAccent else colors.secondary,
-                    fontSize = 14.sp,
-                    fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
+                    color = if (isSelected) colors.content else colors.secondary,
+                    style = lerp(MaterialTheme.typography.labelLarge, MaterialTheme.typography.titleMedium, 0.5f),
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
                 )
             }
@@ -780,7 +901,7 @@ private fun ReadMoreConfigDock(
 @Composable
 private fun ReadMoreDivider(colors: ReadMoreConfigColors) {
     HorizontalDivider(
-        thickness = 0.6.dp,
+        thickness = AppDimens.panelRowDividerThickness,
         color = colors.divider,
     )
 }

@@ -70,9 +70,8 @@ class BookmarkDialog() : BaseComposeDialogFragment() {
     }
 
     private fun saveBookmark(bookText: String, content: String, style: Int, color: Int) {
-        val currentBookmark = bookmark ?: return
-        currentBookmark.bookText = bookText
-        currentBookmark.content = content
+        // 列表还持有原对象，原地修改会让 Compose 把 Room 回传的新列表判为相等。
+        val currentBookmark = bookmark?.copy(bookText = bookText, content = content) ?: return
         // 位置书签不写样式：没有区间可渲染，写进去只会让导出 JSON 里多出无意义的字段变化
         if (currentBookmark.isTextHighlight) {
             currentBookmark.highlightStyle = style

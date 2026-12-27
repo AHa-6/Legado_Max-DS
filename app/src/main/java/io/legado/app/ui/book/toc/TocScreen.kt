@@ -53,6 +53,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -65,8 +66,11 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.lerp
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -76,6 +80,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.book.simulatedTotalChapterNum
+import io.legado.app.ui.theme.AppDimens
 import io.legado.app.ui.widget.components.AppScaffold
 import io.legado.app.ui.widget.components.AppSearchBar
 import io.legado.app.ui.widget.components.VerticalScrollbar
@@ -91,7 +96,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 目录页的不可变视图状态。由 `TocActivity` 组装并传入。
+ * 目录页的视图快照，由全屏页与阅读浮窗共用的 [TocListState] 组装。
  *
  * 把所有「会影响渲染」的配置项都显式列出来，而不是在 Composable 里直接读 `AppConfig`：
  * `AppConfig` 是全局可变静态，Compose 感知不到它的变化，菜单里改了配置后界面不会刷新。
@@ -100,7 +105,10 @@ import kotlinx.coroutines.withContext
 internal data class TocScreenState(
     val book: Book? = null,
     val chapters: List<BookChapter> = emptyList(),
+    val chapterRevision: Int = 0,
+    val chapterQuery: String = "",
     val bookmarks: List<Bookmark> = emptyList(),
+    val bookmarksFiltered: Boolean = false,
     val cachedFileNames: Set<String> = emptySet(),
     val query: String = "",
     val durChapterIndex: Int = 0,
@@ -185,6 +193,9 @@ internal enum class TocMenuAction {
 internal fun TocScreen(
     modifier: Modifier = Modifier,
     state: TocScreenState,
+    catalogStyle: ReadCatalogStyle = ReadCatalogStyle.PAGE,
+    refreshing: Boolean = false,
+    onRefresh: () -> Unit = {},
     onAction: (TocScreenAction) -> Unit,
 ) {
     var searchExpanded by rememberSaveable { mutableStateOf(false) }
@@ -194,27 +205,132 @@ internal fun TocScreen(
     // 这样点 Tab / 滑页面 / 系统恢复三路都指向同一状态，不会互相打架
     val selectedTab = TocTab.entries[pagerState.currentPage]
 
+    // 搜索栏收掉时把关键字一起清空，否则列表仍被上一次搜索过滤，看起来像「章节丢了」
+    val closeSearch = {
+        searchExpanded = false
+        if (state.query.isNotEmpty()) onAction(TocScreenAction.QueryChanged(""))
+    }
+    val toggleSearch: () -> Unit = { if (searchExpanded) closeSearch() else searchExpanded = true }
+    BackHandler(enabled = searchExpanded) { closeSearch() }
+
+    // 顶栏、当前章标记和定位使用同一条正文，不能在倒序或折叠后的列表里找卷头的下一章。
+    val currentChapter = remember(state.chapterRevision, state.durChapterIndex) {
+        resolveTocChapter(state.chapters, state.durChapterIndex, state.chapterQuery.isNotBlank())
+    }
+
+    // ---- 书签分组折叠（提到顶层：菜单要读）----
+    val bookmarkChapterKeys = remember(state.bookmarks) {
+        state.bookmarks.map { it.chapterIndex }.distinct()
+    }
+    var collapsedBookmarkChapters by rememberSaveable(state.book?.bookUrl) {
+        mutableStateOf(emptyList<Int>())
+    }
+    // 首次拿到书签时只展开当前阅读章，其余全折叠（旧 BookmarkAdapter 的行为）。
+    // 搜索期间不初始化：搜索会强制展开，初始化了反而在退出搜索后留下一堆折叠组。
+    var didInitBookmarkCollapse by rememberSaveable(state.book?.bookUrl) {
+        mutableStateOf(false)
+    }
+    LaunchedEffect(bookmarkChapterKeys, state.durChapterIndex, state.bookmarksFiltered) {
+        if (state.bookmarksFiltered || didInitBookmarkCollapse || bookmarkChapterKeys.isEmpty()) return@LaunchedEffect
+        collapsedBookmarkChapters = bookmarkChapterKeys.filter { it != state.durChapterIndex }
+        didInitBookmarkCollapse = true
+    }
+    val allBookmarkCollapsed = bookmarkChapterKeys.isNotEmpty() &&
+        bookmarkChapterKeys.all { it in collapsedBookmarkChapters }
+
+    val overlay = catalogStyle != ReadCatalogStyle.PAGE
+    val menu: @Composable () -> Unit = {
+        TocOverflowMenu(
+            selectedTab = selectedTab,
+            state = state,
+            overlay = overlay,
+            bookmarkAllCollapsed = allBookmarkCollapsed,
+            onToggleBookmarkGroup = {
+                collapsedBookmarkChapters = if (allBookmarkCollapsed) emptyList() else bookmarkChapterKeys
+            },
+            onAction = onAction,
+        )
+    }
+    val selectTab: (Int) -> Unit = { index ->
+        if (index != pagerState.currentPage) {
+            if (overlay) closeSearch()
+            scope.launch { pagerState.animateScrollToPage(index) }
+        }
+    }
+    val pages: @Composable (Modifier, Boolean, Int) -> Unit = { pageModifier, descending, locateRequest ->
+        HorizontalPager(
+            state = pagerState,
+            modifier = pageModifier,
+            verticalAlignment = Alignment.Top,
+            userScrollEnabled = catalogStyle != ReadCatalogStyle.COMPACT_SIDE,
+        ) { page ->
+            when (TocTab.entries[page]) {
+                TocTab.CHAPTERS -> ChapterTab(
+                    state = state,
+                    compact = catalogStyle == ReadCatalogStyle.COMPACT_SIDE || catalogStyle == ReadCatalogStyle.COMPACT_LIST,
+                    overlay = overlay,
+                    descending = descending,
+                    locateRequest = locateRequest,
+                    currentIndex = currentChapter?.index,
+                    onAction = onAction,
+                )
+                TocTab.BOOKMARKS -> BookmarkTab(
+                    state = state,
+                    overlay = overlay,
+                    collapsedChapters = collapsedBookmarkChapters,
+                    onCollapsedChange = { collapsedBookmarkChapters = it },
+                    onAction = onAction,
+                )
+            }
+        }
+    }
+    if (overlay) {
+        ReadCatalogPanel(
+            style = catalogStyle,
+            state = state,
+            selectedIndex = pagerState.currentPage,
+            searchExpanded = searchExpanded,
+            refreshing = refreshing,
+            onRefresh = onRefresh,
+            onSelect = selectTab,
+            onSearchToggle = toggleSearch,
+            onAction = onAction,
+            menu = menu,
+        ) { descending, locateRequest ->
+            pages(Modifier.fillMaxSize(), descending, locateRequest)
+        }
+        return
+    }
+
+    FullPageToc(
+        modifier = modifier,
+        state = state,
+        selectedTab = selectedTab,
+        searchExpanded = searchExpanded,
+        currentChapter = currentChapter,
+        onToggleSearch = toggleSearch,
+        onSelect = selectTab,
+        onAction = onAction,
+        menu = menu,
+    ) { pageModifier -> pages(pageModifier, false, 0) }
+}
+
+@Composable
+private fun FullPageToc(
+    modifier: Modifier,
+    state: TocScreenState,
+    selectedTab: TocTab,
+    searchExpanded: Boolean,
+    currentChapter: BookChapter?,
+    onToggleSearch: () -> Unit,
+    onSelect: (Int) -> Unit,
+    onAction: (TocScreenAction) -> Unit,
+    menu: @Composable () -> Unit,
+    content: @Composable (Modifier) -> Unit,
+) {
     // ---- 顶栏文案（MD3 口径）----
     // 章节 Tab 显示「当前阅读章标题」+「序号 / 总数」；书签 Tab 显示「书签」，
     // 因为书签列表的标题语境是「这本书的书签」，沿用章节标题会误导。
-    //
-    // ⚠️ 问题 #18：目录含分卷时 `durChapterIndex` 可能正好落在**卷项**上
-    // （用户实测截图里大标题写着「第一卷」、副标题「1 / 7」，顶部按钮还偏到中右）。
-    // 卷项 `isVolume=true`，它不代表阅读位置，把它当章名显示会让人以为「在读卷」。
-    // md3 的目录是层级结构（卷/章分类型存），本仓 `BookChapter` 只有 isVolume 布尔、
-    // 且卷与章混在同一个平铺列表里，所以这里必须自己往下找第一个真正的章节。
-    val currentChapter = remember(state.chapters, state.durChapterIndex, state.book?.durChapterTitle) {
-        val chapters = state.chapters
-        // 优先按 index 定位；若是卷项（或是脏数据越界），向下找第一个非卷章节
-        val byIndex = chapters.firstOrNull { it.index == state.durChapterIndex }
-        val resolved = when {
-            byIndex != null && !byIndex.isVolume -> byIndex
-            else -> chapters.firstOrNull {
-                !it.isVolume && it.index >= state.durChapterIndex
-            } ?: chapters.firstOrNull { !it.isVolume }
-        }
-        resolved
-    }
     val chapterTitleForBar = when (selectedTab) {
         TocTab.CHAPTERS -> {
             // 书名兜底而不是空串：目录还在加载时顶栏不能一片空白
@@ -236,33 +352,6 @@ internal fun TocScreen(
         }
         TocTab.BOOKMARKS -> null
     }
-
-    // 搜索栏收掉时把关键字一起清空，否则列表仍被上一次搜索过滤，看起来像「章节丢了」
-    val closeSearch = {
-        searchExpanded = false
-        if (state.query.isNotEmpty()) onAction(TocScreenAction.QueryChanged(""))
-    }
-    BackHandler(enabled = searchExpanded) { closeSearch() }
-
-    // ---- 书签分组折叠（提到顶层：菜单要读）----
-    val bookmarkChapterKeys = remember(state.bookmarks) {
-        state.bookmarks.map { it.chapterIndex }.distinct()
-    }
-    var collapsedBookmarkChapters by rememberSaveable(state.book?.bookUrl) {
-        mutableStateOf(emptyList<Int>())
-    }
-    // 首次拿到书签时只展开当前阅读章，其余全折叠（旧 BookmarkAdapter 的行为）。
-    // 搜索期间不初始化：搜索会强制展开，初始化了反而在退出搜索后留下一堆折叠组。
-    var didInitBookmarkCollapse by rememberSaveable(state.book?.bookUrl) {
-        mutableStateOf(false)
-    }
-    LaunchedEffect(bookmarkChapterKeys, state.durChapterIndex) {
-        if (didInitBookmarkCollapse || bookmarkChapterKeys.isEmpty()) return@LaunchedEffect
-        collapsedBookmarkChapters = bookmarkChapterKeys.filter { it != state.durChapterIndex }
-        didInitBookmarkCollapse = true
-    }
-    val allBookmarkCollapsed = bookmarkChapterKeys.isNotEmpty() &&
-        bookmarkChapterKeys.all { it in collapsedBookmarkChapters }
 
     // MD3 目录页顶栏是可折叠的（`DynamicTopAppBar` + `GlassTopAppBarDefaults.defaultScrollBehavior()`）。
     // 本仓没有那套四引擎设施，用自研的 [CollapsibleLargeTitleTopBar] 对齐行为：
@@ -296,34 +385,20 @@ internal fun TocScreen(
                             // 甚至被顶出可视区（用户在收缩态点搜索基本无法输入）。
                             // 收起搜索栏时不动顶栏——那是纯收起，没必要改变滚动位置对应的状态。
                             if (!searchExpanded) topBarState.expandImmediately()
-                            searchExpanded = !searchExpanded
+                            onToggleSearch()
                         }) {
                             Icon(
                                 Icons.Default.Search,
                                 contentDescription = stringResource(R.string.search),
                             )
                         }
-                        TocOverflowMenu(
-                            selectedTab = selectedTab,
-                            state = state,
-                            bookmarkAllCollapsed = allBookmarkCollapsed,
-                            onToggleBookmarkGroup = {
-                                // 全部折叠时下一跳是「全部展开」，反之亦然
-                                collapsedBookmarkChapters =
-                                    if (allBookmarkCollapsed) emptyList() else bookmarkChapterKeys
-                            },
-                            onAction = onAction,
-                        )
+                        menu()
                     },
                     tabs = {
                         AppUnderlineTabRow(
                             tabs = TocTab.entries.map { stringResource(it.labelRes) },
-                            selectedIndex = pagerState.currentPage,
-                            onSelect = { index ->
-                                if (index != pagerState.currentPage) {
-                                    scope.launch { pagerState.animateScrollToPage(index) }
-                                }
-                            },
+                            selectedIndex = selectedTab.ordinal,
+                            onSelect = onSelect,
                             // 页签靠左紧凑排列：MD3 目录页的两个页签不铺满整行，
                             // 平分会让「目录/书签」两字间隔一大段、看起来像被拉开的分段控件
                             scrollable = true,
@@ -344,23 +419,7 @@ internal fun TocScreen(
             }
         },
     ) { padding ->
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            verticalAlignment = Alignment.Top,
-        ) { page ->
-            when (TocTab.entries[page]) {
-                TocTab.CHAPTERS -> ChapterTab(state = state, onAction = onAction)
-                TocTab.BOOKMARKS -> BookmarkTab(
-                    state = state,
-                    collapsedChapters = collapsedBookmarkChapters,
-                    onCollapsedChange = { collapsedBookmarkChapters = it },
-                    onAction = onAction,
-                )
-            }
-        }
+        content(Modifier.fillMaxSize().padding(padding))
     }
 }
 
@@ -369,9 +428,6 @@ private enum class TocTab(val labelRes: Int) {
     CHAPTERS(R.string.chapter_list),
     BOOKMARKS(R.string.bookmark),
 }
-
-/** 列表行最小高度：UI-ARCHITECTURE.md §15.3 要求可点击区不小于 48dp */
-private val TocRowMinHeight = 48.dp
 
 /**
  * 章节 Tab。
@@ -383,8 +439,21 @@ private val TocRowMinHeight = 48.dp
 @Composable
 private fun ChapterTab(
     state: TocScreenState,
+    compact: Boolean,
+    overlay: Boolean,
+    descending: Boolean,
+    locateRequest: Int,
+    currentIndex: Int?,
     onAction: (TocScreenAction) -> Unit,
 ) {
+    // 空结果会移除 LazyColumn，原目录的滚动、手动收卷和定位状态仍须保留。
+    val catalogListState = rememberLazyListState()
+    var toggledVolumes by rememberSaveable(state.book?.bookUrl, state.collapseVolumeName) {
+        mutableStateOf(emptyList<Int>())
+    }
+    var didAutoScroll by rememberSaveable(state.book?.bookUrl, descending, locateRequest) {
+        mutableStateOf(false)
+    }
     val chapters = state.chapters
     if (chapters.isEmpty()) {
         EmptyContent(
@@ -397,51 +466,29 @@ private fun ChapterTab(
         return
     }
 
-    // 折叠集用卷的 index（本书内唯一）
-    var collapsedVolumes by rememberSaveable(state.book?.bookUrl) {
-        mutableStateOf(emptyList<Int>())
+    // 卷的归属只看原目录。不能用倒序/已折叠的可见条目推断，否则折叠后会丢失展开入口。
+    val filtered = state.chapterQuery.isNotBlank()
+    val expandable: Set<Int> = remember(state.chapterRevision) {
+        if (filtered) return@remember emptySet<Int>()
+        chapters.indices.filter { i ->
+            chapters[i].isVolume && i < chapters.lastIndex && !chapters[i + 1].isVolume
+        }.mapTo(linkedSetOf()) { chapters[it].index }
     }
-    // 换书 / 首次拿到目录时按配置初始化折叠集，并强制展开当前阅读章所在的卷
-    LaunchedEffect(state.book?.bookUrl, chapters.size) {
-        if (chapters.isEmpty()) return@LaunchedEffect
-        if (!state.collapseVolumeName) {
-            collapsedVolumes = emptyList()
-            return@LaunchedEffect
-        }
-        val initial = mutableListOf<Int>()
-        chapters.forEachIndexed { i, item ->
-            // 末尾的卷后面没有正文，折叠了也看不出变化，不加入
-            if (item.isVolume && i < chapters.lastIndex && !chapters[i + 1].isVolume) {
-                initial.add(item.index)
-            }
-        }
-        // 当前阅读章所在的卷必须展开，否则一进来看到的是别人的卷
-        var inVolume = -1
-        for (item in chapters) {
-            if (item.isVolume) inVolume = item.index
-            if (item.index == state.durChapterIndex) break
-        }
-        if (inVolume >= 0) initial.remove(inVolume)
-        collapsedVolumes = initial
+    val currentVolume = remember(state.chapterRevision, currentIndex) {
+        if (filtered || currentIndex == null) return@remember null
+        chapters.lastOrNull { it.isVolume && it.index <= currentIndex }?.index
     }
-
-    val visibleChapters = remember(chapters, collapsedVolumes) {
-        if (collapsedVolumes.isEmpty()) {
-            chapters
-        } else {
-            val collapsed = collapsedVolumes.toHashSet()
-            buildList(chapters.size) {
-                var skip = false
-                for (item in chapters) {
-                    if (item.isVolume) {
-                        skip = item.index in collapsed
-                        add(item)
-                    } else if (!skip) {
-                        add(item)
-                    }
-                }
-            }
+    // 只保存用户相对默认值做过的切换。追加章节时保留手动选择，新卷仍遵循折叠偏好。
+    val collapseByDefault = state.collapseVolumeName
+    val collapsedVolumes = remember(expandable, currentVolume, collapseByDefault, toggledVolumes) {
+        val toggled = toggledVolumes.toHashSet()
+        expandable.filter { index ->
+            val initiallyCollapsed = collapseByDefault && index != currentVolume
+            initiallyCollapsed != (index in toggled)
         }
+    }
+    val visibleChapters = remember(state.chapterRevision, collapsedVolumes, descending) {
+        visibleTocChapters(chapters, collapsedVolumes, descending, filtered)
     }
 
     // 标题替换（可能是正则）是 CPU 活，几百章同步算会卡首帧，扔到 Default 线程。
@@ -449,7 +496,7 @@ private fun ChapterTab(
     // 结果存 Map，滚动时直接查表，没有「越滚越卡」的路径。
     val displayTitles by produceState(
         initialValue = emptyMap<Int, String>(),
-        chapters,
+        state.chapterRevision,
         state.useReplace,
         state.book?.bookUrl,
     ) {
@@ -476,24 +523,31 @@ private fun ChapterTab(
         }
     }
 
-    val listState = rememberLazyListState()
+    val listState = if (filtered) {
+        key(state.chapterQuery) { rememberLazyListState() }
+    } else catalogListState
 
-    // 首屏定位到当前阅读章。只做一次：用户自己滚走后不该被拽回来。
-    // 目录渐进加载时 size 会变大，此时允许再定位一次，所以 key 里带上 size。
-    var didAutoScroll by rememberSaveable(state.book?.bookUrl) { mutableStateOf(false) }
-    LaunchedEffect(visibleChapters.size, state.durChapterIndex) {
-        if (didAutoScroll || visibleChapters.isEmpty()) return@LaunchedEffect
-        val pos = visibleChapters.indexOfFirst { it.index == state.durChapterIndex }
+    // 初次进入、切换排序或主动定位时才跟回当前章；普通滚动和手动收卷不抢焦点。
+    val contextHeight = with(LocalDensity.current) {
+        val rowHeight = if (compact) AppDimens.catalogCompactRowHeight else AppDimens.catalogNormalRowHeight
+        rowHeight.roundToPx() * 2
+    }
+    LaunchedEffect(state.chapterRevision, collapsedVolumes, currentIndex, descending, locateRequest) {
+        // 从搜索点定位时，等完整目录回到屏幕上，再按章节索引计算列表位置。
+        if (didAutoScroll || state.query.isNotBlank() || filtered || currentIndex == null) return@LaunchedEffect
+        if (currentVolume != null && currentVolume in collapsedVolumes) {
+            toggledVolumes = toggledVolumes - currentVolume
+            return@LaunchedEffect
+        }
+        val pos = visibleChapters.indexOfFirst { it.index == currentIndex }
         if (pos >= 0) {
-            listState.scrollToItem(pos)
+            // 使用真实目标索引；只为浮窗预留两行上下文，短视口最多留三分之一。
+            val offset = if (overlay) minOf(contextHeight, listState.layoutInfo.viewportSize.height / 3) else 0
+            listState.scrollToItem(pos, -offset)
             didAutoScroll = true
         }
     }
 
-    // 目录页按 md3 只留一个通栏列表，不再压一条「置顶/章节信息/置底」底栏：
-    // 那栏是旧 View 版 `ll_chapter_base_info` 的遗留，md3 里没有对应组件。
-    // 它的三个能力（回顶、定位当前章、到底）都在别处有等价入口 ——
-    // 当前章定位靠首屏自动滚动（见 didAutoScroll），顶/底用列表自身甩动即可。
     // tocListScrollbarMarker
     // 滚动条与列表放在同一个 Box 里（问题 #7：同框滚动条）：
     // 与书架 / 订阅源管理页用同一个 VerticalScrollbar，滚动中显示、静止后淡出。
@@ -501,11 +555,9 @@ private fun ChapterTab(
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
-            // 底部只让位导航栏：AppScaffold 的 contentWindowInsets 被强制为 0，
-            // 三键导航模式下导航条不占布局空间，不补这段 inset 最后几章会滚到导航键下面点不到。
-            // 额外加 16dp 是列表自身的呼吸空间，让最后一项不贴屏幕底边。
+            // 浮窗底部已有固定页签和系统栏留白。
             contentPadding = PaddingValues(
-                bottom = 16.dp + navigationBarBottomInset,
+                bottom = if (overlay) AppDimens.panelTopPadding else AppDimens.screenPadding + navigationBarBottomInset,
             ),
         ) {
             items(
@@ -518,12 +570,12 @@ private fun ChapterTab(
                     modifier = Modifier.animateItem(),
                     chapter = chapter,
                     title = displayTitles[chapter.index] ?: chapter.title,
-                    isCurrent = chapter.index == state.durChapterIndex,
-                    isCurrentVolume = chapter.isVolume &&
-                        isChapterInVolume(visibleChapters, chapter.index, state.durChapterIndex),
+                    isCurrent = chapter.index == currentIndex,
+                    compact = compact,
+                    overlay = overlay,
+                    isCurrentVolume = chapter.isVolume && chapter.index == currentVolume,
                     collapsed = chapter.index in collapsedVolumes,
-                    hasSubChapters = chapter.isVolume &&
-                        hasChaptersAfter(visibleChapters, chapter.index),
+                    hasSubChapters = chapter.isVolume && chapter.index in expandable,
                     cached = state.isLocalBook ||
                         chapter.isVolume ||
                         state.cachedFileNames.contains(chapter.getFileName()),
@@ -531,10 +583,10 @@ private fun ChapterTab(
                     fullTitle = state.showFullChapterName,
                     onClick = {
                         if (chapter.isVolume) {
-                            collapsedVolumes = if (chapter.index in collapsedVolumes) {
-                                collapsedVolumes - chapter.index
+                            toggledVolumes = if (chapter.index in toggledVolumes) {
+                                toggledVolumes - chapter.index
                             } else {
-                                collapsedVolumes + chapter.index
+                                toggledVolumes + chapter.index
                             }
                         } else {
                             onAction(TocScreenAction.OpenChapter(chapter))
@@ -555,6 +607,8 @@ private fun ChapterTab(
 @Composable
 private fun TocChapterRow(
     modifier: Modifier = Modifier,
+    overlay: Boolean,
+    compact: Boolean,
     chapter: BookChapter,
     title: String,
     isCurrent: Boolean,
@@ -568,9 +622,24 @@ private fun TocChapterRow(
 ) {
     // 卷头与章节项在 MD3 里是两个完全不同的组件（CollapsibleHeader / ChapterItem），
     // 这里保持同样的分流：卷头是浮起的卡片，章节项是贴边的 Surface
-    if (chapter.isVolume) {
+    if (compact) {
+        CompactChapterRow(
+            modifier = modifier,
+            chapter = chapter,
+            title = title,
+            isCurrent = isCurrent,
+            isCurrentVolume = isCurrentVolume,
+            collapsed = collapsed,
+            hasSubChapters = hasSubChapters,
+            cached = cached,
+            showWordCount = showWordCount,
+            fullTitle = fullTitle,
+            onClick = onClick,
+        )
+    } else if (chapter.isVolume) {
         TocVolumeHeader(
             modifier = modifier,
+            overlay = overlay,
             title = title,
             isCurrentVolume = isCurrentVolume,
             collapsed = collapsed,
@@ -581,6 +650,7 @@ private fun TocChapterRow(
     } else {
         TocChapterItem(
             modifier = modifier,
+            overlay = overlay,
             chapter = chapter,
             title = title,
             isCurrent = isCurrent,
@@ -606,6 +676,7 @@ private fun TocChapterRow(
 @Composable
 private fun TocVolumeHeader(
     modifier: Modifier = Modifier,
+    overlay: Boolean,
     title: String,
     isCurrentVolume: Boolean,
     collapsed: Boolean,
@@ -618,13 +689,21 @@ private fun TocVolumeHeader(
             .fillMaxWidth()
             // MD3 调用处是 `.adaptiveHorizontalPadding()`（Material 引擎下 = 水平 16dp），
             // 卡片因此左右各留 16dp 露出页面背景，读起来才像「浮起的卷头」而不是通栏色块
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(
+                horizontal = if (overlay) AppDimens.cardSpacing else AppDimens.screenPadding,
+                vertical = if (overlay) AppDimens.panelTitleBottomPadding else AppDimens.panelRowTitleSpacing,
+            ),
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         cornerRadius = 12.dp,
-        onClick = onClick,
+        onClick = if (hasSubChapters) onClick else null,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            modifier = Modifier
+                .heightIn(min = AppDimens.catalogTouchTarget)
+                .padding(
+                    horizontal = if (overlay) AppDimens.catalogBookHeaderHorizontalPadding else AppDimens.screenPadding,
+                    vertical = AppDimens.panelHorizontalPadding,
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // MD3 按 tocLevel 画 1..7 个圆点表示卷层级；本仓 BookChapter 没有
@@ -644,7 +723,7 @@ private fun TocVolumeHeader(
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 },
-                style = MaterialTheme.typography.bodySmall,
+                style = if (overlay) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
                 fontWeight = FontWeight.Bold,
                 maxLines = if (fullTitle) Int.MAX_VALUE else 1,
                 overflow = TextOverflow.Ellipsis,
@@ -678,6 +757,7 @@ private fun TocVolumeHeader(
 @Composable
 private fun TocChapterItem(
     modifier: Modifier = Modifier,
+    overlay: Boolean,
     chapter: BookChapter,
     title: String,
     isCurrent: Boolean,
@@ -722,10 +802,11 @@ private fun TocChapterItem(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = TocRowMinHeight)
-                // MD3 是 `adaptiveHorizontalPadding(vertical = 16.dp)`：水平 16、垂直 16。
-                // 垂直给足 16dp，两行标题（maxLines=2）也撑得开，行与行不挤在一起
-                .padding(horizontal = 16.dp, vertical = 16.dp),
+                .heightIn(min = if (overlay) AppDimens.catalogNormalRowHeight else AppDimens.catalogTouchTarget)
+                .padding(
+                    horizontal = if (overlay) AppDimens.catalogNormalRowHorizontalPadding else AppDimens.screenPadding,
+                    vertical = if (overlay) AppDimens.catalogNormalRowVerticalPadding else AppDimens.screenPadding,
+                ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -745,10 +826,10 @@ private fun TocChapterItem(
                     Text(
                         text = title,
                         color = textColor,
-                        // MD3 是 bodyMediumEmphasized + Medium；本仓没有 Emphasized 变体，
-                        // 用 bodyMedium 等价（字号 14sp、字重 Medium 逐项对齐）
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
+                        style = if (overlay) {
+                            lerp(MaterialTheme.typography.bodyMedium, MaterialTheme.typography.bodyLarge, 0.5f)
+                        } else MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (overlay && isCurrent) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = if (fullTitle) Int.MAX_VALUE else 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -765,6 +846,7 @@ private fun TocChapterItem(
                 }
             }
             TocChapterStatus(
+                overlay = overlay,
                 isCurrent = isCurrent,
                 cached = cached,
                 wordCount = chapter.wordCount,
@@ -784,6 +866,7 @@ private fun TocChapterItem(
  */
 @Composable
 private fun TocChapterStatus(
+    overlay: Boolean,
     isCurrent: Boolean,
     cached: Boolean,
     wordCount: String?,
@@ -837,8 +920,8 @@ private fun TocChapterStatus(
             ) {
                 Text(
                     text = wordCount.orEmpty(),
-                    // MD3 就是 9sp：胶囊只作弱提示，字号跟着正文会喧宾夺主
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                    style = if (overlay) MaterialTheme.typography.labelSmall
+                    else MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                     color = if (isCurrent) {
                         MaterialTheme.colorScheme.onPrimaryContainer
                     } else {
@@ -867,33 +950,6 @@ private enum class TocStatus {
 }
 
 
-/** [volumeIndex] 这个卷里有没有当前阅读章（决定卷头是否上色） */
-private fun isChapterInVolume(
-    chapters: List<BookChapter>,
-    volumeIndex: Int,
-    durChapterIndex: Int,
-): Boolean {
-    var inVolume = false
-    for (item in chapters) {
-        if (item.isVolume) inVolume = item.index == volumeIndex
-        if (item.index == durChapterIndex) return inVolume
-    }
-    return false
-}
-
-/** 卷后面是否真的还有正文（末尾的空卷不画展开箭头） */
-private fun hasChaptersAfter(chapters: List<BookChapter>, volumeIndex: Int): Boolean {
-    var found = false
-    for (item in chapters) {
-        if (item.index == volumeIndex) {
-            found = true
-            continue
-        }
-        if (found) return !item.isVolume
-    }
-    return false
-}
-
 /**
  * 书签 Tab。
  *
@@ -904,6 +960,7 @@ private fun hasChaptersAfter(chapters: List<BookChapter>, volumeIndex: Int): Boo
 @Composable
 private fun BookmarkTab(
     state: TocScreenState,
+    overlay: Boolean,
     collapsedChapters: List<Int>,
     onCollapsedChange: (List<Int>) -> Unit,
     onAction: (TocScreenAction) -> Unit,
@@ -915,7 +972,7 @@ private fun BookmarkTab(
     }
 
     // 搜索时强制展开：命中的书签被折叠组藏起来，用户会以为搜不到
-    val searching = state.query.isNotBlank()
+    val searching = state.bookmarksFiltered
     // 分组顺序沿用数据库返回顺序（flowByBook 已按章节先后排好），groupBy 保持插入序
     val groups = remember(bookmarks) { bookmarks.groupBy { it.chapterIndex } }
 
@@ -926,14 +983,21 @@ private fun BookmarkTab(
         LazyColumn(
             state = bookmarkListState,
             modifier = Modifier.fillMaxSize(),
-            // 书签 Tab 没有底部信息条，但同样要让出导航栏：AppScaffold 的 contentWindowInsets=0，
-            // 不补这段最后几条书签会压在导航键下。16dp 是原有的视觉留白下限。
-            contentPadding = PaddingValues(bottom = 16.dp + navigationBarBottomInset),
+            contentPadding = PaddingValues(
+                bottom = if (overlay) AppDimens.panelTopPadding else AppDimens.screenPadding + navigationBarBottomInset,
+            ),
         ) {
             groups.forEach { (chapterIndex, members) ->
                 val collapsed = !searching && chapterIndex in collapsedChapters
                 item(key = "bmh_$chapterIndex") {
+                    if (overlay && chapterIndex != bookmarks.first().chapterIndex) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = AppDimens.catalogNormalRowHorizontalPadding),
+                            thickness = AppDimens.panelRowDividerThickness,
+                        )
+                    }
                     BookmarkGroupRow(
+                        overlay = overlay,
                         chapterName = members.firstOrNull()?.chapterName.orEmpty(),
                         count = members.size,
                         collapsed = collapsed,
@@ -957,6 +1021,7 @@ private fun BookmarkTab(
                     ) { bookmark ->
                         val position = bookmarks.indexOf(bookmark)
                         BookmarkRow(
+                            overlay = overlay,
                             bookmark = bookmark,
                             isCurrent = chapterIndex == state.durChapterIndex,
                             onClick = {
@@ -981,6 +1046,7 @@ private fun BookmarkTab(
 
 @Composable
 private fun BookmarkGroupRow(
+    overlay: Boolean,
     chapterName: String,
     count: Int,
     collapsed: Boolean,
@@ -989,9 +1055,12 @@ private fun BookmarkGroupRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = TocRowMinHeight)
+            .heightIn(min = if (overlay) AppDimens.catalogCompactRowHeight else AppDimens.catalogTouchTarget)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(
+                horizontal = if (overlay) AppDimens.catalogNormalRowHorizontalPadding else AppDimens.screenPadding,
+                vertical = if (overlay) AppDimens.catalogCompactRowVerticalPadding else AppDimens.panelTopPadding,
+            ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -1006,7 +1075,7 @@ private fun BookmarkGroupRow(
         Spacer(Modifier.width(8.dp))
         Text(
             text = count.toString(),
-            style = MaterialTheme.typography.labelSmall,
+            style = if (overlay) MaterialTheme.typography.bodySmall else MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.width(4.dp))
@@ -1033,11 +1102,12 @@ private fun BookmarkGroupRow(
  *
  * 组内只保留与其他条目有差异的内容：
  * - 划线原文（bodyMedium，最多 2 行）
- * - 备注（bodyMedium 主色，最多 2 行）
+ * - 备注（labelMedium 主色，单行）
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BookmarkRow(
+    overlay: Boolean,
     bookmark: Bookmark,
     isCurrent: Boolean,
     onClick: () -> Unit,
@@ -1055,7 +1125,7 @@ private fun BookmarkRow(
         modifier = Modifier
             .fillMaxWidth()
             .combinedClickable(
-                onClickLabel = stringResource(R.string.edit),
+                onClickLabel = stringResource(R.string.bookmark),
                 onLongClickLabel = stringResource(R.string.edit),
                 onClick = onClick,
                 onLongClick = onLongClick,
@@ -1065,8 +1135,13 @@ private fun BookmarkRow(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = TocRowMinHeight)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .heightIn(min = if (overlay) AppDimens.catalogCompactRowHeight else AppDimens.catalogTouchTarget)
+                .padding(
+                    start = if (overlay) AppDimens.catalogChapterStart else AppDimens.screenPadding,
+                    end = if (overlay) AppDimens.catalogBookmarkHorizontalPadding else AppDimens.screenPadding,
+                    top = AppDimens.catalogCompactRowVerticalPadding,
+                    bottom = if (overlay) AppDimens.catalogBookmarkBottomPadding else AppDimens.catalogCompactRowVerticalPadding,
+                ),
         ) {
             // 章节名不再在这里重复：分组头已经显示了（问题 4）
             // bookmarkNoteCompact：文案紧凑口径抄 NG `AllBookmarkScreen.kt:477-497` ——
@@ -1076,7 +1151,7 @@ private fun BookmarkRow(
                 Text(
                     text = bookmark.bookText.replace('\n', ' ').trim(),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (overlay) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1086,13 +1161,13 @@ private fun BookmarkRow(
                 Text(
                     text = stringResource(R.string.bookmark),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (overlay) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             if (bookmark.content.isNotEmpty()) {
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(if (overlay) AppDimens.panelRowTitleSpacing else 2.dp))
                 // 备注降一档到 labelMedium（12sp）+ 单行：NG 同口径。
                 // 备注是「补充说明」不是正文，原来 bodyMedium + 2 行时它比摘录还抢眼，
                 // 用户实测反馈「书签备注预览太大」（问题 #8）。
@@ -1122,6 +1197,7 @@ private fun BookmarkRow(
 @Composable
 private fun TocOverflowMenu(
     selectedTab: TocTab,
+    overlay: Boolean,
     state: TocScreenState,
     bookmarkAllCollapsed: Boolean,
     onToggleBookmarkGroup: () -> Unit,
@@ -1131,10 +1207,15 @@ private fun TocOverflowMenu(
 
     Box {
         IconButton(onClick = { expanded = true }) {
-            Icon(
-                Icons.Default.MoreVert,
-                contentDescription = stringResource(R.string.more),
-            )
+            if (overlay) {
+                Icon(
+                    painterResource(R.drawable.ic_tune),
+                    stringResource(R.string.setting),
+                    modifier = Modifier.size(AppDimens.panelRowIconSize),
+                )
+            } else {
+                Icon(Icons.Default.MoreVert, stringResource(R.string.more))
+            }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             val entry: @Composable (
@@ -1168,14 +1249,16 @@ private fun TocOverflowMenu(
             }
 
             if (selectedTab == TocTab.CHAPTERS) {
-                entry(R.string.txt_toc_rule, TocMenuAction.TocRegex, null) {}
-                entry(
-                    R.string.split_long_chapter,
-                    TocMenuAction.SplitLongChapter,
-                    state.splitLongChapter,
-                ) {}
-                entry(R.string.reverse_toc, TocMenuAction.ReverseToc, null) {}
-                HorizontalDivider()
+                if (!overlay) {
+                    entry(R.string.txt_toc_rule, TocMenuAction.TocRegex, null) {}
+                    entry(
+                        R.string.split_long_chapter,
+                        TocMenuAction.SplitLongChapter,
+                        state.splitLongChapter,
+                    ) {}
+                    entry(R.string.reverse_toc, TocMenuAction.ReverseToc, null) {}
+                    HorizontalDivider()
+                }
                 entry(R.string.use_replace, TocMenuAction.UseReplace, state.useReplace) {}
                 entry(
                     R.string.load_word_count,
@@ -1193,13 +1276,15 @@ private fun TocOverflowMenu(
                     state.showFullChapterName,
                 ) {}
             } else {
-                entry(
-                    if (bookmarkAllCollapsed) R.string.expand_all else R.string.collapse_all,
-                    null,
-                    null,
-                    onToggleBookmarkGroup,
-                )
-                HorizontalDivider()
+                if (!state.bookmarksFiltered) {
+                    entry(
+                        if (bookmarkAllCollapsed) R.string.expand_all else R.string.collapse_all,
+                        null,
+                        null,
+                        onToggleBookmarkGroup,
+                    )
+                    HorizontalDivider()
+                }
                 entry(
                     R.string.bookmark_search_chapter_name,
                     TocMenuAction.BookmarkSearchChapterName,
@@ -1215,12 +1300,16 @@ private fun TocOverflowMenu(
                     TocMenuAction.BookmarkSearchContent,
                     state.bookmarkSearchContent,
                 ) {}
-                HorizontalDivider()
-                entry(R.string.export, TocMenuAction.ExportBookmark, null) {}
-                entry(R.string.export_md, TocMenuAction.ExportMarkdown, null) {}
+                if (!overlay) {
+                    HorizontalDivider()
+                    entry(R.string.export, TocMenuAction.ExportBookmark, null) {}
+                    entry(R.string.export_md, TocMenuAction.ExportMarkdown, null) {}
+                }
             }
-            HorizontalDivider()
-            entry(R.string.log, TocMenuAction.Log, null) {}
+            if (!overlay) {
+                HorizontalDivider()
+                entry(R.string.log, TocMenuAction.Log, null) {}
+            }
         }
     }
 }

@@ -39,13 +39,25 @@ interface BookmarkDao {
     )
     fun flowByBook(bookName: String, bookAuthor: String): Flow<List<Bookmark>>
 
+    /** 只在本书内匹配勾选的范围，任一字段命中即返回该书签。 */
     @Query(
-        """SELECT * FROM bookmarks 
-        where bookName = :bookName and bookAuthor = :bookAuthor 
-        and (chapterName like '%'||:key||'%' or content like '%'||:key||'%')
+        """SELECT * FROM bookmarks
+        where bookName = :bookName and bookAuthor = :bookAuthor
+        and (
+            (:searchChapterName = 1 and chapterName like '%'||:key||'%')
+            or (:searchBookText = 1 and bookText like '%'||:key||'%')
+            or (:searchContent = 1 and content like '%'||:key||'%')
+        )
         order by chapterIndex"""
     )
-    fun flowSearch(bookName: String, bookAuthor: String, key: String): Flow<List<Bookmark>>
+    fun flowSearch(
+        bookName: String,
+        bookAuthor: String,
+        key: String,
+        searchChapterName: Boolean,
+        searchBookText: Boolean,
+        searchContent: Boolean,
+    ): Flow<List<Bookmark>>
 
     @Query(
         """select * from bookmarks
@@ -77,30 +89,6 @@ interface BookmarkDao {
         order by chapterIndex"""
     )
     fun search(bookName: String, bookAuthor: String, key: String): List<Bookmark>
-
-    @Query(
-        """SELECT * FROM bookmarks 
-        where bookName = :bookName and bookAuthor = :bookAuthor 
-        and chapterName like '%'||:key||'%'
-        order by chapterIndex"""
-    )
-    fun flowSearchChapter(bookName: String, bookAuthor: String, key: String): Flow<List<Bookmark>>
-
-    @Query(
-        """SELECT * FROM bookmarks 
-        where bookName = :bookName and bookAuthor = :bookAuthor 
-        and bookText like '%'||:key||'%'
-        order by chapterIndex"""
-    )
-    fun flowSearchBookText(bookName: String, bookAuthor: String, key: String): Flow<List<Bookmark>>
-
-    @Query(
-        """SELECT * FROM bookmarks 
-        where bookName = :bookName and bookAuthor = :bookAuthor 
-        and content like '%'||:key||'%'
-        order by chapterIndex"""
-    )
-    fun flowSearchContent(bookName: String, bookAuthor: String, key: String): Flow<List<Bookmark>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(vararg bookmark: Bookmark)
