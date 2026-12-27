@@ -3,6 +3,7 @@ package io.legado.app.data.repository.debug
 import com.google.gson.Gson
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.debug.DebugEvent
+import io.legado.app.model.debug.detachedForDebugLog
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -50,7 +51,8 @@ object DebugEventCenter {
     suspend fun emit(event: DebugEvent) {
         val boundedEvent = event.copy(
             message = event.message.limitForEvent(MAX_MESSAGE_CHARS),
-            detail = event.detail?.limitForEvent(MAX_DETAIL_CHARS)
+            detail = event.detail?.limitForEvent(MAX_DETAIL_CHARS),
+            throwable = event.throwable?.detachedForDebugLog()
         )
         synchronized(_events) {
             _events.addFirst(boundedEvent)

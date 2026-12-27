@@ -9,6 +9,7 @@ import io.legado.app.model.debug.DebugEvent
 import io.legado.app.model.debug.DebugLevel
 import io.legado.app.model.debug.DebugLogScope
 import io.legado.app.model.debug.SourceSubCategory
+import io.legado.app.model.debug.detachedForDebugLog
 import io.legado.app.utils.LogUtils
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.launch
@@ -31,6 +32,7 @@ object AppLog {
         category: DebugCategory = DebugCategory.APP
     ) {
         message ?: return
+        val safeThrowable = throwable?.detachedForDebugLog()
         if (toast) {
             appCtx.toastOnUi(message)
         }
@@ -39,12 +41,12 @@ object AppLog {
             if (mLogs.size > 100) {
                 mLogs.removeLastOrNull()
             }
-            if (throwable == null) {
+            if (safeThrowable == null) {
                 LogUtils.d("AppLog", message)
             } else {
-                LogUtils.d("AppLog", "$message\n${throwable.stackTraceToString()}")
+                LogUtils.d("AppLog", "$message\n${safeThrowable.traceText}")
             }
-            mLogs.add(0, Triple(System.currentTimeMillis(), message, throwable))
+            mLogs.add(0, Triple(System.currentTimeMillis(), message, safeThrowable))
             if (BuildConfig.DEBUG) {
                 val stackTrace = Thread.currentThread().stackTrace
                 Log.e(stackTrace[3].className, message, throwable)
@@ -54,11 +56,11 @@ object AppLog {
         DebugLogScope.launch {
             DebugEventCenter.emit(
                 DebugEvent(
-                    level = if (throwable != null) DebugLevel.ERROR else DebugLevel.INFO,
+                    level = if (safeThrowable != null) DebugLevel.ERROR else DebugLevel.INFO,
                     category = category,
                     message = message,
-                    detail = throwable?.stackTraceToString(),
-                    throwable = throwable,
+                    detail = safeThrowable?.traceText,
+                    throwable = safeThrowable,
                     dialogName = dialogName
                 )
             )
@@ -74,17 +76,18 @@ object AppLog {
         category: DebugCategory = DebugCategory.SOURCE
     ) {
         message ?: return
+        val safeThrowable = throwable?.detachedForDebugLog()
 
         if (!shouldRouteToDebugOnly(category)) {
             if (mSourceLogs.size > 200) {
                 mSourceLogs.removeLastOrNull()
             }
-            if (throwable == null) {
+            if (safeThrowable == null) {
                 LogUtils.d("SourceLog", message)
             } else {
-                LogUtils.d("SourceLog", "$message\n${throwable.stackTraceToString()}")
+                LogUtils.d("SourceLog", "$message\n${safeThrowable.traceText}")
             }
-            mSourceLogs.add(0, Triple(System.currentTimeMillis(), message, throwable))
+            mSourceLogs.add(0, Triple(System.currentTimeMillis(), message, safeThrowable))
             if (BuildConfig.DEBUG) {
                 val stackTrace = Thread.currentThread().stackTrace
                 Log.e(stackTrace[3].className, message, throwable)
@@ -94,12 +97,12 @@ object AppLog {
         DebugLogScope.launch {
             DebugEventCenter.emit(
                 DebugEvent(
-                    level = if (throwable != null) DebugLevel.ERROR else DebugLevel.INFO,
+                    level = if (safeThrowable != null) DebugLevel.ERROR else DebugLevel.INFO,
                     category = category,
                     subCategory = subCategory,
                     message = message,
-                    detail = throwable?.stackTraceToString(),
-                    throwable = throwable,
+                    detail = safeThrowable?.traceText,
+                    throwable = safeThrowable,
                     dialogName = dialogName
                 )
             )
@@ -115,6 +118,7 @@ object AppLog {
         category: DebugCategory = DebugCategory.APP
     ) {
         message ?: return
+        val safeThrowable = throwable?.detachedForDebugLog()
         if (toast) {
             appCtx.toastOnUi(message)
         }
@@ -123,7 +127,7 @@ object AppLog {
             if (mLogs.size > 100) {
                 mLogs.removeLastOrNull()
             }
-            mLogs.add(0, Triple(System.currentTimeMillis(), message, throwable))
+            mLogs.add(0, Triple(System.currentTimeMillis(), message, safeThrowable))
             if (BuildConfig.DEBUG) {
                 val stackTrace = Thread.currentThread().stackTrace
                 Log.e(stackTrace[3].className, message, throwable)
@@ -134,11 +138,11 @@ object AppLog {
         DebugLogScope.launch {
             DebugEventCenter.emit(
                 DebugEvent(
-                    level = if (throwable != null) DebugLevel.ERROR else DebugLevel.INFO,
+                    level = if (safeThrowable != null) DebugLevel.ERROR else DebugLevel.INFO,
                     category = category,
                     message = message,
-                    detail = throwable?.stackTraceToString(),
-                    throwable = throwable,
+                    detail = safeThrowable?.traceText,
+                    throwable = safeThrowable,
                     dialogName = dialogName
                 )
             )
@@ -157,8 +161,9 @@ object AppLog {
         dialogName: String? = null,
         category: DebugCategory = DebugCategory.APP
     ) {
+        val safeThrowable = throwable?.detachedForDebugLog()
         if (AppConfig.recordLog) {
-            put(message, throwable, dialogName = dialogName, category = category)
+            put(message, safeThrowable, dialogName = dialogName, category = category)
         }
 
         // 新增：即使recordLog为false也上报调试级别日志到事件中心
@@ -168,8 +173,8 @@ object AppLog {
                     level = DebugLevel.DEBUG,
                     category = category,
                     message = message ?: "",
-                    detail = throwable?.stackTraceToString(),
-                    throwable = throwable,
+                    detail = safeThrowable?.traceText,
+                    throwable = safeThrowable,
                     dialogName = dialogName
                 )
             )
@@ -189,6 +194,7 @@ object AppLog {
         dialogName: String? = null
     ) {
         message ?: return
+        val safeThrowable = throwable?.detachedForDebugLog()
 
         // 临时镜像到 logcat（tag=AppReaderDebug），便于 adb logcat -s AppReaderDebug 定位问题；
         // 与内置 DebugEventCenter 通道并行，不影响悬浮球收集。
@@ -203,11 +209,11 @@ object AppLog {
         DebugLogScope.launch {
             DebugEventCenter.emit(
                 DebugEvent(
-                    level = if (throwable != null) DebugLevel.WARN else DebugLevel.DEBUG,
+                    level = if (safeThrowable != null) DebugLevel.WARN else DebugLevel.DEBUG,
                     category = DebugCategory.READER,
                     message = message,
-                    detail = throwable?.stackTraceToString(),
-                    throwable = throwable,
+                    detail = safeThrowable?.traceText,
+                    throwable = safeThrowable,
                     dialogName = dialogName
                 )
             )
