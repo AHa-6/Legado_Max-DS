@@ -1,6 +1,7 @@
 package io.legado.app.help.book
 
 import android.graphics.BitmapFactory
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import androidx.documentfile.provider.DocumentFile
 import com.script.rhino.RhinoInterruptError
@@ -19,13 +20,13 @@ import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.utils.ArchiveUtils
 import io.legado.app.utils.FileUtils
+import io.legado.app.utils.ImageFormatDetector
 import io.legado.app.utils.ImageUtils
 import io.legado.app.utils.MD5Utils
 import io.legado.app.utils.NetworkUtils
 import io.legado.app.utils.StringUtils
 import io.legado.app.utils.SvgUtils
 import io.legado.app.utils.UrlUtil
-import io.legado.app.utils.createFileIfNotExist
 import io.legado.app.utils.exists
 import io.legado.app.utils.externalFiles
 import io.legado.app.utils.getFile
@@ -45,9 +46,11 @@ import kotlinx.coroutines.withContext
 import splitties.init.appCtx
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 import kotlin.math.abs
@@ -277,7 +280,14 @@ object BookHelp {
         concurrency: Int = AppConfig.threadCount,
     ) = coroutineScope {
         flowImages(bookChapter, content).onEachParallel(concurrency) { mSrc ->
-            saveImage(bookSource, book, mSrc, bookChapter)
+            // 预下载单张失败只记日志：一张图的异常不能打断整章的并行预下载；取消异常必须重抛
+            try {
+                saveImage(bookSource, book, mSrc, bookChapter)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.put("${book.name} ${bookChapter.title} 图片预下载失败 $mSrc ${e.localizedMessage}")
+            }
         }.collect()
     }
 
@@ -287,7 +297,8 @@ object BookHelp {
         src: String,
         chapter: BookChapter? = null,
     ) {
-        if (isImageExist(book, src)) {
+        val target = getImage(book, src)
+        if (target.length() > 0) {
             return
         }
         val mutex = synchronized(this) {
@@ -295,43 +306,60 @@ object BookHelp {
         }
         mutex.lock()
         try {
-            if (isImageExist(book, src)) {
+            if (target.length() > 0) {
                 return
             }
-            val analyzeUrl = AnalyzeUrl(
-                src,
-                source = bookSource,
-                coroutineContext = currentCoroutineContext(),
-            )
-            val bytes = analyzeUrl.getByteArrayAwait()
-            // 某些图片被加密，需要进一步解密
-            runScriptWithContext {
-                ImageUtils.decode(
+            try {
+                val analyzeUrl = AnalyzeUrl(
                     src,
-                    bytes,
-                    isCover = false,
-                    bookSource,
-                    book,
+                    source = bookSource,
+                    coroutineContext = currentCoroutineContext(),
                 )
-            }?.let {
-                if (!checkImage(it)) {
-                    // 如果部分图片失效，每次进入正文都会花很长时间再次获取图片数据
-                    // 所以无论如何都要将数据写入到文件里
-                    // throw NoStackTraceException("数据异常")
-                    AppLog.put("${book.name} ${chapter?.title} 图片 $src 下载错误 数据异常")
+                if (ImageUtils.skipDecode(bookSource, isCover = false) &&
+                    !analyzeUrl.urlNoQuery.startsWith("data:", ignoreCase = true)
+                ) {
+                    // 无解密规则且非 data: 内联图：流式写盘，避免大图整份进入内存
+                    val response = analyzeUrl.getResponseAwait()
+                    val written = response.use { resp ->
+                        writeImageFile(target, resp.body.byteStream())
+                    }
+                    if (written && book.isImage && !validateImageFile(target)) {
+                        target.delete()
+                        AppLog.put("${book.name} ${chapter?.title} 图片 $src 下载错误 数据异常")
+                    }
+                } else {
+                    val bytes = analyzeUrl.getByteArrayAwait()
+                    // 某些图片被加密，需要进一步解密
+                    val decoded = runScriptWithContext {
+                        ImageUtils.decode(
+                            src,
+                            bytes,
+                            isCover = false,
+                            bookSource,
+                            book,
+                        )
+                    }
+                    if (decoded != null) {
+                        if (checkImage(decoded)) {
+                            writeImage(book, src, decoded)
+                        } else if (!book.isImage) {
+                            // 文本模式沿用旧策略：坏数据也写盘，下次打开直接快速失败，不再重复下载
+                            writeImage(book, src, decoded)
+                        } else {
+                            AppLog.put("${book.name} ${chapter?.title} 图片 $src 下载错误 数据异常")
+                        }
+                    }
                 }
-                writeImage(book, src, it)
-            }
-        } catch (e: Throwable) {
-            if (e is CancellationException) {
+            } catch (e: CancellationException) {
                 throw e
+            } catch (e: Throwable) {
+                if (e is RhinoInterruptError && e.cause is CancellationException) {
+                    return
+                }
+                currentCoroutineContext().ensureActive()
+                val msg = "${book.name} ${chapter?.title} 图片 $src 下载失败\n${e.localizedMessage}"
+                AppLog.put(msg, e)
             }
-            if (e is RhinoInterruptError && e.cause is CancellationException) {
-                return
-            }
-            currentCoroutineContext().ensureActive()
-            val msg = "${book.name} ${chapter?.title} 图片 $src 下载失败\n${e.localizedMessage}"
-            AppLog.put(msg, e)
         } finally {
             downloadImages.remove(src)
             mutex.unlock()
@@ -345,13 +373,79 @@ object BookHelp {
         "${MD5Utils.md5Encode16(src)}.${getImageSuffix(src)}",
     )
 
+    /**
+     * 原子写入书籍图片缓存，避免并发读取方看到半截文件。
+     */
     @Synchronized
-    fun writeImage(book: Book, src: String, bytes: ByteArray) {
-        getImage(book, src).createFileIfNotExist().writeBytes(bytes)
+    fun writeImageFile(target: File, bytes: ByteArray): Boolean {
+        if (target.length() > 0) {
+            return false
+        }
+        target.parentFile?.mkdirs()
+        val temp = File("${target.absolutePath}.tmp")
+        temp.writeBytes(bytes)
+        if (!temp.renameTo(target)) {
+            temp.delete()
+            return false
+        }
+        return true
+    }
+
+    /**
+     * 流式写入大图：下载在锁外进行，仅最终改名时短暂同步。
+     */
+    fun writeImageFile(target: File, input: InputStream): Boolean {
+        if (target.length() > 0) {
+            return false
+        }
+        target.parentFile?.mkdirs()
+        val temp = File("${target.absolutePath}.${Thread.currentThread().id}.tmp")
+        try {
+            temp.outputStream().use { output -> input.copyTo(output) }
+        } catch (e: Exception) {
+            temp.delete()
+            throw e
+        }
+        if (temp.length() == 0L) {
+            temp.delete()
+            return false
+        }
+        synchronized(this) {
+            if (target.length() > 0) {
+                temp.delete()
+                return false
+            }
+            if (!temp.renameTo(target)) {
+                temp.delete()
+                return false
+            }
+            return true
+        }
+    }
+
+    /** 落盘后的图片有效性校验，允许 SVG 和 API 28+ 可播放的动画 WebP。 */
+    fun validateImageFile(file: File): Boolean {
+        val op = BitmapFactory.Options()
+        op.inJustDecodeBounds = true
+        BitmapFactory.decodeFile(file.absolutePath, op)
+        if (op.outWidth >= 1 || op.outHeight >= 1) return true
+        if (SvgUtils.getSize(file.absolutePath) != null) return true
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+        return runCatching {
+            FileInputStream(file).use { input ->
+                val header = ByteArray(ImageFormatDetector.HEADER_SIZE)
+                input.read(header) >= 21 && ImageFormatDetector.isAnimatedWebp(header)
+            }
+        }.getOrDefault(false)
     }
 
     @Synchronized
-    fun isImageExist(book: Book, src: String): Boolean = getImage(book, src).exists()
+    fun writeImage(book: Book, src: String, bytes: ByteArray) {
+        writeImageFile(getImage(book, src), bytes)
+    }
+
+    @Synchronized
+    fun isImageExist(book: Book, src: String): Boolean = getImage(book, src).length() > 0
 
     fun getImageSuffix(src: String): String = UrlUtil.getSuffix(src, "jpg")
 
@@ -460,8 +554,6 @@ object BookHelp {
             return false
         }
         var ret = true
-        val op = BitmapFactory.Options()
-        op.inJustDecodeBounds = true
         getContent(book, bookChapter)?.let {
             val matcher = AppPattern.imgPattern.matcher(it)
             while (matcher.find()) {
@@ -471,11 +563,7 @@ object BookHelp {
                     ret = false
                     continue
                 }
-                BitmapFactory.decodeFile(image.absolutePath, op)
-                if (op.outWidth < 1 && op.outHeight < 1) {
-                    if (SvgUtils.getSize(image.absolutePath) != null) {
-                        continue
-                    }
+                if (!validateImageFile(image)) {
                     ret = false
                     image.delete()
                 }
@@ -489,7 +577,9 @@ object BookHelp {
         op.inJustDecodeBounds = true
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, op)
         if (op.outWidth < 1 && op.outHeight < 1) {
-            return SvgUtils.getSize(ByteArrayInputStream(bytes)) != null
+            if (SvgUtils.getSize(ByteArrayInputStream(bytes)) != null) return true
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+            return ImageFormatDetector.isAnimatedWebp(bytes)
         }
         return true
     }

@@ -31,6 +31,7 @@ import io.legado.app.help.config.AppConfig
 import io.legado.app.help.glide.BlurTransformation
 import io.legado.app.help.glide.BookInfoBackdropBlurTransformation
 import io.legado.app.help.glide.ImageLoader
+import io.legado.app.help.glide.MangaUrl
 import io.legado.app.help.glide.OkHttpModelLoader
 import io.legado.app.model.analyzeRule.AnalyzeRule
 import io.legado.app.model.analyzeRule.AnalyzeRule.Companion.setCoroutineContext
@@ -40,6 +41,7 @@ import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.getPrefString
+import io.legado.app.utils.isAbsUrl
 import kotlinx.coroutines.currentCoroutineContext
 import splitties.init.appCtx
 import java.io.File
@@ -227,8 +229,15 @@ object BookCover {
         if (sourceOrigin != null) {
             options = options.set(OkHttpModelLoader.sourceOriginOption, sourceOrigin)
         }
+        // 漫画页图片走 MangaUrl 模型（MangaByteBufferLoader）：以可随机访问的 ByteBuffer 交给 Glide 解码，
+        // 避开 InputStream 流式解码对超大图的 mark/reset 限制；本地书等非网络地址仍走通用加载入口
+        val requestBuilder = if (!path.isNullOrEmpty() && path.isAbsUrl() && ReadManga.book != null) {
+            Glide.with(appCtx).load(MangaUrl(path))
+        } else {
+            ImageLoader.load(appCtx, path)
+        }
         // 漫画页可能在 Activity 销毁后的回调中继续触发加载，使用 appCtx 避免 Glide 绑定已销毁的 Activity。
-        return ImageLoader.load(appCtx, path)
+        return requestBuilder
             .apply(options)
             .override(context.resources.displayMetrics.widthPixels, SIZE_ORIGINAL)
             .diskCacheStrategy(DiskCacheStrategy.ALL)
