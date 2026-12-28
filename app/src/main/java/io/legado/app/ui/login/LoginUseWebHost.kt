@@ -65,7 +65,7 @@ import kotlin.coroutines.CoroutineContext
  * 登录页 useweb 宿主：在登录弹窗内装载 `<useweb>` HTML、注入 `window.loginUI` 异步桥，
  * 并把页面请求严格按到达顺序串行交给书源 `loginUrl` 脚本执行。
  *
- * 关键契约（依据辞晨样本实测反推）：
+ * 关键契约（依据 GEd520 版样本实测反推）：
  * - 页面侧只暴露 `window.loginUI` 五方法，不暴露原生 `java`/`source`/`cache`；
  * - 脚本侧使用会话级独立 Rhino 作用域（`LoginUiUseWebScriptEngine`），保证 jsLib 函数也能读到
  *   同作用域的 `source` / `java` / `result`，且不污染全局共享作用域；
@@ -86,7 +86,7 @@ class LoginUseWebHost(
     scope: CoroutineScope,
     initialValues: Map<String, String>,
     private val callbacks: Callbacks,
-) {
+) : SourceLoginJsExtensions.Callback {
     interface Callbacks {
         /** 登录脚本确认成功（返回非 false 且未请求 reLoginView），由宿主关闭对话框与 Activity */
         fun onLoginSuccessDismiss()
@@ -129,24 +129,19 @@ class LoginUseWebHost(
         writeStored = { values -> source.putLoginInfo(GSON.toJson(values)) },
     )
 
-    /** 专供 useweb 动作/提交脚本使用的 java 扩展：upLoginData 同步写会话 overlay，reLoginView 仅记录刷新标记 */
-    private val scriptJsExtensions = SourceLoginJsExtensions(
-        activity,
-        source,
-        bookType,
-        object : SourceLoginJsExtensions.Callback {
-            override fun upUiData(data: Map<String, Any?>?) {
-                if (destroyed) return
-                session.mergeExternal(data)
-                callbacks.onExternalLoginData(data)
-            }
+    // 扩展只弱引用回调。由弹窗持有的会话宿主直接接收，避免临时回调被回收后静默丢失回填。
+    private val scriptJsExtensions = SourceLoginJsExtensions(activity, source, bookType, callback = this)
 
-            override fun reUiView(deltaUp: Boolean) {
-                if (destroyed) return
-                reloadTracker.markReloadRequested()
-            }
-        },
-    )
+    override fun upUiData(data: Map<String, Any?>?) {
+        if (destroyed) return
+        session.mergeExternal(data)
+        callbacks.onExternalLoginData(data)
+    }
+
+    override fun reUiView(deltaUp: Boolean) {
+        if (destroyed) return
+        reloadTracker.markReloadRequested()
+    }
 
     init {
         hostScope.launch {

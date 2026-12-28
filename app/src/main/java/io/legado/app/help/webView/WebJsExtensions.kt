@@ -378,8 +378,12 @@ class WebJsExtensions(
             }
         }
 
-        fun wrapUseWebHtml(html: String, source: BaseSource?): String {
-            val injection = buildUseWebInjection(source).trim()
+        fun wrapUseWebHtml(html: String, source: BaseSource?): String =
+            wrapUseWebHtml(html, buildUseWebInjection(source))
+
+        /** 用已拼好的脚本包装首屏，供后续导航复用同一份脚本，不再重复加载 jsLib。 */
+        internal fun wrapUseWebHtml(html: String, script: String): String {
+            val injection = script.trim()
             if (injection.isEmpty()) {
                 return html
             }
@@ -539,7 +543,7 @@ class WebJsExtensions(
 
         internal val nameSourceCache by lazy { "s$nameCache" }
 
-        // 只有底部弹窗绑定了这个接口，不在其他页面的共享注入脚本中声明同名变量。
+        // 底部弹窗在预注入闭包里声明缓存别名，未绑定源缓存的页面仍用原共享脚本。
         internal val browserInjection by lazy {
             "$JS_INJECTION\n" + """
                 const globalCache = cache;

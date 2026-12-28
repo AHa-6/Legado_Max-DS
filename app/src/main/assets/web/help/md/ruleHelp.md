@@ -527,6 +527,7 @@ result = `<img src = "${url}">`;
 ```
 
 > `useweb` 页面会自动注入当前源的 `jsLib`、`java`、`source`、`cache`。\
+> 书籍详情页的 `<useweb>` 简介可用 `globalCache` 访问原来的全局 `cache`。有有效书源标识时，`sourceCache` 按书源读写，同名键与全局缓存互不覆盖。\
 > 因此可以直接在 `jsLib` 中定义函数，再在 `<useweb>` 页面里调用。\
 > 适合做发现页按钮、跳转、提示、局部交互等简单页面逻辑。
 

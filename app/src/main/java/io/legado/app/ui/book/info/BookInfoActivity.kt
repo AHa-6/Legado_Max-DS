@@ -45,6 +45,7 @@ import io.legado.app.databinding.ViewBookInfoAuthorWorksBinding
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
 import io.legado.app.help.GlideImageGetter
+import io.legado.app.help.SourceWebCacheManager
 import io.legado.app.help.TextViewTagHandler
 import io.legado.app.help.WebCacheManager
 import io.legado.app.help.book.addType
@@ -67,6 +68,7 @@ import io.legado.app.help.webView.WebJsExtensions.Companion.buildUseWebInjection
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameCache
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameJava
 import io.legado.app.help.webView.WebJsExtensions.Companion.nameSource
+import io.legado.app.help.webView.WebJsExtensions.Companion.nameSourceCache
 import io.legado.app.help.webView.WebJsExtensions.Companion.wrapUseWebHtml
 import io.legado.app.help.webView.WebViewPool
 import io.legado.app.help.webView.WebViewPool.installInlineContentRefitOnTouch
@@ -304,6 +306,8 @@ class BookInfoActivity :
     }
 
     private var pooledWebView: PooledWebView? = null
+    private var pooledWebViewSourceKey: String? = null
+    private var introWebJob: Job? = null
 
     /**
      * 详情页 Compose 状态载体（头部与后续信息行区共用）。
@@ -798,9 +802,8 @@ class BookInfoActivity :
     }
 
     inner class CustomWebViewClient(
-        private val source: BaseSource?,
+        private val jsStr: String,
     ) : WebViewClient() {
-        private val jsStr = buildUseWebInjection(source)
         override fun shouldOverrideUrlLoading(
             view: WebView?,
             request: WebResourceRequest?,
@@ -841,6 +844,8 @@ class BookInfoActivity :
     }
 
     private fun showBookIntro(book: Book) {
+        // 切换到其他简介（包括纯文本）后，不再挂回尚在拼装的旧网页。
+        introWebJob?.cancel()
         val intro = book.getDisplayIntro()
         if (intro?.startsWith("<useweb>") == true) {
             val lastIndex = intro.lastIndexOf("<")
@@ -850,11 +855,21 @@ class BookInfoActivity :
             }
             val rawHtml = intro.substring(8, lastIndex)
             val source = viewModel.bookSource
-            // wrapUseWebHtml 会同步拼装 jsLib，URL 未命中缓存时内部 runBlocking 会阻塞主线程
-            // 因此先切 IO 拼装，完成后回主线程做 WebView 装配 + loadDataWithBaseURL
-            lifecycleScope.launch {
-                val html = withContext(IO) { wrapUseWebHtml(rawHtml, source) }
-                bindUseWebIntro(html, source)
+            val sourceKey = source?.getKey()
+            if (pooledWebView != null && pooledWebViewSourceKey != sourceKey) {
+                destroyWeb()
+            }
+            introWebJob = lifecycleScope.launch {
+                // jsLib 可能同步读取远程脚本，首屏和后续导航只在 IO 拼装一次。
+                val (html, injection) = withContext(IO) {
+                    val injection = buildString {
+                        appendLine("var globalCache=window.$nameCache,sourceCache=window.$nameSourceCache;")
+                        append(buildUseWebInjection(source))
+                    }
+                    wrapUseWebHtml(rawHtml, injection) to injection
+                }
+                if (viewModel.bookSource?.getKey() != sourceKey) return@launch
+                bindUseWebIntro(html, source, injection)
             }
             return
         }
@@ -939,7 +954,7 @@ class BookInfoActivity :
      * 前置假设：html 已经在 IO 线程拼装完成（参考 [showBookIntro] 的 <useweb> 分支），
      * 本方法内不再触碰 SharedJsScope 相关的同步接口，避免主线程重新陷入 runBlocking。
      */
-    private fun bindUseWebIntro(html: String, source: BookSource?) {
+    private fun bindUseWebIntro(html: String, source: BookSource?, injection: String) {
         val pooledWebView = this.pooledWebView ?: let {
             val pooledWebView = WebViewPool.acquire(this, Scope.INLINE)
             val webView = pooledWebView.realWebView
@@ -948,8 +963,14 @@ class BookInfoActivity :
             installInlineContentRefitOnTouch(webView) {
                 introContainer.requestLayout()
             }
-            webView.webViewClient = CustomWebViewClient(source)
             webView.addJavascriptInterface(WebCacheManager, nameCache)
+            val sourceKey = source?.getKey()
+            // 空源标识会让源缓存回退到全局键，不能把它当作独立缓存。
+            if (!sourceKey.isNullOrBlank()) {
+                webView.addJavascriptInterface(SourceWebCacheManager(sourceKey), nameSourceCache)
+            } else {
+                webView.removeJavascriptInterface(nameSourceCache)
+            }
             source?.let {
                 webView.addJavascriptInterface(it as BaseSource, nameSource)
                 val webJsExtensions = WebJsExtensions(it, this, webView)
@@ -958,6 +979,7 @@ class BookInfoActivity :
             pooledWebView
         }
         val webView = pooledWebView.realWebView
+        webView.webViewClient = CustomWebViewClient(injection)
         prepareForInlineContent(webView)
         installInlineContentRefitOnTouch(webView) {
             introContainer.requestLayout()
@@ -965,6 +987,7 @@ class BookInfoActivity :
         if (initIntroView || this.pooledWebView == null) {
             initIntroView = false
             this.pooledWebView = pooledWebView
+            pooledWebViewSourceKey = source?.getKey()
             introContainer.removeAllViews()
         }
         (webView.parent as? ViewGroup)?.removeView(webView)
@@ -1844,8 +1867,17 @@ class BookInfoActivity :
     }
 
     private fun destroyWeb() {
-        pooledWebView?.let { WebViewPool.release(it) }
+        pooledWebView?.let { pooled ->
+            pooled.realWebView.apply {
+                removeJavascriptInterface(nameCache)
+                removeJavascriptInterface(nameSourceCache)
+                removeJavascriptInterface(nameSource)
+                removeJavascriptInterface(nameJava)
+            }
+            WebViewPool.release(pooled)
+        }
         pooledWebView = null
+        pooledWebViewSourceKey = null
     }
 
     private fun initAuthorOtherWorksView() = authorWorksBinding.run {
