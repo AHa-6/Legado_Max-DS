@@ -319,7 +319,7 @@ class CodeEditActivity :
         menuSaveBtn = menu.findItem(R.id.menu_save).apply {
             isVisible = viewModel.writable
         }
-        menuDebugBtn = menu.findItem(R.id.menu_debug).apply {
+        menuDebugBtn = menu.findItem(R.id.menu_debug)?.apply {
             isVisible = viewModel.jsSourceUrl != null
         }
         return super.onCompatCreateOptionsMenu(menu)
