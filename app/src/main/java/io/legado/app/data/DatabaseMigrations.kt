@@ -22,7 +22,7 @@ object DatabaseMigrations {
             migration_39_40, migration_40_41, migration_41_42, migration_42_43,
             migration_95_96, migration_96_97, migration_97_98, migration_98_99,
             migration_99_100, migration_100_101,
-            migration_103_104, migration_104_105
+            migration_103_104, migration_104_105, migration_105_106
         )
     }
 
@@ -716,6 +716,23 @@ object DatabaseMigrations {
                     android.util.Log.e("DatabaseMigrations", "100→101: 添加 $column 列失败", e)
                 }
             }
+        }
+    }
+
+    /** 105 -> 106：仅重建登录入口视图，不更改书源数据、表结构或登录信息。 */
+    private val migration_105_106 = object : Migration(105, 106) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("DROP VIEW IF EXISTS `book_sources_part`")
+            db.execSQL(
+                """CREATE VIEW `book_sources_part` AS select bookSourceUrl, bookSourceName, bookSourceGroup, customOrder, enabled, enabledExplore,
+    ((loginUrl is not null and trim(loginUrl) <> '')
+        or ((mainJs is null or trim(mainJs) = '') and instr(ifnull(loginUi, ''), '"version":2') > 0)
+        or (mainJs is not null and trim(mainJs) <> '' and loginUi is not null and trim(loginUi) <> '' and trim(loginUi) <> '[]'))
+        hasLoginUrl,
+    lastUpdateTime, respondTime, weight,
+    (exploreUrl is not null and trim(exploreUrl) <> '') hasExploreUrl, eventListener, bookSourceType
+    from book_sources"""
+            )
         }
     }
 

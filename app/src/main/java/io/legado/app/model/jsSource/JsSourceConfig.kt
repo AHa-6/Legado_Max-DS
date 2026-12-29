@@ -2,15 +2,12 @@ package io.legado.app.model.jsSource
 
 import com.google.gson.JsonObject
 import com.script.ScriptBindings
-import com.script.buildScriptBindings
 import com.script.rhino.RhinoClassShutter
 import com.script.rhino.RhinoScriptEngine
 import io.legado.app.R
 import io.legado.app.constant.BookSourceType
 import io.legado.app.data.entities.BookSource
 import io.legado.app.exception.NoStackTraceException
-import io.legado.app.model.SharedJsScope
-import io.legado.app.model.login.LoginUiV2
 import io.legado.app.utils.GSON
 import kotlinx.coroutines.CancellationException
 import org.htmlunit.corejs.javascript.Function
@@ -74,11 +71,10 @@ object JsSourceConfig {
         externalJsLib: String?,
     ): BookSource {
         val scope = RhinoScriptEngine.getRuntimeScope(
-            buildScriptBindings { values ->
-                values[JsSourceLibraryReference.SUPPORT_BINDING] = JsSourceLibraryReference.VERSION
+            ScriptBindings().apply {
+                this[JsSourceLibraryReference.SUPPORT_BINDING] = JsSourceLibraryReference.VERSION
             },
         )
-        SharedJsScope.installCryptoJs(scope, coroutineContext)
         try {
             RhinoScriptEngine.eval(text, scope, coroutineContext)
         } catch (error: CancellationException) {
@@ -125,19 +121,19 @@ object JsSourceConfig {
         ) {
             throw NoStackTraceException(appCtx.getString(R.string.js_source_error_explore_function))
         }
-        // 登录界面 v2：脚本声明 loginUi(state)/loginAction(...) 时，落一个持久标记给界面判断
-        if (ScriptableObject.getProperty(scope, "loginUi") is Function) {
-            if (!source.loginUi.isNullOrBlank()) {
-                throw NoStackTraceException(
-                    appCtx.getString(R.string.js_source_error_config_invalid, "loginUi"),
-                )
+        // GEd520 版使用现有 RowUi 表单；单文件源不再自动启用函数式 v2。
+        if (!source.loginUi.isNullOrBlank() &&
+            ScriptableObject.getProperty(scope, "login") !is Function
+        ) {
+            throw NoStackTraceException(appCtx.getString(R.string.js_source_error_function_required, "login"))
+        }
+        val reviewFunctions = listOf("getReviewSummary", "getReviewDetail")
+        if (reviewFunctions.any { ScriptableObject.getProperty(scope, it) is Function }) {
+            reviewFunctions.forEach { name ->
+                if (ScriptableObject.getProperty(scope, name) !is Function) {
+                    throw NoStackTraceException(appCtx.getString(R.string.js_source_error_function_required, name))
+                }
             }
-            if (ScriptableObject.getProperty(scope, "loginAction") !is Function) {
-                throw NoStackTraceException(
-                    appCtx.getString(R.string.js_source_error_function_required, "loginAction"),
-                )
-            }
-            source.loginUi = LoginUiV2.MARKER
         }
         source.mainJs = text
         return source

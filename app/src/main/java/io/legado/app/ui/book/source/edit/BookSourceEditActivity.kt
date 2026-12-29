@@ -281,7 +281,7 @@ class BookSourceEditActivity :
      */
     override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
         menu.findItem(R.id.menu_login)?.isVisible =
-            !getSource().loginUrl.isNullOrBlank() || getSource().isLoginUiV2()
+            getSource().hasLogin()
         // 只有单文件 JS 书源才有可编辑的 mainJs 脚本
         menu.findItem(R.id.menu_edit_js)?.isVisible = !getSource().mainJs.isNullOrBlank()
         menu.findItem(R.id.menu_auto_complete)?.isChecked = viewModel.autoComplete

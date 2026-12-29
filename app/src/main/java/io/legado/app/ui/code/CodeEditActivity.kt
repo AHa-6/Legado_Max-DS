@@ -49,6 +49,7 @@ import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 
 /**
  * 代码编辑活动
@@ -218,11 +219,13 @@ class CodeEditActivity :
         lifecycleScope.launch {
             runCatching { JsSourceUpsert.save(script, sourceUrl) }
                 .onSuccess {
-                    viewModel.initialText = script
+                    viewModel.jsSourceUrl = it.bookSourceUrl
+                    viewModel.initialText = it.mainJs ?: script
                     setResult(RESULT_OK, Intent().putExtra("origin", it.bookSourceUrl))
                     super.finish()
                 }
                 .onFailure {
+                    if (it is CancellationException) throw it
                     toastOnUi(
                         getString(R.string.js_source_save_failed)
                             .format(it.localizedMessage.orEmpty())
@@ -245,12 +248,22 @@ class CodeEditActivity :
         lifecycleScope.launch {
             runCatching { JsSourceUpsert.save(script, sourceUrl) }
                 .onSuccess {
-                    viewModel.initialText = script
+                    viewModel.jsSourceUrl = it.bookSourceUrl
+                    viewModel.initialText = it.mainJs ?: script
+                    if (editor.text.toString() == script && viewModel.initialText != script) {
+                        val cursorIndex = editor.cursor.left
+                        editor.setText(viewModel.initialText)
+                        val position = editor.cursor.indexer.getCharPosition(
+                            cursorIndex.coerceAtMost(viewModel.initialText.length),
+                        )
+                        editor.setSelection(position.line, position.column)
+                    }
                     startActivity<BookSourceDebugActivity> {
                         putExtra("key", it.bookSourceUrl)
                     }
                 }
                 .onFailure {
+                    if (it is CancellationException) throw it
                     toastOnUi(
                         getString(R.string.js_source_save_failed)
                             .format(it.localizedMessage.orEmpty())

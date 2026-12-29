@@ -88,7 +88,7 @@ val appDb by lazy {
 }
 
 @Database(
-    version = 105,
+    version = 106,
     exportSchema = true,
     entities = [Book::class, BookGroup::class, BookSource::class, BookChapter::class,
         ReplaceRule::class, SearchBook::class, SearchKeyword::class, Cookie::class,
@@ -164,6 +164,7 @@ val appDb by lazy {
         // 用显式 Migration 而非 AutoMigration：仓库里没有 104.json，
         // AutoMigration 编译期必须读到两侧 schema，缺文件会直接失败。
         // 105：book_sources 新增 mainJs（单文件 JS 书源主脚本）并重建 book_sources_part 视图。
+        // 106：仅重建登录入口视图，识别单文件源的 RowUi 表单。
     ]
 )
 abstract class AppDatabase : RoomDatabase() {
