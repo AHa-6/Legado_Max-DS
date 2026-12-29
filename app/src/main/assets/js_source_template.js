@@ -25,7 +25,7 @@
  * enabled、customOrder 等用户态字段由应用维护。
  */
 const config = {
-  bookSourceUrl: "https://example.com", // 必填；主键，修改后视为新源
+  bookSourceUrl: "https://example.com", // 必填；主键，编辑现有源时修改会同步关联书籍
   bookSourceName: "示例JS源", // 必填
   bookSourceType: 0, // 0 文本，1 音频，2 图片，3 下载
   bookSourceGroup: "",

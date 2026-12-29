@@ -81,22 +81,27 @@ object JsSourceUpsert {
                 val old = openedSource ?: targetSource
                 val changed = prepareForSave(source, old)
                 if (!changed && old != null) return@withContext old
-                old?.let {
-                    if (it.bookSourceUrl != source.bookSourceUrl ||
-                        it.exploreUrl != source.exploreUrl
-                    ) {
-                        it.clearExploreKindsCache()
+                appDb.runInTransaction {
+                    old?.let {
+                        if (it.bookSourceUrl != source.bookSourceUrl ||
+                            it.exploreUrl != source.exploreUrl
+                        ) {
+                            it.clearExploreKindsCache()
+                        }
+                        if (it.jsLib != source.jsLib) SharedJsScope.remove(it.jsLib)
+                        if (it.bookSourceUrl != source.bookSourceUrl) {
+                            SourceHelp.deleteBookSource(it.bookSourceUrl)
+                            concurrentRecordMap.remove(it.bookSourceUrl)
+                        } else {
+                            appDb.bookSourceDao.delete(it)
+                            SourceConfig.removeSource(it.bookSourceUrl)
+                        }
                     }
-                    if (it.jsLib != source.jsLib) SharedJsScope.remove(it.jsLib)
-                    if (it.bookSourceUrl != source.bookSourceUrl) {
-                        SourceHelp.deleteBookSource(it.bookSourceUrl)
-                        concurrentRecordMap.remove(it.bookSourceUrl)
-                    } else {
-                        appDb.bookSourceDao.delete(it)
-                        SourceConfig.removeSource(it.bookSourceUrl)
+                    appDb.bookSourceDao.insert(source)
+                    if (old != null && old.bookSourceUrl != source.bookSourceUrl) {
+                        appDb.bookDao.updateOrigin(old.bookSourceUrl, source.bookSourceUrl)
                     }
                 }
-                appDb.bookSourceDao.insert(source)
                 concurrentRecordMap.remove(source.bookSourceUrl)
                 source
             }

@@ -130,9 +130,13 @@ class CacheQualityChecker(private val settings: CacheQualitySettings) {
             effectiveCharacterCount = count,
             tooShort = count <= settings.shortChapterThreshold,
             matches = rules.mapNotNull { (rule, regex) ->
-                regex.find(content)?.let {
-                    CacheQualityMatch(rule.pattern, it.value.take(MATCH_PREVIEW_LENGTH), rule.name)
-                }
+                val firstMatch = regex.find(content) ?: return@mapNotNull null
+                // 空匹配不能遮住同一规则后面的异常文字；片段截断也不能截掉唯一的有效命中。
+                val match = generateSequence(firstMatch) { it.next() }
+                    .firstOrNull { it.value.isNotBlank() } ?: firstMatch
+                val text = match.value
+                val preview = if (text.isBlank()) text else text.trimStart()
+                CacheQualityMatch(rule.pattern, preview.take(MATCH_PREVIEW_LENGTH), rule.name)
             },
         )
     }

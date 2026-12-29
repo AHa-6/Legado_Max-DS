@@ -62,7 +62,7 @@ internal fun ReadAloudSingleVoicePanel(
     onDismissUndo: () -> Unit,
     onRetry: () -> Unit,
 ) {
-    val editable = !castState.loading && !castState.busy && !castState.analyzing
+    val editable = !castState.loading && !castState.busy && !castState.analyzing && !castState.localAnalyzing
     val preview = rememberVoicePreviewHost()
     val engine = rememberPreviewEngine(castState.engineKey, castState.catalogGeneration)
     var query by rememberSaveable(castState.bookUrl, castState.engineKey) { mutableStateOf("") }
@@ -73,8 +73,8 @@ internal fun ReadAloudSingleVoicePanel(
         ).any { it.contains(query.trim(), ignoreCase = true) }) }
     }
     DisposableEffect(castState.bookUrl, castState.engineKey, castState.catalogGeneration) { onDispose { preview.stop() } }
-    LaunchedEffect(castState.busy, castState.analyzing) {
-        if (castState.busy || castState.analyzing) preview.stop()
+    LaunchedEffect(castState.busy, castState.analyzing, castState.localAnalyzing) {
+        if (castState.busy || castState.analyzing || castState.localAnalyzing) preview.stop()
     }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
         Text(stringResource(R.string.tts_single_voice_title), style = MaterialTheme.typography.titleMedium)
@@ -111,8 +111,18 @@ internal fun ReadAloudSingleVoicePanel(
             Text(stringResource(R.string.tts_single_voice_unsupported), style = MaterialTheme.typography.bodyMedium)
         } else if (castState.singleVoiceSupported) {
             // 显示真实有效声音；选择态仍使用覆盖 ID，不能误保存引擎默认值为本书覆盖。
-            Text(ttsPickerVoiceName(castState.effectiveSingleVoiceId, castState),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Surface(shape = composePanelShape(), color = MaterialTheme.colorScheme.secondaryContainer) {
+                Column(Modifier.fillMaxWidth().padding(AppDimens.panelSpacing),
+                    verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
+                    Text(stringResource(R.string.tts_picker_current_voice,
+                        ttsPickerVoiceName(castState.effectiveSingleVoiceId, castState)),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    Text(stringResource(R.string.tts_picker_voice_count, filtered.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer)
+                }
+            }
             TextButton(onClick = { preview.stop(); onSelect("") }, enabled = editable,
                 modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget)) {
                 RadioButton(selected = castState.singleVoiceId.isEmpty(), onClick = null, enabled = editable)

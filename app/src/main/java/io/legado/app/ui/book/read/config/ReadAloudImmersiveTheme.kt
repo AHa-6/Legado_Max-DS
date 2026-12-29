@@ -12,10 +12,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import io.legado.app.ui.book.info.rememberCoverSeedColor
 import io.legado.app.ui.book.info.tintedColorScheme
 
-/** 主播放器与听书抽屉共用的深色语义色；透明面叠在已模糊背景上，不是实时毛玻璃。 */
+/** 主播放器与听书窗口共用的封面语义色，跟随应用日夜主题。 */
 @Immutable
 internal data class ReadAloudImmersiveColors(
     val scheme: ColorScheme,
@@ -107,8 +108,8 @@ internal val LocalReadAloudImmersiveContext =
  * 独立显示抽屉时也可用 LocalReadAloudImmersiveContext.current?.bindBook(playerState)
  * 在 SideEffect 中补充，未提供书籍身份时真实路径与默认封面仍可用，无法推导 HTML 模板变量。
  *
- * 量化沿用现有小像素快照与 Material HCT，强制生成 dark 色板；亮封面只影响色相，
- * 不会把抽屉或正文表面变成浅色。排版和 shapes 保留 LegadoTheme 的现有注入。
+ * 量化沿用现有小像素快照与 Material HCT，按应用当前日夜主题生成色板；书页、按钮与声音窗口共用语义色。
+ * 排版和 shapes 保留 LegadoTheme 的现有注入。
  */
 @Composable
 internal fun ReadAloudImmersiveTheme(
@@ -136,7 +137,7 @@ internal fun ReadAloudImmersiveTheme(
         fallback = base.primary,
     )
     val scheme = remember(base, seed) {
-        tintedColorScheme(base, seed ?: base.primary, dark = true)
+        tintedColorScheme(base, seed ?: base.primary, dark = base.surface.luminance() < 0.5f)
     }
     val colors = remember(scheme) {
         ReadAloudImmersiveColors(

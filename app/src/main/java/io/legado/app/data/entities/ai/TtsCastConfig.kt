@@ -49,6 +49,13 @@ data class TtsCastSpeaker(
     }
 }
 
+/** 角色名称解析结果；共享别名必须显式保持歧义，不能按列表顺序选人。 */
+internal sealed interface TtsCastSpeakerMatch {
+    data class Unique(val speaker: TtsCastSpeaker) : TtsCastSpeakerMatch
+    data object Ambiguous : TtsCastSpeakerMatch
+    data object None : TtsCastSpeakerMatch
+}
+
 /**
  * 分角色配置（按书存）。
  *
@@ -92,18 +99,34 @@ data class TtsCastConfig(
     fun speaker(name: String): TtsCastSpeaker? = speakers.firstOrNull { it.name == name }
 
     /**
-     * 按名字或别名找角色。
+     * 统一角色名称解析：先精确匹配正名，再接受唯一别名；共享别名保持歧义。
      *
-     * 别名匹配放在最后：先精确匹配正名（高频且便宜），
-     * 再线性扫别名——角色数量是十几到几十，不值得建索引。
+     * 角色归属、名册合并和播放回放都必须通过这个顺序，避免靠列表顺序
+     * 把同一个别名静默分给错误角色。
      */
-    fun matchSpeaker(text: String): TtsCastSpeaker? {
-        if (text.isBlank()) return null
-        speakers.firstOrNull { it.name == text }?.let { return it }
-        return speakers.firstOrNull { speaker -> speaker.aliases.any { it == text } }
+    internal fun resolveSpeaker(text: String): TtsCastSpeakerMatch {
+        if (text.isBlank()) return TtsCastSpeakerMatch.None
+        speakers.firstOrNull { it.name == text }?.let { return TtsCastSpeakerMatch.Unique(it) }
+        val aliases = speakers.filter { text in it.aliases }.distinctBy { it.name }
+        return when (aliases.size) {
+            0 -> TtsCastSpeakerMatch.None
+            1 -> TtsCastSpeakerMatch.Unique(aliases.single())
+            else -> TtsCastSpeakerMatch.Ambiguous
+        }
     }
 
-    /** 某类型的兜底音色；全空时返回空串，由引擎默认音色接手。 */
+    /**
+     * 按名字或别名找角色。
+     *
+     * 别名只有在唯一归属时才可用于播放；共享别名返回 null，交给待核对流程，
+     * 不按角色列表顺序猜测。
+     */
+    fun matchSpeaker(text: String): TtsCastSpeaker? =
+        (resolveSpeaker(text) as? TtsCastSpeakerMatch.Unique)?.speaker
+
+    /**
+     * 某类型的兜底音色；全空时返回空串，由引擎默认音色接手。
+     */
     fun fallbackVoice(kind: TtsSpeakerKind): String = when (kind) {
         TtsSpeakerKind.NARRATOR -> narratorVoiceId
         TtsSpeakerKind.MALE -> maleVoiceId

@@ -59,9 +59,32 @@ data class TtsPickerSpeaker(
     val aliases: List<String> = immutableStrings(),
     val kind: TtsPickerSpeakerKind = TtsPickerSpeakerKind.UNKNOWN,
     val voiceId: String = "",
+    val kindManuallySet: Boolean = false,
 ) {
     val usesFallbackVoice: Boolean get() = voiceId.isBlank()
 }
+
+@Immutable
+data class TtsPickerSpeakerMergeProfile(
+    val name: String,
+    val aliases: List<String> = immutableStrings(),
+    val kind: TtsPickerSpeakerKind = TtsPickerSpeakerKind.UNKNOWN,
+    val voiceId: String = "",
+    val occurrenceCount: Int = 0,
+    val kindManuallySet: Boolean = false,
+)
+
+/** 一次角色合并的内存撤销凭据；书级修订不匹配时拒绝回写旧快照。 */
+@Immutable
+data class TtsPickerSpeakerMergeUndo(
+    val bookUrl: String,
+    val expectedRevision: Long,
+    val source: TtsPickerSpeakerMergeProfile,
+    val targetBefore: TtsPickerSpeakerMergeProfile,
+    val mergedTarget: TtsPickerSpeakerMergeProfile,
+    val sourceIndex: Int,
+    val targetIndex: Int,
+)
 
 data class TtsPickerCast(
     val enabled: Boolean = false,
@@ -71,12 +94,14 @@ data class TtsPickerCast(
     val femaleVoiceId: String = "",
     val unknownVoiceId: String = "",
     val analyzedChapters: List<Int> = emptyList(),
-    /** 仅内存的书级修订；任何后续 Store 保存都会使旧换声撤销失效。 */
+    /** 仅内存的书级修订；任何后续 Store 保存都会使旧换声或合并撤销失效。 */
     val revision: Long = 0L,
     /** 仅成功换声的返回值携带；普通读取和撤销成功不提供 redo。 */
     val voiceUndo: TtsPickerVoiceUndo? = null,
     /** 本快照实际引擎上的书级单人覆盖；空表示跟随该引擎默认。 */
     val singleVoiceId: String = "",
+    /** 仅成功角色合并的返回值携带；书级配置发生后续变化即失效。 */
+    val speakerMergeUndo: TtsPickerSpeakerMergeUndo? = null,
 ) {
     fun speaker(name: String): TtsPickerSpeaker? = speakers.firstOrNull { it.name == name }
 
@@ -91,6 +116,21 @@ data class TtsPickerCast(
         speaker.voiceId.takeIf { it.isNotBlank() } ?: fallbackVoice(speaker.kind)
 }
 
+/** 仅约束本书听书角色模型，不控制本地规则、配音或语音引擎。 */
+enum class TtsCastAiMode { OFF, MANUAL, AUTO }
+
+/** 页面只持有不透明的目标指纹和授权代次；配置模型不产生授权。 */
+data class TtsCastAiPermission(
+    val mode: TtsCastAiMode = TtsCastAiMode.OFF,
+    val targetId: String = "",
+    val grantId: String = "",
+) {
+    /** 自动识别额外要求本书处于多人模式；主动识别可以在配声之前使用。 */
+    fun allows(automatic: Boolean, enabled: Boolean): Boolean =
+        targetId.isNotBlank() && grantId.isNotBlank() && mode != TtsCastAiMode.OFF &&
+            (!automatic || (mode == TtsCastAiMode.AUTO && enabled))
+}
+
 data class TtsPickerCastSnapshot(
     val cast: TtsPickerCast = TtsPickerCast(),
     val kind: TtsPickerEngineKind = TtsPickerEngineKind.SYSTEM,
@@ -101,6 +141,7 @@ data class TtsPickerCastSnapshot(
     val singleVoiceId: String = "",
     val effectiveSingleVoiceId: String = "",
     val singleVoiceSupported: Boolean = false,
+    val aiPermission: TtsCastAiPermission = TtsCastAiPermission(),
 )
 
 /** 不透出分析器的 Entity；只带页面需要的结果和最新配置。 */
@@ -111,11 +152,27 @@ data class TtsPickerAnalysisResult(
     val complete: Boolean = true,
     val remainingLines: Int = 0,
     val superseded: Boolean = false,
+    val assignedLines: Int = resolvedLines,
+    val unknownLines: Int = 0,
+    val fromCache: Boolean = false,
 ) {
     val hasProgress: Boolean get() = addedSpeakers > 0 || resolvedLines > 0
 }
 
 data class TtsPickerAnalysis(val cast: TtsPickerCast, val result: TtsPickerAnalysisResult?)
+
+/** 本地规则识别的统计；不携带正文，也不改变 AI 分析完成标记。 */
+data class TtsPickerLocalAnalysisResult(
+    val recognizedSpeakers: Int,
+    val addedSpeakers: Int,
+    val dialogueCount: Int,
+    val attributedDialogueCount: Int,
+)
+
+data class TtsPickerLocalAnalysis(
+    val cast: TtsPickerCast,
+    val result: TtsPickerLocalAnalysisResult,
+)
 
 enum class TtsPickerVoiceUndoTarget { CAST, SINGLE }
 
@@ -147,6 +204,8 @@ data class TtsPickerVoiceUndo(
 /** 按书的配置命令；Repository 在现有 Store 的最新配置上应用，避免旧快照整包回写。 */
 sealed interface TtsPickerCastChange {
     data class EditSpeaker(val oldName: String?, val name: String, val aliases: List<String>) : TtsPickerCastChange
+    data class MergeSpeaker(val sourceName: String, val targetName: String) : TtsPickerCastChange
+    data class UndoSpeakerMerge(val receipt: TtsPickerSpeakerMergeUndo) : TtsPickerCastChange
     data class Enabled(val value: Boolean) : TtsPickerCastChange
     data class SpeakerVoice(val name: String, val voiceId: String) : TtsPickerCastChange
     data class FallbackVoice(val kind: TtsPickerSpeakerKind, val voiceId: String) : TtsPickerCastChange

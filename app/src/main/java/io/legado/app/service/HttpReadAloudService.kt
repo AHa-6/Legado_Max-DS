@@ -33,14 +33,20 @@ import io.legado.app.constant.PreferKey
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.ai.TtsCastAnalyzer
+import io.legado.app.help.ai.castAiPermissionKey
+import io.legado.app.help.ai.castAiPermissions
 import io.legado.app.help.ai.TtsCastAttributionStore
 import io.legado.app.help.ai.TtsCastChapterIdentity
+import io.legado.app.help.ai.TtsCastPlayUnit
 import io.legado.app.help.ai.TtsCastPlaybackPlanner
+import io.legado.app.help.config.AppConfig
 import io.legado.app.help.coroutine.Coroutine
 import io.legado.app.help.exoplayer.InputStreamDataSource
 import io.legado.app.help.http.okHttpClient
+import io.legado.app.help.tts.TtsCacheManager
 import io.legado.app.help.tts.TtsCacheParams
 import io.legado.app.help.tts.TtsCacheStore
+import io.legado.app.help.tts.TtsEngineStore
 import io.legado.app.help.tts.TtsEngineSetting
 import io.legado.app.help.tts.TtsScriptEngineClient
 import io.legado.app.help.tts.TtsSynthesisParams
@@ -52,6 +58,7 @@ import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.ui.book.read.page.entities.TextChapter
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.MD5Utils
+import io.legado.app.utils.getPrefBoolean
 import io.legado.app.utils.observeSharedPreferences
 import io.legado.app.utils.servicePendingIntent
 import io.legado.app.utils.toastOnUi
@@ -111,6 +118,7 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
 
     private val castState = HttpReadAloudCastState()
     private var castPreparationTask: Coroutine<*>? = null
+    private var castPermissionTask: Coroutine<*>? = null
     private var castAnalysisTask: Coroutine<*>? = null
     private var castBoundaryTask: Coroutine<*>? = null
     private var castQueue: HttpReadAloudCastQueue? = null
@@ -121,6 +129,16 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
     private var castAnalysisSnapshot: HttpReadAloudCastPreparation? = null
     private var lastActiveMediaId: String? = null
     private var lastCompletedMediaId: String? = null
+    private data class PreparedOpening(
+        val token: HttpReadAloudCastState.Token,
+        val catalogue: Long,
+        val snapshot: HttpReadAloudCastPreparation,
+        val file: File?,
+    )
+    private var opening: HttpReadAloudOpening<PreparedOpening>? = null
+    private var openingTask: Coroutine<*>? = null
+    private val rejectedFile = HttpReadAloudRejectedFile()
+    private var openingMediaId: String? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -129,10 +147,25 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
             // A roster merge writes the same pref as a manual edit. Resolve its revision on IO
             // before deciding whether the separately owned analysis has become obsolete.
             val bookUrl = currentSessionBook?.bookUrl
+            // 单独改权限不重建音频队列、丢弃已备首句或解除暂停。
+            if (bookUrl != null && key?.startsWith(PreferKey.ttsCastAiPermissionPrefix) == true &&
+                key == castAiPermissionKey(bookUrl)
+            ) {
+                (pendingCastSnapshot ?: castQueue?.snapshot)?.let { startCastAnalysis(castState.currentToken(), it) }
+                return@observeSharedPreferences
+            }
             val castKey = bookUrl?.let { PreferKey.ttsCastPrefix + it.hashCode() }
             val attributionChanged = castQueue?.snapshot?.identity?.let { identity ->
                 TtsCastAttributionStore.isRecordKey(key, identity)
             } == true
+            val queue = castQueue
+            val slot = opening
+            if (queue != null && slot != null && (key == PreferKey.readAloudByPage ||
+                    key == PreferKey.ttsCacheAutoPreload || key == PreferKey.ttsCachePreloadChapterCount ||
+                    TtsCastAttributionStore.isRecordKey(key, queue.snapshot.identity.copy(chapterIndex = slot.target)))
+            ) {
+                replaceOpening(queue)
+            }
             if (key == null || key == castKey || attributionChanged || key in setOf(
                     PreferKey.aiProviders, PreferKey.aiCastingModel, PreferKey.ttsEngine,
                     PreferKey.ttsSpeechRate, PreferKey.ttsFollowSys, PreferKey.streamReadAloudAudio,
@@ -179,6 +212,7 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
             httpTts = ReadAloud.httpTTS?.copy(),
             readAloudByPage = readAloudByPage,
             nextChapter = getPreparedNextTextChapter(),
+            traceSession = traceSession,
         )
     }
 
@@ -196,6 +230,8 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
     /** A settings refresh preserves the sounding queue, but rejects late preparation callbacks. */
     private fun refreshCastSnapshot(cancelAnalysis: Boolean) {
         val token = castState.settingsChanged() ?: return
+        castQueue?.let { replaceOpening(it) }
+        if (chapterAlreadyFinished) return
         val request = captureCastRequest() ?: return
         castPreparationTask?.cancel()
         castBoundaryTask?.cancel()
@@ -214,10 +250,23 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
         cursor: HttpReadAloudCastCursor,
     ) {
         castPreparationTask?.cancel()
+        traceReadAloud(
+            ReadAloudTraceEvent.QUEUE_SNAPSHOT_START,
+            chapterIndex = request.chapter.chapter.index,
+            paragraphIndex = cursor.paragraphIndex,
+            characterOffset = cursor.characterOffset,
+        )
         val task = execute(start = CoroutineStart.LAZY) {
             HttpReadAloudCastPreparation.loadCastSnapshot(request, cursor).withBookVoice()
         }.onSuccess { snapshot ->
             if (!castState.accepts(token) || !isCurrentRequest(request)) return@onSuccess
+            traceReadAloud(
+                ReadAloudTraceEvent.QUEUE_SNAPSHOT_READY,
+                chapterIndex = request.chapter.chapter.index,
+                paragraphIndex = cursor.paragraphIndex,
+                characterOffset = cursor.characterOffset,
+                itemCount = snapshot.plan.units.size,
+            )
             castPreparationTask = null
             val queue = castQueue
             if (queue == null) {
@@ -230,11 +279,15 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
                     pendingCastToken = token
                 }
             }
-            val analyzing = castAnalysisSnapshot
-            if (analyzing != null && !analyzing.isAnalysisCompatible(snapshot)) cancelCastAnalysis()
             startCastAnalysis(token, snapshot)
         }.onError {
             if (castState.accepts(token) && isCurrentRequest(request)) {
+                traceReadAloud(
+                    ReadAloudTraceEvent.QUEUE_SNAPSHOT_FAILED,
+                    chapterIndex = request.chapter.chapter.index,
+                    paragraphIndex = cursor.paragraphIndex,
+                    characterOffset = cursor.characterOffset,
+                )
                 castPreparationTask = null
                 AppLog.put("AppTag.HttpReadAloudService: 朗读配置准备失败")
                 if (castQueue == null) {
@@ -248,17 +301,51 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
     }
 
     private fun cancelCastAnalysis() {
+        castPermissionTask?.cancel()
+        castPermissionTask = null
         castAnalysisTask?.cancel()
         castAnalysisTask = null
         castAnalysisSnapshot = null
     }
 
-    /** One model attempt per input/revision in a session; no automatic retry after partial failure. */
+    /** 正式接管后才读取当前授权，预热期间的旧选择不能决定新章能否请求。 */
     private fun startCastAnalysis(
         token: HttpReadAloudCastState.Token,
         snapshot: HttpReadAloudCastPreparation,
     ) {
-        if (!snapshot.analysisReady || !castState.accepts(token)) return
+        val request = snapshot.request
+        if (!castState.accepts(token) || !isCurrentRequest(request) || chapterAlreadyFinished) return
+        if (!snapshot.config.enabled) {
+            cancelCastAnalysis()
+            return
+        }
+        castPermissionTask?.cancel()
+        val task = execute(start = CoroutineStart.LAZY) {
+            val permission = castAiPermissions.snapshot(request.book.bookUrl)
+            if (permission.allows(automatic = true, enabled = snapshot.config.enabled)) {
+                snapshot.copy(aiPermission = permission)
+            } else null
+        }.onSuccess { current ->
+            if (!castState.accepts(token) || !isCurrentRequest(request) || chapterAlreadyFinished) return@onSuccess
+            castPermissionTask = null
+            if (current == null) {
+                cancelCastAnalysis()
+                return@onSuccess
+            }
+            if (castAnalysisSnapshot?.isAnalysisCompatible(current) == false) cancelCastAnalysis()
+            runCastAnalysis(token, current)
+        }.onError {
+            if (castState.accepts(token) && isCurrentRequest(request)) cancelCastAnalysis()
+        }
+        castPermissionTask = task
+        task.start()
+    }
+
+    /** One model attempt per input/revision in a session; no automatic retry after partial failure. */
+    private fun runCastAnalysis(
+        token: HttpReadAloudCastState.Token,
+        snapshot: HttpReadAloudCastPreparation,
+    ) {
         if (analysisAttempt == AnalysisAttempt(snapshot.identity, snapshot.manualRevision)) return
         cancelCastAnalysis()
         analysisAttempt = AnalysisAttempt(snapshot.identity, snapshot.manualRevision)
@@ -272,6 +359,8 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
                     chapterIndex = request.chapter.chapter.index,
                     chapterTitle = request.chapter.title,
                     ref = snapshot.modelRef,
+                    permission = snapshot.aiPermission,
+                    automatic = true,
                     sourceIdentity = request.sourceIdentity,
                 )
             } catch (error: CancellationException) {
@@ -282,6 +371,7 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
             }
             // Complete cache hits and partial successes both deserve a fresh local read.
             HttpReadAloudCastPreparation.loadCastSnapshot(request, HttpReadAloudCastCursor(0, 0)).withBookVoice()
+                .copy(aiPermission = castAiPermissions.snapshot(request.book.bookUrl))
         }.onSuccess { fresh ->
             if (!castState.acceptsSession(token.session) || !isCurrentRequest(request) ||
                 castAnalysisSnapshot !== snapshot) return@onSuccess
@@ -305,11 +395,20 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
         token: HttpReadAloudCastState.Token,
         snapshot: HttpReadAloudCastPreparation,
         cursor: HttpReadAloudCastCursor,
+        openingFile: File? = null,
     ) {
         if (!castState.accepts(token) || !isCurrentRequest(snapshot.request)) return
+        discardOpening()
         // Invalidate old producer/callback identities before stop/clear can dispatch player events.
         val queue = HttpReadAloudCastQueue(token, castState.newQueue(), snapshot, cursor)
         castQueue = queue
+        traceReadAloud(
+            ReadAloudTraceEvent.QUEUE_REBUILT,
+            chapterIndex = snapshot.request.chapter.chapter.index,
+            paragraphIndex = cursor.paragraphIndex,
+            characterOffset = cursor.characterOffset,
+            itemCount = snapshot.plan.units.size,
+        )
         downloadTask?.cancel()
         streamSessionJob?.cancel()
         streamSessionJob = null
@@ -318,14 +417,29 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
         lastCompletedMediaId = null
         pendingCastSnapshot = null
         pendingCastToken = null
-        exoPlayer.stop()
-        exoPlayer.clearMediaItems()
+        if (openingFile == null) {
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+        }
         exoPlayer.setPlaybackSpeed(snapshot.playbackSpeed)
         nowSpeak = cursor.paragraphIndex
         paragraphStartPos = cursor.characterOffset
         readAloudNumber = snapshot.request.chapter.getParagraphs(snapshot.request.readAloudByPage)
             .getOrNull(nowSpeak)?.chapterPosition ?: readAloudNumber
-        if (snapshot.streamAudio) downloadAndPlayAudiosStream(queue) else downloadAndPlayAudios(queue)
+        openingMediaId = null
+        if (openingFile != null) {
+            try {
+                enqueueOpening(queue, openingFile)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: IllegalStateException) {
+                pauseAfterPlaybackError(queue, "opening enqueue failed", first = true)
+                return
+            }
+        }
+        if (!isCurrentQueue(queue)) return
+        if (snapshot.streamAudio) downloadAndPlayAudiosStream(queue)
+        else downloadAndPlayAudios(queue, skipOpening = openingFile != null)
     }
 
     /** Pause only at the next item's raw start, then replace the remaining queue on IO readiness. */
@@ -361,6 +475,9 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
 
     override fun playStop() {
         castState.stop()
+        discardOpening()
+        openingMediaId = null
+        showOpeningNotice(null)
         castPreparationTask?.cancel()
         castPreparationTask = null
         cancelCastAnalysis()
@@ -396,7 +513,15 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
     private fun completeMediaItem(queue: HttpReadAloudCastQueue, mediaId: String?) {
         if (!isCurrentQueue(queue) || mediaId == null || queue.originalId(mediaId) == null ||
             lastCompletedMediaId == mediaId) return
+        traceReadAloud(
+            ReadAloudTraceEvent.MEDIA_COMPLETED,
+            chapterIndex = queue.snapshot.request.chapter.chapter.index,
+            paragraphIndex = queue.paragraph(mediaId),
+            characterOffset = queue.cursorFor(mediaId)?.characterOffset,
+            textLength = queue.unit(mediaId)?.textLength,
+        )
         lastCompletedMediaId = mediaId
+        if (openingMediaId == mediaId) openingMediaId = null
         updateNextPos(queue, mediaId)
     }
 
@@ -418,15 +543,213 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
         upTtsProgress(readAloudNumber)
         if (index < queue.snapshot.request.paragraphs.lastIndex) {
             nowSpeak = index + 1
+        } else if (unit != null && !queue.snapshot.streamAudio) {
+            if (isCurrentQueue(queue) && unit === queue.snapshot.plan.units.last()) finishCastChapter(queue)
         } else {
-            // Includes the chapter-timer/stopSelf case where Base does not change chapter at all.
-            playStop()
             nextChapter()
         }
     }
 
+    /** Only the final, actually selected file can arm the next opening. Nothing is queued yet. */
+    private fun armOpening(queue: HttpReadAloudCastQueue, mediaId: String) {
+        val snapshot = queue.snapshot
+        if (snapshot.streamAudio || snapshot.plan.isEmpty || !isCurrentQueue(queue) ||
+            queue.originalId(mediaId) != snapshot.plan.units.last().mediaId || opening != null
+        ) return
+        val target = snapshot.identity.chapterIndex + 1
+        if (target >= activeChapterSize || chapterCount == 1) return
+        opening = HttpReadAloudOpening(target)
+        driveOpening(queue)
+    }
+
+    protected override val chapterAlreadyFinished: Boolean get() = opening?.finished == true
+
+    private fun discardOpening() {
+        opening?.cancel()
+        opening = null
+        openingTask?.cancel()
+        openingTask = null
+    }
+
+    /** Changing the voice or B's attribution cannot un-finish A or charge its timer again. */
+    private fun replaceOpening(queue: HttpReadAloudCastQueue) {
+        val previous = opening ?: return
+        discardOpening()
+        if (!isCurrentQueue(queue) || (!previous.finished && chapterCount == 1)) return
+        opening = HttpReadAloudOpening<PreparedOpening>(previous.target).also {
+            if (previous.finished) it.finish(previous.target)
+        }
+        driveOpening(queue)
+    }
+
+    override fun onChapterTimerChanged() {
+        val queue = castQueue ?: return
+        if (chapterAlreadyFinished) return
+        if (chapterCount == 1) discardOpening()
+        else lastActiveMediaId?.let { armOpening(queue, it) }
+    }
+
+    override fun onNextTextChapterLoaded(ready: Boolean) {
+        val queue = castQueue ?: return
+        if (opening == null || !isCurrentQueue(queue)) return
+        if (ready || getPreparedNextTextChapter() != null) driveOpening(queue)
+        else if (chapterAlreadyFinished) failOpening(queue)
+    }
+
+    private fun finishCastChapter(queue: HttpReadAloudCastQueue) {
+        val target = queue.snapshot.identity.chapterIndex + 1
+        val slot = opening ?: HttpReadAloudOpening<PreparedOpening>(target).also { opening = it }
+        if (!slot.finish(target) || !consumeChapterTimer()) return
+        if (target >= activeChapterSize) {
+            stopReadAloud()
+            return
+        }
+        castPreparationTask?.cancel()
+        castPreparationTask = null
+        castBoundaryTask?.cancel()
+        castBoundaryTask = null
+        cancelCastAnalysis()
+        pendingCastSnapshot = null
+        pendingCastToken = null
+        traceReadAloud(ReadAloudTraceEvent.CHAPTER_SWITCH_START, target)
+        driveOpening(queue)
+    }
+
+    private fun waitForOpening(target: Int, event: ReadAloudTraceEvent, notice: Int) {
+        traceReadAloud(event, target, 0, 0)
+        showOpeningNotice(notice)
+    }
+
+    /** Main owns the slot. Only an actual failure after the end of A can pause playback. */
+    private fun failOpening(queue: HttpReadAloudCastQueue) {
+        val slot = opening ?: return
+        if (!isCurrentQueue(queue)) return
+        traceReadAloud(ReadAloudTraceEvent.OPENING_FAILED, slot.target, 0, 0)
+        if (!slot.finished) return
+        if (!pause) pauseReadAloud()
+        showOpeningNotice(R.string.tts_opening_retry)
+        toastOnUi(R.string.tts_opening_retry)
+    }
+
+    private fun driveOpening(queue: HttpReadAloudCastQueue) {
+        val slot = opening ?: return
+        if (pause || !isCurrentQueue(queue) || (!slot.finished && chapterCount == 1)) return
+        if (slot.ready) {
+            val prepared = slot.take(paused = pause) ?: return
+            val request = prepared.snapshot.request
+            if (!castState.accepts(prepared.token) || prepared.catalogue != TtsEngineStore.catalogueGeneration ||
+                request.book.bookUrl != currentSessionBook?.bookUrl || request.sourceIdentity != currentSessionBook?.origin ||
+                request.chapter !== getPreparedNextTextChapter() || request.httpTts != ReadAloud.httpTTS ||
+                request.readAloudByPage != getPrefBoolean(PreferKey.readAloudByPage)
+            ) {
+                replaceOpening(queue)
+                return
+            }
+            if (!adoptNextChapter(request.chapter, request.paragraphs, request.readAloudByPage)) {
+                discardOpening()
+                opening = HttpReadAloudOpening<PreparedOpening>(slot.target).also { it.finish(slot.target) }
+                failOpening(queue)
+                return
+            }
+            opening = null
+            waitForOpening(slot.target, ReadAloudTraceEvent.WAIT_PLAYER, R.string.tts_opening_player)
+            startPreparedQueue(prepared.token, prepared.snapshot, HttpReadAloudCastCursor(0, 0), prepared.file)
+            startCastAnalysis(prepared.token, prepared.snapshot)
+            return
+        }
+        val chapter = getPreparedNextTextChapter()
+        if (chapter == null) {
+            if (slot.finished) waitForOpening(slot.target, ReadAloudTraceEvent.WAIT_TEXT, R.string.tts_opening_text)
+            requestNextTextChapter()
+            return
+        }
+        if (slot.finished) waitForOpening(slot.target, ReadAloudTraceEvent.WAIT_AUDIO, R.string.tts_opening_audio)
+        if (openingTask != null) return
+        val book = currentSessionBook ?: return
+        if (chapter.chapter.bookUrl != book.bookUrl || chapter.chapter.index != slot.target || !chapter.isCompleted) {
+            failOpening(queue)
+            return
+        }
+        val token = castState.currentToken()
+        val catalogue = TtsEngineStore.catalogueGeneration
+        val byPage = getPrefBoolean(PreferKey.readAloudByPage)
+        val nextBook = book.copy(
+            durChapterIndex = slot.target, durChapterPos = 0, durChapterTitle = chapter.title,
+            readConfig = book.readConfig?.copy(),
+        )
+        val http = ReadAloud.httpTTS?.copy()
+        val session = traceSession
+        fun current() = opening === slot && castState.accepts(token) && isCurrentQueue(queue)
+        traceReadAloud(ReadAloudTraceEvent.QUEUE_SNAPSHOT_START, slot.target, 0, 0)
+        val task = execute(start = CoroutineStart.LAZY) {
+            val paragraphs = readAloudParagraphs(chapter, byPage)
+            if (paragraphs.isEmpty() || chapter.getPage(0) == null || chapter.getParagraphs(byPage).isEmpty()) {
+                throw IOException("下一章无可用朗读位置")
+            }
+            val request = HttpReadAloudCastRequest(
+                book = nextBook, chapter = chapter, paragraphs = paragraphs, sourceIdentity = nextBook.origin,
+                httpTts = http, readAloudByPage = byPage, nextChapter = null, traceSession = session,
+            )
+            val snapshot = HttpReadAloudCastPreparation.loadCastSnapshot(request, HttpReadAloudCastCursor(0, 0))
+                .withBookVoice()
+            val unit = snapshot.plan.units.firstOrNull()
+            traceReadAloud(ReadAloudTraceEvent.QUEUE_SNAPSHOT_READY, slot.target, 0, 0,
+                itemCount = snapshot.plan.units.size, expectedSession = session)
+            // Mode changes during the wait still enter B at zero, through the normal producer.
+            if (snapshot.streamAudio || unit == null) return@execute PreparedOpening(token, catalogue, snapshot, null)
+            val file = downloadTaskActiveLock.withLock {
+                prepareCastFile(snapshot, unit) {
+                    withContext(Main) {
+                        if (!current()) throw CancellationException("朗读交接已作废")
+                        !pause && slot.maySynthesize(
+                            AppConfig.ttsCacheAutoPreload && AppConfig.ttsCachePreloadChapterCount > 1,
+                            TtsCacheManager.cacheBusy,
+                        )
+                    }
+                }
+            } ?: return@execute null
+            PreparedOpening(token, catalogue, snapshot, file)
+        }.onSuccess { prepared ->
+            if (!current()) return@onSuccess
+            openingTask = null
+            if (prepared == null) {
+                // A cache-only miss can race the completion of A. Retry as foreground work once.
+                if (slot.finished) driveOpening(queue)
+                return@onSuccess
+            }
+            if (slot.offer(prepared.snapshot.identity.chapterIndex, prepared)) {
+                if (prepared.file != null) traceReadAloud(ReadAloudTraceEvent.OPENING_PREPARED, slot.target, 0, 0)
+                driveOpening(queue)
+            }
+        }.onError {
+            if (!current()) return@onError
+            openingTask = null
+            failOpening(queue)
+        }
+        openingTask = task
+        task.start()
+    }
+
+    /** Append only after A's end. Seek once, then drop played history without stopping Media3. */
+    private fun enqueueOpening(queue: HttpReadAloudCastQueue, file: File) {
+        val first = queue.snapshot.plan.units.first()
+        val index = exoPlayer.mediaItemCount
+        openingMediaId = queue.mediaId(first.mediaId)
+        exoPlayer.addMediaItem(castMediaItem(queue, first, file))
+        exoPlayer.seekTo(index, 0L)
+        if (index > 0) exoPlayer.removeMediaItems(0, index)
+        if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.playbackState == Player.STATE_ENDED) {
+            exoPlayer.prepare()
+        }
+        if (!pause && isCurrentQueue(queue)) exoPlayer.play()
+    }
+
     /** Explicit mode changes retain the existing restart-from-current-paragraph interaction. */
     override fun onTtsCastModeChanged(enabled: Boolean) {
+        if (chapterAlreadyFinished) {
+            castQueue?.let { replaceOpening(it) }
+            return
+        }
         val chapter = textChapter ?: return
         if (contentList.isEmpty()) return
         val wasPaused = pause
@@ -462,13 +785,13 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
         }
     }
 
-    private fun downloadAndPlayAudios(queue: HttpReadAloudCastQueue) {
+    private fun downloadAndPlayAudios(queue: HttpReadAloudCastQueue, skipOpening: Boolean) {
         val snapshot = queue.snapshot
         val task = execute(start = CoroutineStart.LAZY) {
             downloadTaskActiveLock.withLock {
                 currentCoroutineContext().ensureActive()
                 if (!snapshot.plan.isEmpty) {
-                    appendCastMediaItems(queue)
+                    appendCastMediaItems(queue, skipOpening)
                     return@withLock
                 }
                 snapshot.request.paragraphs.forEachIndexed { index, content ->
@@ -482,7 +805,13 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
                         createSilentSound(fileName)
                     } else if (!hasSpeakFile(fileName)) {
                         createSpeakFile(fileName, getSpeakStream(snapshot, speakText))
+                    } else {
+                        traceAudio(ReadAloudTraceEvent.TEMP_CACHE_HIT, snapshot, snapshot.request.chapter.chapter,
+                            speakText.length, null)
                     }
+                    traceReadAloud(ReadAloudTraceEvent.AUDIO_READY, snapshot.identity.chapterIndex, index, offset,
+                        speakText.length, byteCount = getSpeakFileAsMd5(fileName).length(),
+                        expectedSession = snapshot.request.traceSession)
                     val mediaItem = MediaItem.Builder().setUri(Uri.fromFile(getSpeakFileAsMd5(fileName)))
                         .setMediaId(queue.mediaId("paragraph:$index")).build()
                     appendToCurrentQueue(queue) { exoPlayer.addMediaItem(mediaItem) }
@@ -496,21 +825,107 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
         task.start()
     }
 
-    /** The planner has already clipped raw coordinates and applied the speech filter exactly once. */
-    private suspend fun appendCastMediaItems(queue: HttpReadAloudCastQueue) {
-        val snapshot = queue.snapshot
-        snapshot.plan.units.forEach { unit ->
-            currentCoroutineContext().ensureActive()
-            val speakText = unit.speakText
-            val voiceId = TtsCastPlaybackPlanner.voiceFor(unit, snapshot.config)
-            val fileName = md5CastSpeakFileName(snapshot, unit.mediaId, voiceId, speakText)
-            if (speakText.isEmpty()) {
-                createSilentSound(fileName)
-            } else if (!hasSpeakFile(fileName)) {
-                createSpeakFile(fileName, getSpeakStream(snapshot, speakText, voiceId))
+    private fun traceAudio(
+        event: ReadAloudTraceEvent,
+        snapshot: HttpReadAloudCastPreparation,
+        chapter: BookChapter,
+        length: Int,
+        voice: String?,
+        unit: TtsCastPlayUnit? = null,
+        bytes: Long? = null,
+    ) {
+        traceReadAloud(
+            event, chapter.index, unit?.paragraphIndex, unit?.charStartInParagraph,
+            textLength = length, byteCount = bytes, expectedSession = snapshot.request.traceSession,
+            engineCode = snapshot.engineKind.ordinal,
+            voiceRef = (voice?.takeIf { it.isNotBlank() } ?: snapshot.defaultVoice?.id).hashCode(),
+        )
+    }
+
+    /** An opening uses the same filtering, voice and file key as normal cast playback. */
+    private suspend fun prepareCastFile(
+        snapshot: HttpReadAloudCastPreparation,
+        unit: TtsCastPlayUnit,
+        openingRequest: (suspend () -> Boolean)? = null,
+    ): File? {
+        currentCoroutineContext().ensureActive()
+        val chapter = snapshot.request.chapter.chapter
+        val text = unit.speakText
+        val voice = TtsCastPlaybackPlanner.voiceFor(unit, snapshot.config)
+        val name = md5CastSpeakFileName(snapshot, unit.mediaId, voice, text)
+        val file = getSpeakFileAsMd5(name)
+        val rejected = rejectedFile.matches(file.name)
+        val synthesis = snapshot.frozenSynthesis()
+        suspend fun fetch(): Boolean = TtsCacheManager.withSpeechPermit(TtsCacheManager.speechLimit(synthesis)) {
+            if (openingRequest != null && !openingRequest()) return@withSpeechPermit false
+            createSpeakFile(name, getSpeakStream(snapshot, text, voice, unit = unit, skipCache = rejected))
+            true
+        }
+        if (text.isEmpty()) {
+            createSilentSound(name)
+        } else if (!rejected && hasSpeakFile(name)) {
+            traceAudio(ReadAloudTraceEvent.TEMP_CACHE_HIT, snapshot, chapter, text.length, voice, unit)
+            if (openingRequest != null && AppConfig.ttsCacheAutoPreload) {
+                val key = synthesis.unitKey(chapter, text, voice)
+                val cached = TtsCacheStore.unitFile(snapshot.request.book, key)
+                TtsCacheManager.withOpeningFile(cached) { cacheOpeningIfEnabled(snapshot, file, cached, key) }
             }
-            val mediaItem = MediaItem.Builder().setUri(Uri.fromFile(getSpeakFileAsMd5(fileName)))
-                .setMediaId(queue.mediaId(unit.mediaId)).build()
+        } else if (openingRequest != null) {
+            val book = snapshot.request.book
+            val key = synthesis.unitKey(chapter, text, voice)
+            val cached = TtsCacheStore.unitFile(book, key)
+            val prepared = TtsCacheManager.withOpeningFile(cached) {
+                if (!rejected && cached.isFile && cached.length() > 0L) {
+                    traceAudio(ReadAloudTraceEvent.SPEECH_CACHE_HIT, snapshot, chapter, text.length, voice,
+                        unit, cached.length())
+                    createSpeakFile(name, cached.inputStream())
+                    return@withOpeningFile true
+                }
+                if (!openingRequest() || !fetch()) {
+                    traceAudio(ReadAloudTraceEvent.SPEECH_CACHE_MISS, snapshot, chapter, text.length, voice, unit)
+                    return@withOpeningFile false
+                }
+                cacheOpeningIfEnabled(snapshot, file, cached, key)
+                true
+            }
+            if (!prepared) return null
+        } else {
+            fetch()
+        }
+        currentCoroutineContext().ensureActive()
+        traceAudio(ReadAloudTraceEvent.AUDIO_READY, snapshot, chapter, text.length, voice, unit, file.length())
+        return file
+    }
+
+    /** Avoid charging for B1 again when B becomes the current automatic batch. IO only. */
+    private suspend fun cacheOpeningIfEnabled(
+        snapshot: HttpReadAloudCastPreparation,
+        file: File,
+        cached: File,
+        key: TtsCacheStore.UnitKey,
+    ) {
+        if (!AppConfig.ttsCacheAutoPreload || cached.exists()) return
+        val temp = File(cached.parentFile, "${cached.name}.opening.tmp")
+        try {
+            currentCoroutineContext().ensureActive()
+            file.copyTo(temp, overwrite = true)
+            currentCoroutineContext().ensureActive()
+            if (key.engineKey == TtsCacheParams.engineKey(snapshot.request.book)) TtsCacheStore.commit(temp, cached)
+        } catch (_: IOException) {
+            // Failure of the optional copy must not invalidate an already playable file.
+        } finally {
+            temp.delete()
+        }
+    }
+
+    private fun castMediaItem(queue: HttpReadAloudCastQueue, unit: TtsCastPlayUnit, file: File): MediaItem =
+        MediaItem.Builder().setUri(Uri.fromFile(file)).setMediaId(queue.mediaId(unit.mediaId)).build()
+
+    private suspend fun appendCastMediaItems(queue: HttpReadAloudCastQueue, skipOpening: Boolean) {
+        queue.snapshot.plan.units.forEachIndexed { index, unit ->
+            if (skipOpening && index == 0) return@forEachIndexed
+            val file = checkNotNull(prepareCastFile(queue.snapshot, unit))
+            val mediaItem = castMediaItem(queue, unit, file)
             appendToCurrentQueue(queue) { exoPlayer.addMediaItem(mediaItem) }
         }
     }
@@ -711,6 +1126,14 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
         }
         return CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(upstreamFactory)
             .setCacheWriteDataSinkFactory(cacheDataSinkFactory)
+            .setEventListener(object : CacheDataSource.EventListener {
+                override fun onCachedBytesRead(cacheSizeBytes: Long, cachedBytesRead: Long) {
+                    if (cachedBytesRead > 0L) traceAudio(ReadAloudTraceEvent.MEDIA_CACHE_HIT, snapshot,
+                        chapter, speakText.length, speakVoice, bytes = cachedBytesRead)
+                }
+
+                override fun onCacheIgnored(reason: Int) = Unit
+            })
     }
 
     private fun createDownloader(factory: CacheDataSource.Factory, fileName: String): Downloader {
@@ -731,11 +1154,20 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
         speakText: String,
         speakVoice: String? = null,
         chapter: BookChapter = snapshot.request.chapter.chapter,
+        unit: TtsCastPlayUnit? = null,
+        skipCache: Boolean = false,
     ): InputStream {
         currentCoroutineContext().ensureActive()
         val key = snapshot.frozenSynthesis().unitKey(chapter, speakText, speakVoice)
         val cached = TtsCacheStore.unitFile(snapshot.request.book, key)
-        if (cached.isFile && cached.length() > 0L) return cached.inputStream()
+        if (!skipCache && cached.isFile && cached.length() > 0L) {
+            traceAudio(ReadAloudTraceEvent.SPEECH_CACHE_HIT, snapshot, chapter, speakText.length, speakVoice,
+                unit, cached.length())
+            return cached.inputStream()
+        }
+        traceAudio(if (skipCache) ReadAloudTraceEvent.SPEECH_CACHE_BYPASS else ReadAloudTraceEvent.SPEECH_CACHE_MISS,
+            snapshot, chapter, speakText.length, speakVoice, unit)
+        traceAudio(ReadAloudTraceEvent.SYNTHESIS_START, snapshot, chapter, speakText.length, speakVoice, unit)
         when (snapshot.engineKind) {
             TtsCacheParams.Kind.BUILTIN -> return getBuiltinEngineStream(snapshot, speakText, speakVoice)
             TtsCacheParams.Kind.SCRIPT -> return getImportedEngineStream(snapshot, speakText, speakVoice)
@@ -939,6 +1371,7 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
                 }
             }
             currentCoroutineContext().ensureActive()
+            if (temporary.length() == 0L) throw IOException("朗读音频为空")
             if (!temporary.renameTo(target)) throw IOException("提交朗读音频缓存失败")
         } finally {
             temporary.delete()
@@ -961,13 +1394,24 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
     }
 
     /** Main-only: retain the unfinished raw cursor and invalidate every producer before retry. */
-    private fun pauseAfterPlaybackError(queue: HttpReadAloudCastQueue, reason: String) {
+    private fun pauseAfterPlaybackError(queue: HttpReadAloudCastQueue, reason: String, first: Boolean = false) {
         if (!isCurrentQueue(queue)) return
+        traceReadAloud(
+            ReadAloudTraceEvent.PLAYBACK_FAILED,
+            chapterIndex = queue.snapshot.request.chapter.chapter.index,
+            paragraphIndex = nowSpeak,
+            characterOffset = paragraphStartPos,
+        )
         pageChanged = true
         pauseReadAloud()
         playStop()
         AppLog.put("AppTag.HttpReadAloudService: $reason")
-        toastOnUi(R.string.tts_playback_failed)
+        if (first) {
+            showOpeningNotice(R.string.tts_opening_retry)
+            toastOnUi(R.string.tts_opening_retry)
+        } else {
+            toastOnUi(R.string.tts_playback_failed)
+        }
     }
 
     override fun pauseReadAloud(abandonFocus: Boolean) {
@@ -978,11 +1422,17 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
 
     override fun resumeReadAloud() {
         super.resumeReadAloud()
+        if ((opening != null || openingMediaId != null) && !requestFocus()) return
+        if (chapterAlreadyFinished) {
+            castQueue?.let { driveOpening(it) }
+            return
+        }
         if (pageChanged) {
             play()
         } else if (castBoundaryTask?.isCompleted != false) {
             exoPlayer.play()
             upPlayPos()
+            castQueue?.let { driveOpening(it) }
         }
     }
 
@@ -1016,7 +1466,22 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
-        if (isPlaying) upPlayPos() else playIndexJob?.cancel()
+        if (isPlaying) {
+            val queue = castQueue
+            if (queue != null && isCurrentQueue(queue)) {
+                val mediaId = exoPlayer.currentMediaItem?.mediaId
+                if (queue.originalId(mediaId) == null || !exoPlayer.isPlaying || chapterAlreadyFinished) return
+                exoPlayer.currentMediaItem?.localConfiguration?.uri?.lastPathSegment?.let(rejectedFile::started)
+                showOpeningNotice(null)
+                traceReadAloud(
+                    ReadAloudTraceEvent.PLAYER_STARTED,
+                    chapterIndex = queue.snapshot.request.chapter.chapter.index,
+                    paragraphIndex = queue.paragraph(mediaId),
+                    characterOffset = queue.cursorFor(mediaId)?.characterOffset,
+                )
+            }
+            upPlayPos()
+        } else playIndexJob?.cancel()
     }
 
     private fun upNumberOnly(target: Int, chapter: TextChapter) {
@@ -1028,6 +1493,10 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
     }
 
     override fun upSpeechRate(reset: Boolean) {
+        if (chapterAlreadyFinished) {
+            castQueue?.let { replaceOpening(it) }
+            return
+        }
         val wasPaused = pause
         playStop()
         pageChanged = true
@@ -1040,6 +1509,12 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
         if (!isCurrentQueue(queue) || exoPlayer.playbackState != playbackState) return
         when (playbackState) {
             Player.STATE_READY -> {
+                if (chapterAlreadyFinished || queue.originalId(exoPlayer.currentMediaItem?.mediaId) == null) return
+                traceReadAloud(
+                    ReadAloudTraceEvent.PLAYER_READY,
+                    chapterIndex = queue.snapshot.request.chapter.chapter.index,
+                    paragraphIndex = queue.paragraph(exoPlayer.currentMediaItem?.mediaId),
+                )
                 if (pause || castBoundaryTask?.isCompleted == false) return
                 exoPlayer.play()
                 upPlayPos()
@@ -1051,10 +1526,8 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
                 completeMediaItem(queue, mediaId)
                 // Completion may call playStop/nextChapter; never stop or restart its new queue.
                 if (!castState.acceptsQueue(queue.token.session, queue.generation) || !isCurrentQueue(queue)) return
-                if (nextCursor == null) {
-                    playStop()
-                    return
-                }
+                // A settled chapter keeps its player and retry slot until B is actually claimable.
+                if (nextCursor == null) return
                 // A growing download queue may temporarily end before its next item is added.
                 // Retain the producer; a new timeline prepares it again. Pending AI may replace it.
                 applyPendingCastAtBoundary(queue, nextCursor)
@@ -1074,7 +1547,7 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
         val queue = castQueue ?: return
-        if (!isCurrentQueue(queue) || queue.originalId(mediaItem?.mediaId) == null) return
+        if (!isCurrentQueue(queue) || chapterAlreadyFinished || queue.originalId(mediaItem?.mediaId) == null) return
         val previousId = lastActiveMediaId
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
             completeMediaItem(queue, previousId)
@@ -1084,6 +1557,13 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
         val paragraphIndex = queue.paragraph(mediaItem?.mediaId) ?: return
         if (paragraphIndex !in queue.snapshot.request.paragraphs.indices) return
         val nextCursor = queue.cursorFor(mediaItem?.mediaId) ?: return
+        traceReadAloud(
+            ReadAloudTraceEvent.MEDIA_TRANSITION,
+            chapterIndex = queue.snapshot.request.chapter.chapter.index,
+            paragraphIndex = paragraphIndex,
+            characterOffset = nextCursor.characterOffset,
+            textLength = queue.unit(mediaItem?.mediaId)?.textLength,
+        )
         val continuingItem = mediaItem?.mediaId == previousId
         if (!continuingItem) paragraphStartPos = nextCursor.characterOffset
         nowSpeak = paragraphIndex
@@ -1094,16 +1574,25 @@ class HttpReadAloudService : BaseReadAloudService(), Player.Listener {
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
             applyPendingCastAtBoundary(queue, nextCursor)
         ) return
+        mediaItem?.mediaId?.let { armOpening(queue, it) }
         upPlayPos()
     }
 
     override fun onPlayerError(error: PlaybackException) {
         super.onPlayerError(error)
         val queue = castQueue ?: return
-        if (!isCurrentQueue(queue) || queue.originalId(exoPlayer.currentMediaItem?.mediaId) == null) return
+        if (!isCurrentQueue(queue) || chapterAlreadyFinished ||
+            queue.originalId(exoPlayer.currentMediaItem?.mediaId) == null
+        ) return
         AppLog.put("AppTag.HttpReadAloudService: 朗读错误，代码=${error.errorCode}")
-        deleteCurrentSpeakFile()
-        pauseAfterPlaybackError(queue, "player error code:${error.errorCode}")
+        val current = exoPlayer.currentMediaItem
+        val first = openingMediaId != null && openingMediaId == current?.mediaId
+        if (!queue.snapshot.streamAudio && queue.unit(current?.mediaId) != null) {
+            current?.localConfiguration?.uri?.lastPathSegment?.let(rejectedFile::reject)
+        } else {
+            deleteCurrentSpeakFile()
+        }
+        pauseAfterPlaybackError(queue, "player error code:${error.errorCode}", first)
     }
 
     private fun deleteCurrentSpeakFile() {

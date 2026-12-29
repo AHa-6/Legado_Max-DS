@@ -29,7 +29,8 @@ object TtsChapterUnits {
 
     sealed interface Result {
         /** 排版成功。units 为完整朗读单元序列（可能含卷标记等不可朗读行，由调用方过滤）。 */
-        data class Ok(val units: List<String>) : Result
+        /** 朗读单元下标对应的章节原文起点；数量不一致时为空，调用方不得猜坐标。 */
+        data class Ok(val units: List<String>, val chapterPositions: List<Int?> = emptyList()) : Result
 
         /** 正文还没下载/加载。 */
         data object ContentUnavailable : Result
@@ -70,10 +71,12 @@ object TtsChapterUnits {
             return Result.LayoutFailed
         }
         val readAloudByPage = appCtx.getPrefBoolean(PreferKey.readAloudByPage)
-        return Result.Ok(
-            textChapter.getNeedReadAloud(0, readAloudByPage, 0)
-                .split("\n")
-                .filter { it.isNotEmpty() }
-        )
+        val units = textChapter.getNeedReadAloud(0, readAloudByPage, 0)
+            .split("\n").filter { it.isNotEmpty() }
+        val textParagraphs = textChapter.getParagraphs(readAloudByPage)
+        val chapterPositions = if (textParagraphs.size == units.size) {
+            textParagraphs.map { it.chapterPosition }
+        } else emptyList()
+        return Result.Ok(units, chapterPositions)
     }
 }

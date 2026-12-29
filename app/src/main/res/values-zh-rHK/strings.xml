@@ -2465,7 +2465,7 @@
     <string name="tts_cast_analyze_summary_count">已辨識 %1$d 章</string>
     <string name="tts_cast_analyze_action">辨識</string>
     <string name="tts_cast_reanalyze_action">重新辨識</string>
-    <string name="tts_cast_analyze_done">新增 %1$d 個角色，認出 %2$d 句對話</string>
+    <string name="tts_cast_analyze_done">本章 AI 建議：%2$d 句有說話人，%3$d 句未定。本次新增 %1$d 個角色。</string>
     <string name="tts_cast_analyze_nothing">這一章沒有需要辨識的對話</string>
     <string name="tts_cast_analyze_failed">辨識失敗，可以再試一次</string>
     <string name="tts_cast_analyze_skipped">這一章無法讀取，已跳過</string>
@@ -2626,7 +2626,7 @@
     <string name="tts_picker_cast_analyzing">正在使用已設定的 AI 模型分析本章…</string>
     <string name="tts_picker_cast_assign">自動分配尚未設定的音色</string>
     <string name="tts_picker_cast_assign_hint">按角色性別從內置目錄補齊缺少的音色，保留你已選好的分配。</string>
-    <string name="tts_picker_cast_partial">新增 %1$d 個角色、歸因 %2$d 句；另有 %3$d 批失敗，可重試。</string>
+    <string name="tts_picker_cast_partial">本章 AI 建議：%2$d 句有說話人，%3$d 句未定。本次新增 %1$d 個角色。尚有 %4$d 句待補，%5$d 批失敗，可重試。</string>
     <string name="tts_picker_cast_apply_requested">已送出套用要求，佇列將從目前段落更新，並保留暫停狀態。</string>
     <string name="ai_binding_chat_summary">用於對話與劃詞問 AI；未指定時沿用第一個已設定模型。</string>
     <string name="ai_chat_new">新對話</string>
@@ -3125,4 +3125,6 @@
     <string name="cache_quality_rule_fetch_failed">正文取得失敗</string>
     <string name="cache_quality_rule_error_code">錯誤碼提示</string>
     <string name="cache_quality_problem_count">有 %1$d 條質素記錄待覆核</string>
+    <string name="tts_cast_analysis_pending">本章 AI 建議：%2$d 句有說話人，%3$d 句未定。本次新增 %1$d 個角色。尚有 %4$d 句待補，可繼續分析。</string>
+    <string name="tts_cast_analysis_cached">已讀取本章快取：AI 為 %1$d 句建議了說話人，%2$d 句未定。</string>
 </resources>

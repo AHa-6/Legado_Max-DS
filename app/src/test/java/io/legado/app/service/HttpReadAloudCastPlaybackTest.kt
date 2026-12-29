@@ -9,6 +9,77 @@ import org.junit.Test
 /** Only the HTTP cast queue handoff; no Android player or model calls. */
 class HttpReadAloudCastPlaybackTest {
     @Test
+    fun preparedB1WaitsForA4AndIsClaimedOnlyOnce() {
+        val slot = HttpReadAloudOpening<String>(target = 1)
+        assertTrue(slot.offer(1, "B1"))
+        assertNull(slot.take(paused = false))
+        assertTrue(slot.finish(1))
+        assertFalse(slot.finish(1))
+        assertEquals("B1", slot.take(paused = false))
+        assertNull(slot.take(paused = false))
+        assertFalse(slot.offer(1, "late B1"))
+    }
+
+    @Test
+    fun delayedB1DoesNotResumeAfterUserPause() {
+        val slot = HttpReadAloudOpening<String>(target = 1)
+        assertTrue(slot.finish(1))
+        assertNull(slot.take(paused = false))
+        assertFalse(slot.offer(2, "C1"))
+        assertTrue(slot.offer(1, "B1"))
+        assertNull(slot.take(paused = true))
+        assertEquals("B1", slot.take(paused = false))
+    }
+
+    @Test
+    fun chapterTimerOrManualJumpDiscardsEvenAnAlreadyPreparedOpening() {
+        val slot = HttpReadAloudOpening<String>(target = 1)
+        assertFalse(slot.finish(2))
+        assertTrue(slot.offer(1, "B1"))
+        slot.cancel()
+        assertFalse(slot.finish(1))
+        assertNull(slot.take(paused = false))
+        assertFalse(slot.offer(1, "late B1"))
+    }
+
+    @Test
+    fun firstOfferWinsAndCancellingDuringPauseAlsoDiscardsTheFinishedSlot() {
+        val slot = HttpReadAloudOpening<String>(target = 1)
+        assertTrue(slot.finish(1))
+        assertTrue(slot.offer(1, "B1"))
+        assertFalse(slot.offer(1, "duplicate"))
+        assertNull(slot.take(paused = true))
+        slot.cancel()
+        assertNull(slot.take(paused = false))
+        assertFalse(slot.offer(1, "late B1"))
+    }
+
+    @Test
+    fun onlyAnEnabledIdlePreloaderMayRequestSpeechBeforeCompletion() {
+        val slot = HttpReadAloudOpening<String>(target = 1)
+        assertFalse(slot.maySynthesize(preload = false, cacheBusy = false))
+        assertFalse(slot.maySynthesize(preload = true, cacheBusy = true))
+        assertTrue(slot.maySynthesize(preload = true, cacheBusy = false))
+        assertTrue(slot.finish(1))
+        assertTrue(slot.maySynthesize(preload = false, cacheBusy = true))
+        slot.cancel()
+        assertFalse(slot.maySynthesize(preload = true, cacheBusy = false))
+    }
+
+    @Test
+    fun aRejectedOpeningBypassesBothCacheLayersOnlyForThatAudioFile() {
+        val failed = HttpReadAloudRejectedFile()
+        assertFalse(failed.matches("B1.mp3"))
+        failed.reject("B1.mp3")
+        assertTrue(failed.matches("B1.mp3"))
+        assertFalse(failed.matches("B2.mp3"))
+        failed.started("B2.mp3")
+        assertTrue(failed.matches("B1.mp3"))
+        failed.started("B1.mp3")
+        assertFalse(failed.matches("B1.mp3"))
+    }
+
+    @Test
     fun stopRejectsLateResultEvenWhenTheSameChapterStartsAgain() {
         val state = HttpReadAloudCastState()
         val old = state.begin()

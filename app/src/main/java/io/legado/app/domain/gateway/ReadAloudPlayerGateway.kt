@@ -1,7 +1,9 @@
 package io.legado.app.domain.gateway
 
+import io.legado.app.domain.model.ReadAloudBookSnapshot
 import io.legado.app.domain.model.ReadAloudParagraph
 import io.legado.app.domain.model.ReadAloudPlayerSnapshot
+import io.legado.app.domain.model.ReadAloudTextChapter
 
 /**
  * 播放器读取契约。
@@ -28,6 +30,17 @@ interface ReadAloudPlayerGateway {
         chapterIndex: Int,
         fallback: ReadAloudBookHint? = null,
     ): List<ReadAloudParagraph>
+
+    /** Read the viewed chapter and its text together so browsing cannot pair a new chapter with an old title. */
+    suspend fun loadTextChapter(
+        bookUrl: String,
+        chapterIndex: Int,
+        fallback: ReadAloudBookHint? = null,
+    ): ReadAloudTextChapter? = ReadAloudTextChapter(
+        index = chapterIndex,
+        title = "",
+        paragraphs = loadParagraphs(bookUrl, chapterIndex, fallback),
+    )
 }
 
 /** 宿主侧能提供的最小书籍身份，不含正文与配置。 */
@@ -37,3 +50,9 @@ data class ReadAloudBookHint(
     val author: String,
     val origin: String?,
 )
+
+/** 旧听书入口的轻量读取；摘要查询不会加载声音目录。 */
+interface ReadAloudSettingsGateway {
+    suspend fun loadBookSnapshot(bookUrl: String, fallback: ReadAloudBookHint?): ReadAloudBookSnapshot?
+    suspend fun loadEngineLabel(bookUrl: String?, fallback: ReadAloudBookHint?): String
+}

@@ -698,7 +698,7 @@ object ReadBook : CoroutineScope by MainScope() {
             val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, index)
                 ?: return@async
             if (addLoading(index, forceReload)) {
-                val cachedContent = BookHelp.getContent(book, chapter)
+                val cachedContent = BookHelp.getContent(book, chapter, checkQuality = true)
                 cachedContent?.let {
                     contentLoadFinish(
                         book,
@@ -833,7 +833,7 @@ object ReadBook : CoroutineScope by MainScope() {
                 val book = book!!
                 val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, index)!!
                 val bookSource = bookSource
-                val cachedContent = BookHelp.getContent(book, chapter)
+                val cachedContent = BookHelp.getContent(book, chapter, checkQuality = true)
                 if (cachedContent != null) {
                     contentLoadFinishAwait(book, chapter, cachedContent, upContent, resetPageOffset)
                 } else if (bookSource != null && bookSource.nextPageLazyLoad) {
@@ -871,7 +871,8 @@ object ReadBook : CoroutineScope by MainScope() {
         val book = book ?: return
         val chapter = appDb.bookChapterDao.getChapter(book.bookUrl, index) ?: return
         if (BookHelp.hasContent(book, chapter)) {
-            downloadedChapters.add(chapter.index)
+            BookHelp.getContent(book, chapter, checkQuality = true)
+            if (!chapter.cacheQualityExcluded) downloadedChapters.add(chapter.index)
         } else {
             delay(ReadConstants.PRE_DOWNLOAD_DELAY_MS)
             // 延时期间可能刚好完成自动清理。

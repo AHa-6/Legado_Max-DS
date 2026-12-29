@@ -4,6 +4,8 @@ import app.cash.turbine.test
 import androidx.lifecycle.ViewModelStore
 import io.legado.app.MainDispatcherRule
 import io.legado.app.domain.gateway.TtsPickerCastGateway
+import io.legado.app.domain.model.TtsCastAiMode
+import io.legado.app.domain.model.TtsCastAiPermission
 import io.legado.app.domain.model.TtsPickerAnalysis
 import io.legado.app.domain.model.TtsPickerCast
 import io.legado.app.domain.model.TtsPickerCastChange
@@ -530,7 +532,13 @@ class TtsEnginePickerCastVoiceUndoTest {
             emitAll(snapshots.getOrPut(bookUrl) { MutableStateFlow(snapshot()) })
         }
 
-        override suspend fun changeCast(bookUrl: String, change: TtsPickerCastChange): TtsPickerCast {
+        override suspend fun setCastAiMode(
+            bookUrl: String, mode: TtsCastAiMode, shown: TtsCastAiPermission,
+        ): TtsCastAiPermission = error("unused")
+
+        override suspend fun changeCast(
+            bookUrl: String, change: TtsPickerCastChange, permission: TtsCastAiPermission?,
+        ): TtsPickerCast {
             changes += bookUrl to change
             gate?.let { withContext(NonCancellable) { it.await() } }
             failure?.let { throw it }
@@ -550,6 +558,8 @@ class TtsEnginePickerCastVoiceUndoTest {
             return returned
         }
 
-        override suspend fun analyzeChapter(bookUrl: String, chapterIndex: Int, force: Boolean): TtsPickerAnalysis? = null
+        override suspend fun analyzeChapter(
+            bookUrl: String, chapterIndex: Int, force: Boolean, permission: TtsCastAiPermission,
+        ): TtsPickerAnalysis? = null
     }
 }

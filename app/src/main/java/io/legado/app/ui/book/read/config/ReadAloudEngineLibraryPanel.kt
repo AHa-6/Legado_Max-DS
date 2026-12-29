@@ -50,6 +50,9 @@ internal fun ReadAloudEngineLibraryPanel(onBack: () -> Unit, onUse: (String) -> 
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
             Text(stringResource(R.string.tts_resource_source_settings), style = MaterialTheme.typography.titleLarge)
+            Text(stringResource(R.string.tts_resource_source_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             OutlinedTextField(draft.repository, { draft = draft.copy(repository = it, sourceError = false) },
                 singleLine = true, modifier = Modifier.fillMaxWidth(),
                 label = { Text(stringResource(R.string.tts_resource_repository_label)) })
@@ -88,6 +91,17 @@ internal fun ReadAloudEngineLibraryPanel(onBack: () -> Unit, onUse: (String) -> 
                 Text(stringResource(R.string.setting))
             }
             TextButton(onClick = requestBack) { Text(stringResource(R.string.tts_library_back)) }
+        }
+        Surface(shape = composePanelShape(), color = MaterialTheme.colorScheme.secondaryContainer) {
+            Column(Modifier.fillMaxWidth().padding(AppDimens.panelSpacing),
+                verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
+                Text(stringResource(R.string.tts_resource_center_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer)
+                Text(stringResource(R.string.tts_resource_source_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer)
+            }
         }
         OutlinedTextField(draft.query, { draft = draft.copy(query = it) }, singleLine = true,
             label = { Text(stringResource(R.string.tts_library_search)) }, modifier = Modifier.fillMaxWidth())

@@ -121,4 +121,43 @@ class CacheQualityCheckerTest {
         assertTrue(CacheQualityChecker(empty).inspect("正文").tooShort)
         assertFalse(CacheQualityChecker(empty).inspect("获取正文失败").suspicious)
     }
+
+    @Test
+    fun `首个空匹配不遮住后续非空命中且只有空匹配仍不自动清理`() {
+        val settings = CacheQualitySettings(0, listOf(
+            CacheQualityRule(1, "^|错误提示"),
+        ), autoClear = true)
+        val content = "说明：错误提示"
+        val result = CacheQualityChecker(settings).inspect(content)
+        assertEquals("错误提示", result.matches.single().text)
+        assertTrue(settings.shouldDiscardDownload(content))
+        assertTrue(settings.shouldAutoClear(CacheQualityIssue(
+            effectiveCharacterCount = result.effectiveCharacterCount,
+            matches = result.matches,
+        )))
+        val emptyOnly = CacheQualitySettings(0, listOf(
+            CacheQualityRule(1, "^"),
+        ), autoClear = true)
+        assertFalse(emptyOnly.shouldDiscardDownload("正常短章"))
+        assertFalse(settings.copy(autoClear = false).shouldDiscardDownload("错误提示"))
+    }
+
+    @Test
+    fun `长空白前缀不会让有效命中在报告截断后被当作空白`() {
+        val settings = CacheQualitySettings(0, listOf(
+            CacheQualityRule(1, "[\\s\\S]*错误提示"),
+        ), autoClear = true)
+        val content = " \n".repeat(100) + "错误提示"
+        val result = CacheQualityChecker(settings).inspect(content)
+        assertEquals("错误提示", result.matches.single().text)
+        assertTrue(settings.shouldDiscardDownload(content))
+        assertTrue(settings.shouldAutoClear(CacheQualityIssue(
+            effectiveCharacterCount = result.effectiveCharacterCount,
+            matches = result.matches,
+        )))
+        val whitespaceOnly = CacheQualitySettings(0, listOf(
+            CacheQualityRule(1, "[ \\n]+"),
+        ), autoClear = true)
+        assertFalse(whitespaceOnly.shouldDiscardDownload(content))
+    }
 }

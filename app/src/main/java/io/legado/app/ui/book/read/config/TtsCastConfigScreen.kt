@@ -4,6 +4,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,7 +21,10 @@ internal class TtsEnginePickerCastActions(
     val onBuiltin: () -> Unit,
     val onPicker: () -> Unit,
     val onAiSettings: () -> Unit,
+    val onAiMode: (String, TtsCastAiMode, TtsCastAiPermission) -> Unit,
+    val onConfirmAiMode: (TtsCastAiDialog?) -> Unit,
     val onAnalyze: (Boolean) -> Unit,
+    val onAnalyzeLocal: () -> Unit,
     val onAssign: () -> Unit,
     val onVoiceTarget: (TtsEnginePickerVoiceTarget?) -> Unit,
     val onSaveVoice: (String) -> Unit,
@@ -39,7 +43,7 @@ internal class TtsEnginePickerCastActions(
     val onDismissVoiceUndo: () -> Unit = {},
 )
 
-/** 参考 NG 的角色名册：角色、默认音色、AI 分配分区展示，关掉多人仍能配音。 */
+/** 参考 NG 的角色名册：角色、默认音色与角色识别分区展示，关掉多人仍能配音。 */
 @Composable
 internal fun TtsCastConfigScreen(
     castState: TtsEnginePickerCastState,
@@ -47,17 +51,60 @@ internal fun TtsCastConfigScreen(
     onBack: () -> Unit,
 ) {
     var tab by rememberSaveable { mutableStateOf(0) }
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable(castState.bookUrl) { mutableStateOf("") }
+    var roleFilter by rememberSaveable(castState.bookUrl) { mutableStateOf(TtsPickerSpeakerFilter.ALL) }
     val cast = castState.cast
-    val editable = !castState.loading && !castState.busy && !castState.analyzing
+    val roleStatuses = remember(cast, castState.voices) { cast.speakerRoleStatuses(castState.voices) }
+    val queryText = query.trim()
+    val shownSpeakers = remember(cast.speakers, roleStatuses, queryText, roleFilter) {
+        cast.speakers.filter { speaker ->
+            val nameMatches = queryText.isBlank() || speaker.name.contains(queryText, true) ||
+                speaker.aliases.any { it.contains(queryText, true) }
+            val status = roleStatuses[speaker.name] ?: TtsPickerSpeakerRoleStatus()
+            nameMatches && when (roleFilter) {
+                TtsPickerSpeakerFilter.ALL -> true
+                TtsPickerSpeakerFilter.VOICE_UNAVAILABLE -> status.voiceUnavailable
+                TtsPickerSpeakerFilter.ALIAS_CONFLICT -> status.aliasConflict
+                TtsPickerSpeakerFilter.MANUAL_SETTINGS -> status.manualSettings
+            }
+        }
+    }
+    val editable = !castState.loading && !castState.busy && !castState.analyzing && !castState.localAnalyzing
     val supportsCast = castState.kind != TtsPickerEngineKind.SYSTEM
     val preview = rememberVoicePreviewHost()
     val engine = rememberPreviewEngine(castState.engineKey, castState.catalogGeneration)
     DisposableEffect(castState.bookUrl, castState.engineKey, castState.catalogGeneration, castState.voiceTarget) { onDispose { preview.stop() } }
-    LaunchedEffect(castState.busy, castState.analyzing) {
-        if (castState.busy || castState.analyzing) preview.stop()
+    LaunchedEffect(castState.busy, castState.analyzing, castState.localAnalyzing) {
+        if (castState.busy || castState.analyzing || castState.localAnalyzing) preview.stop()
     }
     // 返回顺序交给窗口：先收 IME，下一次才取消选声或人物编辑。
+    when (val dialog = castState.aiConfirmation) {
+        is TtsCastAiDialog.Confirm -> {
+            val auto = dialog.mode == TtsCastAiMode.AUTO
+            AlertDialog(
+                onDismissRequest = { actions.onConfirmAiMode(null) },
+                title = { Text(stringResource(if (auto) R.string.tts_cast_ai_auto else R.string.tts_cast_ai_manual)) },
+                text = {
+                    Text(stringResource(if (auto) R.string.tts_cast_ai_confirm_auto else R.string.tts_cast_ai_confirm_manual,
+                        castState.modelName), Modifier.verticalScroll(rememberScrollState()))
+                },
+                confirmButton = {
+                    TextButton(onClick = { actions.onConfirmAiMode(dialog) },
+                        enabled = editable && castState.modelConfigured && castState.aiPermission == dialog.shown,
+                        modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget)) {
+                        Text(stringResource(R.string.tts_cast_ai_allow))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { actions.onConfirmAiMode(null) },
+                        modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget)) {
+                        Text(stringResource(R.string.cancel))
+                    }
+                },
+            )
+        }
+        null -> Unit
+    }
     if (castState.clearConfirmation) {
         AlertDialog(onDismissRequest = { actions.onClearConfirm(false) },
             title = { Text(stringResource(R.string.tts_cast_clear)) },
@@ -120,7 +167,7 @@ internal fun TtsCastConfigScreen(
                 style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = actions.onPicker, enabled = editable) { Text(stringResource(R.string.speak_engine)) }
         }
-        if (castState.loading || castState.busy || castState.analyzing) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (castState.loading || castState.busy || castState.analyzing || castState.localAnalyzing) LinearProgressIndicator(Modifier.fillMaxWidth())
         TtsEnginePickerCastFeedback(castState, actions.onRetry)
         TtsEnginePickerVoiceUndoCard(castState, actions.onUndoVoice, actions.onDismissVoiceUndo)
         preview.status?.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
@@ -138,24 +185,45 @@ internal fun TtsCastConfigScreen(
                         OutlinedTextField(query, { query = it }, singleLine = true,
                             label = { Text(stringResource(R.string.tts_picker_cast_search)) },
                             modifier = Modifier.fillMaxWidth())
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
+                            items(TtsPickerSpeakerFilter.entries, key = { it.name }) { filter ->
+                                FilterChip(
+                                    selected = roleFilter == filter,
+                                    onClick = { roleFilter = filter },
+                                    label = { Text(stringResource(ttsPickerSpeakerFilterLabel(filter))) },
+                                )
+                            }
+                        }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.tts_picker_cast_count, cast.speakers.size), Modifier.weight(1f),
-                                style = MaterialTheme.typography.labelSmall)
+                            Text(stringResource(R.string.tts_cast_role_count, shownSpeakers.size, cast.speakers.size),
+                                Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
                             TextButton(onClick = { actions.onEditSpeaker(null) }, enabled = editable) {
                                 Text(stringResource(R.string.tts_cast_add_role))
                             }
                         }
                     }
-                    val shown = cast.speakers.filter { query.isBlank() || it.name.contains(query.trim(), true) ||
-                        it.aliases.any { alias -> alias.contains(query.trim(), true) } }
-                    if (shown.isEmpty()) item(key = "empty") {
-                        Text(stringResource(R.string.tts_cast_speaker_empty), style = MaterialTheme.typography.bodyMedium)
-                        Button(onClick = { tab = 2 }, modifier = Modifier.fillMaxWidth()) {
-                            Text(stringResource(R.string.tts_cast_ai_tab))
+                    if (shownSpeakers.isEmpty()) item(key = "empty") {
+                        if (cast.speakers.isEmpty()) {
+                            Text(stringResource(R.string.tts_cast_speaker_empty), style = MaterialTheme.typography.bodyMedium)
+                            Button(onClick = { tab = 2 }, modifier = Modifier.fillMaxWidth()) {
+                                Text(stringResource(R.string.tts_cast_ai_tab))
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(AppDimens.manageActionSpacing)) {
+                                Text(stringResource(R.string.tts_cast_role_no_filter_results),
+                                    style = MaterialTheme.typography.bodyMedium)
+                                TextButton(
+                                    onClick = { query = ""; roleFilter = TtsPickerSpeakerFilter.ALL },
+                                    modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget),
+                                ) { Text(stringResource(R.string.tts_cast_role_clear_filters)) }
+                            }
                         }
                     }
-                    items(shown, key = { it.name }) { speaker ->
-                        TtsEnginePickerCastSpeakerCard(speaker, castState, actions, preview, engine)
+                    items(shownSpeakers, key = { it.name }) { speaker ->
+                        TtsEnginePickerCastSpeakerCard(
+                            speaker, castState, actions, preview, engine,
+                            roleStatuses[speaker.name] ?: TtsPickerSpeakerRoleStatus(),
+                        )
                     }
                 }
                 1 -> {
@@ -188,4 +256,12 @@ internal fun TtsCastConfigScreen(
             Text(stringResource(R.string.tts_cast_apply_now))
         }
     }
+}
+
+
+private fun ttsPickerSpeakerFilterLabel(filter: TtsPickerSpeakerFilter): Int = when (filter) {
+    TtsPickerSpeakerFilter.ALL -> R.string.tts_cast_role_filter_all
+    TtsPickerSpeakerFilter.VOICE_UNAVAILABLE -> R.string.tts_cast_role_filter_voice_unavailable
+    TtsPickerSpeakerFilter.ALIAS_CONFLICT -> R.string.tts_cast_role_filter_alias_conflict
+    TtsPickerSpeakerFilter.MANUAL_SETTINGS -> R.string.tts_cast_role_filter_manual
 }
