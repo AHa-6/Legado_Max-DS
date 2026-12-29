@@ -18,8 +18,26 @@ internal fun readAloudPlayerPreviewText(text: String): String = text
 
 internal enum class ReadAloudPlayerPage { COVER, TEXT }
 
+/** The transcript may browse independently; only this state decides whether playback moves the view. */
+internal data class ReadAloudPlayerTextViewState(
+    val chapterIndex: Int = -1,
+    val followsPlayback: Boolean = true,
+) {
+    fun browseTo(chapterIndex: Int) = copy(chapterIndex = chapterIndex, followsPlayback = false)
+
+    fun returnToPlayback(chapterIndex: Int) = copy(chapterIndex = chapterIndex, followsPlayback = true)
+
+    fun onPlaybackChapterChanged(chapterIndex: Int) =
+        if (followsPlayback) copy(chapterIndex = chapterIndex) else this
+}
+
 @Immutable
-internal data class ReadAloudPlayerParagraph(val id: Int, val text: String)
+internal data class ReadAloudPlayerParagraph(
+    val id: Int,
+    val text: String,
+    val chapterPosition: Int? = null,
+    val segments: List<ReadAloudPlayerTextSegment> = emptyList(),
+)
 
 /** 封面页的相邻段落摘要；缺失的首尾邻段用 null 表示，不复制或推测正文。 */
 internal data class ReadAloudPlayerParagraphWindow(
@@ -54,7 +72,11 @@ internal fun readAloudPlayerCurrentParagraph(
     paragraphs: List<ReadAloudPlayerParagraph>,
     progress: ReadAloudProgress?,
     previewText: String,
+    displayedChapterIndex: Int? = null,
 ): Int {
+    if (progress != null && displayedChapterIndex != null && progress.chapterIndex != displayedChapterIndex) {
+        return -1
+    }
     if (progress?.kind == ReadAloudProgress.Kind.PARAGRAPH && progress.total == paragraphs.size) {
         return paragraphs.getOrNull(progress.position)?.id ?: -1
     }
@@ -79,12 +101,18 @@ internal data class ReadAloudPlayerState(
     val chapterIndex: Int = -1,
     val chapterCount: Int = 0,
     val chapterTitle: String = "",
+    val hasActiveSession: Boolean = false,
+    val textView: ReadAloudPlayerTextViewState = ReadAloudPlayerTextViewState(),
+    val textChapterTitle: String = "",
     val previewText: String = "",
     val page: ReadAloudPlayerPage = ReadAloudPlayerPage.COVER,
     val paragraphs: List<ReadAloudPlayerParagraph> = emptyList(),
     val textLoading: Boolean = false,
     val textFailed: Boolean = false,
     val currentParagraph: Int = -1,
+    val currentSegmentKey: io.legado.app.help.ai.TtsCastSegmentKey? = null,
+    val manualAttributionIdentity: io.legado.app.help.ai.TtsCastManualChapterIdentity? = null,
+    val castSpeakers: List<io.legado.app.data.entities.ai.TtsCastSpeaker> = emptyList(),
     val progress: ReadAloudProgress? = null,
     val canSeek: Boolean = false,
     val playing: Boolean = false,
@@ -128,4 +156,24 @@ internal sealed interface ReadAloudPlayerAction {
     data class SelectPage(val page: ReadAloudPlayerPage) : ReadAloudPlayerAction
     data class SelectMode(val multiVoice: Boolean) : ReadAloudPlayerAction
     data class Seek(val target: ReadAloudPlayerSeek) : ReadAloudPlayerAction
+    data class BrowseTextChapter(val chapterIndex: Int) : ReadAloudPlayerAction
+    data object StopFollowingText : ReadAloudPlayerAction
+    data object ReturnToPlaybackText : ReadAloudPlayerAction
+    data class PlayFromTextParagraph(val chapterIndex: Int, val paragraphIndex: Int) : ReadAloudPlayerAction
+    data class CorrectDialogueAttribution(
+        val identity: io.legado.app.help.ai.TtsCastManualChapterIdentity,
+        val key: io.legado.app.help.ai.TtsCastSegmentKey,
+        val override: io.legado.app.help.ai.TtsCastManualOverride?,
+        val createSpeaker: Boolean = false,
+    ) : ReadAloudPlayerAction
+}
+
+/** Browsing is view-only; this action exists only after an explicit paragraph selection. */
+internal fun readAloudPlayerStartAction(
+    textView: ReadAloudPlayerTextViewState,
+    paragraphs: List<ReadAloudPlayerParagraph>,
+    paragraphId: Int,
+): ReadAloudPlayerAction.PlayFromTextParagraph? {
+    if (textView.chapterIndex < 0 || paragraphs.none { it.id == paragraphId }) return null
+    return ReadAloudPlayerAction.PlayFromTextParagraph(textView.chapterIndex, paragraphId)
 }

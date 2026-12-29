@@ -5,6 +5,7 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.ai.AiModelRef
 import io.legado.app.data.entities.ai.TtsCastConfig
 import io.legado.app.help.ai.TtsCastChapterIdentity
+import io.legado.app.help.ai.TtsCastManualChapterIdentity
 import io.legado.app.help.ai.TtsCastPlayPlan
 import io.legado.app.help.tts.*
 import io.legado.app.ui.book.read.page.entities.TextChapter
@@ -19,10 +20,12 @@ class HttpReadAloudBookSingleVoiceTest {
         request = HttpReadAloudCastRequest(Book(bookUrl = "book"), mockk<TextChapter>(), listOf("text"), "source", null, false, null),
         modelRef = AiModelRef.NONE,
         identity = TtsCastChapterIdentity.create("book", 0, listOf("text"), "source", "model", "rev"),
-        config = config, manualRevision = 0, attribution = null, plan = TtsCastPlayPlan.EMPTY,
+        manualIdentity = TtsCastManualChapterIdentity.create("book", 0, listOf("text"), "source"),
+        config = config, manualRevision = 0, attribution = null, manualAttribution = null,
+        plan = TtsCastPlayPlan.EMPTY,
         engineKey = "fingerprint", engineKind = TtsCacheParams.Kind.SCRIPT,
         engine = TtsEngineSetting(id = "test", version = "1"), voices = voices, defaultVoice = voices.first(),
-        speechRate = 15, playbackSpeed = 1f, streamAudio = false, analysisReady = false,
+        speechRate = 15, playbackSpeed = 1f, streamAudio = false,
         cacheEngineKey = "$key:1", cacheSpeedKey = "50", cacheVoiceEnabled = false,
     )
     @Test fun `服务准备冻结本书默认且同一实际id用于缓存和请求`() {
@@ -37,6 +40,15 @@ class HttpReadAloudBookSingleVoiceTest {
         assertEquals("role", frozen.cacheUnitKey(chapter, "text", "role").voiceKey)
         assertTrue(frozen.cacheVoiceEnabled)
         assertNotEquals(prepared(config).engineKey, frozen.engineKey)
+    }
+    @Test fun `自动许可只改变分析资格不改变播放输入`() {
+        val off = prepared(TtsCastConfig(enabled = true))
+        val auto = off.copy(aiPermission = io.legado.app.domain.model.TtsCastAiPermission(
+            io.legado.app.domain.model.TtsCastAiMode.AUTO, "target", "grant"))
+        assertTrue(auto.analysisReady)
+        assertFalse(off.analysisReady)
+        assertTrue(off.hasSameInputs(auto))
+        assertFalse(auto.isAnalysisCompatible(off))
     }
     @Test fun `旧配置保持原默认另一本引擎覆盖不能串用`() {
         val config = TtsCastConfig().withSingleVoice("script:other", "local")

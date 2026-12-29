@@ -4,6 +4,8 @@ import app.cash.turbine.test
 import androidx.lifecycle.ViewModelStore
 import io.legado.app.MainDispatcherRule
 import io.legado.app.domain.gateway.TtsPickerCastGateway
+import io.legado.app.domain.model.TtsCastAiPermission
+import io.legado.app.domain.model.TtsCastAiMode
 import io.legado.app.domain.model.TtsPickerAnalysis
 import io.legado.app.domain.model.TtsPickerCast
 import io.legado.app.domain.model.TtsPickerCastChange
@@ -76,6 +78,26 @@ class TtsEnginePickerCastColdReadTest {
             assertEquals("voice removed", failed.error)
             assertFalse(failed.busy)
             vm.singleVoiceChanges.test { expectNoEvents() }
+        }
+    }
+
+    @Test
+    fun `仅撤销授权不重载脚本目录或丢失本书换声凭据`() = runTest(main.dispatcher) {
+        val gateway = ColdGateway()
+        val vm = create(gateway)
+        vm.state.test {
+            vm.bind("a", 1)
+            runCurrent()
+            vm.saveSingleVoice("new")
+            runCurrent()
+            val before = expectMostRecentItem()
+            assertNotNull(before.voiceUndo)
+            vm.setAiMode("a", TtsCastAiMode.OFF, before.aiPermission)
+            runCurrent()
+            val after = expectMostRecentItem()
+            assertEquals(TtsCastAiMode.OFF, after.aiPermission.mode)
+            assertSame(before.voiceUndo, after.voiceUndo)
+            assertEquals(before.catalogGeneration, after.catalogGeneration)
         }
     }
 
@@ -214,7 +236,8 @@ class TtsEnginePickerCastColdReadTest {
     private class ColdGateway : TtsPickerCastGateway {
         var snapshot = TtsPickerCastSnapshot(kind = TtsPickerEngineKind.BUILTIN,
             engineKey = "builtin", voices = listOf(TtsPickerVoice("new", "New")),
-            singleVoiceSupported = true, modelConfigured = true)
+            singleVoiceSupported = true, modelConfigured = true,
+            aiPermission = TtsCastAiPermission(TtsCastAiMode.MANUAL, "target", "grant"))
         var failure: Exception? = null
         var analysisGate: CompletableDeferred<Unit>? = null
         var changeGate: CompletableDeferred<Unit>? = null
@@ -225,7 +248,17 @@ class TtsEnginePickerCastColdReadTest {
             readFailure?.let { throw it }
             emit(snapshot)
         }
-        override suspend fun changeCast(bookUrl: String, change: TtsPickerCastChange): TtsPickerCast {
+        override suspend fun setCastAiMode(
+            bookUrl: String, mode: TtsCastAiMode, shown: TtsCastAiPermission,
+        ): TtsCastAiPermission {
+            val permission = shown.copy(mode = mode, grantId = "")
+            snapshot = snapshot.copy(aiPermission = permission)
+            return permission
+        }
+
+        override suspend fun changeCast(
+            bookUrl: String, change: TtsPickerCastChange, permission: TtsCastAiPermission?,
+        ): TtsPickerCast {
             try { changeGate?.await() } catch (cancel: kotlinx.coroutines.CancellationException) {
                 writeCancelled = true
                 throw cancel
@@ -239,7 +272,9 @@ class TtsEnginePickerCastColdReadTest {
             return saved
         }
         override suspend fun useBuiltin(bookUrl: String): TtsPickerCast = error("unused")
-        override suspend fun analyzeChapter(bookUrl: String, chapterIndex: Int, force: Boolean): TtsPickerAnalysis? {
+        override suspend fun analyzeChapter(
+            bookUrl: String, chapterIndex: Int, force: Boolean, permission: TtsCastAiPermission,
+        ): TtsPickerAnalysis? {
             chapters += chapterIndex
             analysisGate?.let { withContext(NonCancellable) { it.await() } }
             return null

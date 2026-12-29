@@ -2,11 +2,15 @@ package io.legado.app.ui.book.read.config
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -15,27 +19,77 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import io.legado.app.R
+import io.legado.app.domain.model.TtsCastAiMode
+import io.legado.app.domain.model.TtsPickerCast
 import io.legado.app.domain.model.TtsPickerSpeaker
+import io.legado.app.domain.model.TtsPickerVoice
 import io.legado.app.domain.model.TtsPickerEngineKind
 import io.legado.app.domain.model.TtsPickerSpeakerKind
 import io.legado.app.ui.theme.AppDimens
 import io.legado.app.ui.theme.composePanelShape
 import io.legado.app.ui.theme.pageCardContainerColor
 
+internal enum class TtsPickerSpeakerFilter { ALL, VOICE_UNAVAILABLE, ALIAS_CONFLICT, MANUAL_SETTINGS }
+
+internal data class TtsPickerSpeakerRoleStatus(
+    val voiceUnavailable: Boolean = false,
+    val aliasConflict: Boolean = false,
+    val manualSettings: Boolean = false,
+)
+
+/** Derive only states supported by the saved role and the current engine catalogue. */
+internal fun TtsPickerCast.speakerRoleStatuses(voices: List<TtsPickerVoice>): Map<String, TtsPickerSpeakerRoleStatus> {
+    val names = speakers.mapTo(mutableSetOf()) { it.name }
+    val aliasOwners = mutableMapOf<String, MutableSet<String>>()
+    speakers.forEach { speaker ->
+        speaker.aliases.filter { it.isNotBlank() }.forEach { alias ->
+            aliasOwners.getOrPut(alias) { linkedSetOf() }.add(speaker.name)
+        }
+    }
+    val ambiguousAliases = aliasOwners.asSequence()
+        .filter { (alias, owners) -> alias !in names && owners.size > 1 }
+        .map { it.key }
+        .toSet()
+    return speakers.associate { speaker ->
+        val voiceId = voiceFor(speaker)
+        speaker.name to TtsPickerSpeakerRoleStatus(
+            voiceUnavailable = voices.isNotEmpty() && voiceId.isNotBlank() && voices.none { it.id == voiceId },
+            aliasConflict = speaker.aliases.any(ambiguousAliases::contains),
+            manualSettings = speaker.voiceId.isNotBlank() || speaker.kindManuallySet,
+        )
+    }
+}
+
 @Composable
 internal fun TtsEnginePickerCastAnalysisCard(castState: TtsEnginePickerCastState, actions: TtsEnginePickerCastActions) {
-    val editable = !castState.busy && !castState.analyzing && !castState.loading
+    val editable = !castState.busy && !castState.analyzing && !castState.localAnalyzing && !castState.loading
     Surface(shape = composePanelShape(), color = pageCardContainerColor()) {
         Column(Modifier.fillMaxWidth().padding(AppDimens.screenPadding),
             verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
-            Text(stringResource(R.string.tts_cast_analyze_section), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.tts_cast_local_section), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.tts_cast_local_hint), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (castState.localAnalyzing) Text(stringResource(R.string.tts_cast_local_analyzing),
+                style = MaterialTheme.typography.bodySmall)
+            Button(onClick = actions.onAnalyzeLocal, enabled = editable,
+                modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget)) {
+                Text(stringResource(R.string.tts_cast_local_action))
+            }
+            TtsEnginePickerLocalCastFeedback(castState)
+            HorizontalDivider()
+            Text(stringResource(R.string.tts_cast_ai_section), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.tts_cast_ai_hint), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(if (castState.modelConfigured) stringResource(R.string.tts_picker_cast_model, castState.modelName)
                 else stringResource(R.string.tts_cast_no_model), style = MaterialTheme.typography.bodySmall)
+            TtsCastAiChoices(castState, actions, editable)
+            val canAnalyze = editable && castState.modelConfigured &&
+                castState.aiPermission.allows(automatic = false, enabled = castState.cast.enabled)
             Text(stringResource(R.string.tts_cast_cache_match_hint),
                 style = MaterialTheme.typography.bodySmall)
             if (castState.analyzing) Text(stringResource(R.string.tts_picker_cast_analyzing),
                 style = MaterialTheme.typography.bodySmall)
-            Button(onClick = { actions.onAnalyze(false) }, enabled = editable && castState.modelConfigured,
+            Button(onClick = { actions.onAnalyze(false) }, enabled = canAnalyze,
                 modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget)) {
                 Text(stringResource(R.string.tts_cast_analyze_assign))
             }
@@ -43,8 +97,10 @@ internal fun TtsEnginePickerCastAnalysisCard(castState: TtsEnginePickerCastState
                 TextButton(onClick = actions.onAiSettings, enabled = editable, modifier = Modifier.weight(1f)) {
                     Text(stringResource(R.string.ai_setting))
                 }
-                TextButton(onClick = { actions.onAnalyze(true) }, enabled = editable && castState.modelConfigured,
-                    modifier = Modifier.weight(1f)) { Text(stringResource(R.string.tts_cast_reanalyze_action)) }
+                TextButton(onClick = { actions.onAnalyze(true) }, enabled = canAnalyze,
+                    modifier = Modifier.weight(1f).heightIn(min = AppDimens.bookInfoTouchTarget)) {
+                    Text(stringResource(R.string.tts_cast_reanalyze_action))
+                }
             }
             Text(stringResource(R.string.tts_cast_analyze_assign_hint),
                 style = MaterialTheme.typography.bodySmall,
@@ -53,6 +109,65 @@ internal fun TtsEnginePickerCastAnalysisCard(castState: TtsEnginePickerCastState
     }
 }
 
+/** 复用播放模式的整行单选，分析忙态只保留收紧选项。 */
+@Composable
+private fun TtsCastAiChoices(
+    state: TtsEnginePickerCastState,
+    actions: TtsEnginePickerCastActions,
+    editable: Boolean,
+) {
+    val shown = state.aiPermission
+    val canGrant = editable && state.modelConfigured && shown.targetId.isNotBlank()
+    val canRestrict = editable || state.analyzing
+    Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(AppDimens.manageActionSpacing)) {
+        TtsCastAiMode.entries.forEach { mode ->
+            val restrict = mode == TtsCastAiMode.OFF ||
+                (mode == TtsCastAiMode.MANUAL && shown.mode == TtsCastAiMode.AUTO)
+            ReadAloudParameterChoice(
+                label = stringResource(when (mode) {
+                    TtsCastAiMode.OFF -> R.string.tts_cast_ai_off
+                    TtsCastAiMode.MANUAL -> R.string.tts_cast_ai_manual
+                    TtsCastAiMode.AUTO -> R.string.tts_cast_ai_auto
+                }),
+                selected = shown.mode == mode && !state.loading &&
+                    (state.catalogGeneration > 0 || state.feedback == TtsEnginePickerCastFeedback.PERMISSION_SAVED),
+                enabled = if (restrict) canRestrict else canGrant,
+                onSelect = {
+                    // 目录读取失败或其他窗口改过权限时，仍允许明确关闭本书 AI。
+                    if (mode == TtsCastAiMode.OFF || mode != shown.mode) {
+                        actions.onAiMode(state.bookUrl, mode, shown)
+                    }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun TtsEnginePickerLocalCastFeedback(castState: TtsEnginePickerCastState) {
+    val feedback = when (castState.localFeedback) {
+        TtsEnginePickerLocalCastFeedback.NONE -> null
+        TtsEnginePickerLocalCastFeedback.UNAVAILABLE -> stringResource(R.string.tts_cast_local_unavailable)
+        TtsEnginePickerLocalCastFeedback.FAILED -> stringResource(R.string.tts_cast_local_failed)
+        TtsEnginePickerLocalCastFeedback.ANALYZED -> castState.localResult?.let { result ->
+            when {
+                result.dialogueCount == 0 -> stringResource(R.string.tts_cast_local_no_dialogue)
+                result.recognizedSpeakers == 0 -> stringResource(R.string.tts_cast_local_no_speakers, result.dialogueCount)
+                else -> stringResource(R.string.tts_cast_local_done, result.recognizedSpeakers,
+                    result.addedSpeakers, result.attributedDialogueCount, result.dialogueCount)
+            }
+        }
+    }
+    if (feedback != null) Text(feedback, style = MaterialTheme.typography.bodySmall,
+        color = if (castState.localFeedback == TtsEnginePickerLocalCastFeedback.FAILED)
+            MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
+    castState.localError?.let { error ->
+        Text(stringResource(R.string.tts_picker_error, error), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TtsEnginePickerCastSpeakerCard(
     speaker: TtsPickerSpeaker,
@@ -60,8 +175,9 @@ internal fun TtsEnginePickerCastSpeakerCard(
     actions: TtsEnginePickerCastActions,
     preview: ReadAloudVoicePreviewHost,
     engine: io.legado.app.help.tts.TtsEngineSetting?,
+    roleStatus: TtsPickerSpeakerRoleStatus = TtsPickerSpeakerRoleStatus(),
 ) {
-    val editable = !castState.loading && !castState.busy && !castState.analyzing
+    val editable = !castState.loading && !castState.busy && !castState.analyzing && !castState.localAnalyzing
     val voiceId = castState.cast.voiceFor(speaker)
     val voice = castState.voices.firstOrNull { it.id == voiceId }
     Surface(shape = composePanelShape(), color = pageCardContainerColor()) {
@@ -78,6 +194,28 @@ internal fun TtsEnginePickerCastSpeakerCard(
                 onPreview = if (editable && engine != null && voice != null) {
                     { preview.preview(engine, voice.toTtsVoice(), null) }
                 } else null)
+            if (roleStatus.voiceUnavailable || roleStatus.aliasConflict ||
+                speaker.voiceId.isNotBlank() || speaker.kindManuallySet
+            ) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(AppDimens.manageActionSpacing),
+                    verticalArrangement = Arrangement.spacedBy(AppDimens.manageActionSpacing),
+                ) {
+                    if (roleStatus.voiceUnavailable) {
+                        TtsEnginePickerRoleStatusLabel(R.string.tts_cast_role_status_voice_unavailable, warning = true)
+                    }
+                    if (roleStatus.aliasConflict) {
+                        TtsEnginePickerRoleStatusLabel(R.string.tts_cast_role_status_alias_conflict, warning = true)
+                    }
+                    if (speaker.voiceId.isNotBlank()) {
+                        TtsEnginePickerRoleStatusLabel(R.string.tts_cast_role_status_voice_override)
+                    }
+                    if (speaker.kindManuallySet) {
+                        TtsEnginePickerRoleStatusLabel(R.string.tts_cast_role_status_kind_manual)
+                    }
+                }
+            }
             Row(Modifier.fillMaxWidth()) {
                 TextButton(onClick = { actions.onVoiceTarget(TtsEnginePickerVoiceTarget(speaker = speaker.name)) },
                     enabled = editable && castState.kind != TtsPickerEngineKind.SYSTEM,
@@ -104,9 +242,27 @@ internal fun TtsEnginePickerCastSpeakerCard(
 }
 
 @Composable
+private fun TtsEnginePickerRoleStatusLabel(label: Int, warning: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        color = if (warning) colors.errorContainer else colors.secondaryContainer,
+    ) {
+        Text(
+            stringResource(label),
+            Modifier.padding(horizontal = AppDimens.bookInfoSmallSpacing, vertical = AppDimens.manageActionSpacing),
+            style = MaterialTheme.typography.labelSmall,
+            color = if (warning) colors.onErrorContainer else colors.onSecondaryContainer,
+        )
+    }
+}
+
+@Composable
 internal fun TtsEnginePickerCastFeedback(castState: TtsEnginePickerCastState, onRetry: () -> Unit) {
     val feedback = when (castState.feedback) {
         TtsEnginePickerCastFeedback.NONE -> null
+        TtsEnginePickerCastFeedback.PERMISSION_SAVED -> stringResource(R.string.tts_cast_ai_saved)
+        TtsEnginePickerCastFeedback.PERMISSION_FAILED -> stringResource(R.string.tts_cast_ai_failed)
         TtsEnginePickerCastFeedback.SAVED -> stringResource(R.string.tts_picker_cast_saved_hint)
         TtsEnginePickerCastFeedback.VOICE_UNDONE -> stringResource(R.string.tts_picker_voice_undone)
         TtsEnginePickerCastFeedback.ENGINE_CHANGED -> stringResource(R.string.tts_picker_saved)
@@ -117,20 +273,23 @@ internal fun TtsEnginePickerCastFeedback(castState: TtsEnginePickerCastState, on
         TtsEnginePickerCastFeedback.ANALYZED -> castState.result?.let {
             when {
                 it.superseded -> stringResource(R.string.tts_cast_analysis_superseded)
-                !it.complete -> stringResource(R.string.tts_cast_analysis_pending,
-                    it.addedSpeakers, it.resolvedLines, it.remainingLines)
                 it.failedChunks > 0 -> stringResource(R.string.tts_picker_cast_partial,
-                    it.addedSpeakers, it.resolvedLines, it.failedChunks)
-                else -> stringResource(R.string.tts_cast_analyze_done, it.addedSpeakers, it.resolvedLines)
+                    it.addedSpeakers, it.assignedLines, it.unknownLines, it.remainingLines, it.failedChunks)
+                !it.complete -> stringResource(R.string.tts_cast_analysis_pending,
+                    it.addedSpeakers, it.assignedLines, it.unknownLines, it.remainingLines)
+                it.fromCache -> stringResource(R.string.tts_cast_analysis_cached, it.assignedLines, it.unknownLines)
+                else -> stringResource(R.string.tts_cast_analyze_done,
+                    it.addedSpeakers, it.assignedLines, it.unknownLines)
             }
         }
     }
     if (feedback != null) Text(feedback, style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.primary)
+        color = if (castState.feedback == TtsEnginePickerCastFeedback.PERMISSION_FAILED)
+            MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
     castState.error?.let {
         Text(stringResource(R.string.tts_picker_error, it),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-        TextButton(onClick = onRetry, enabled = !castState.busy && !castState.analyzing) {
+        TextButton(onClick = onRetry, enabled = !castState.busy && !castState.analyzing && !castState.localAnalyzing) {
             Text(stringResource(R.string.tts_picker_retry))
         }
     }
@@ -156,7 +315,7 @@ internal fun TtsEnginePickerVoiceUndoCard(
     onDismissUndo: () -> Unit,
 ) {
     if (castState.voiceUndo == null) return
-    val editable = !castState.loading && !castState.busy && !castState.analyzing
+    val editable = !castState.loading && !castState.busy && !castState.analyzing && !castState.localAnalyzing
     Surface(shape = composePanelShape(), color = MaterialTheme.colorScheme.secondaryContainer) {
         Column(Modifier.fillMaxWidth().padding(AppDimens.panelSpacing),
             verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {

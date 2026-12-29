@@ -3020,7 +3020,7 @@
     <string name="tts_cast_analyze_summary_count">已识别 %1$d 章</string>
     <string name="tts_cast_analyze_action">识别</string>
     <string name="tts_cast_reanalyze_action">重新识别</string>
-    <string name="tts_cast_analyze_done">新增 %1$d 个角色，认出 %2$d 句对话</string>
+    <string name="tts_cast_analyze_done">本章 AI 建议：%2$d 句有说话人，%3$d 句未定。本次新增 %1$d 个角色。</string>
     <string name="tts_cast_analyze_nothing">这一章没有需要识别的对话</string>
     <string name="tts_cast_analyze_failed">识别失败，可以再试一次</string>
     <string name="tts_cast_analyze_skipped">这一章无法读取，已跳过</string>
@@ -3181,7 +3181,7 @@
     <string name="tts_picker_cast_analyzing">正在用已配置的 AI 模型分析本章…</string>
     <string name="tts_picker_cast_assign">自动分配未设置的音色</string>
     <string name="tts_picker_cast_assign_hint">按角色性别从内置目录补齐缺少的音色，保留你已选好的分配。</string>
-    <string name="tts_picker_cast_partial">新增 %1$d 个角色、归因 %2$d 句；另有 %3$d 批失败，可重试。</string>
+    <string name="tts_picker_cast_partial">本章 AI 建议：%2$d 句有说话人，%3$d 句未定。本次新增 %1$d 个角色。还有 %4$d 句待补，%5$d 批失败，可重试。</string>
     <string name="tts_picker_cast_apply_requested">已发送应用请求，队列将从当前段落更新，并保留暂停状态。</string>
     <string name="ai_binding_chat_summary">用于对话与划词问 AI；未指定时沿用第一个已配置模型。</string>
     <string name="ai_chat_new">新对话</string>
@@ -3677,7 +3677,7 @@
     <string name="ai_form_timeout_range">请求超时请输入 1 到 3600 秒，或留空使用默认值</string>
     <string name="tts_cast_cache_match_hint">对白归属仅在书籍、章节正文、书源、分析模型与角色重置记录一致时复用；旧章节标记不会跳过新分析。</string>
     <string name="tts_cast_analysis_superseded">分析期间角色设置已变化，过期结果未应用，请重新分析。</string>
-    <string name="tts_cast_analysis_pending">新增 %1$d 个角色，已归属 %2$d 条对白，仍有 %3$d 条待补；可继续分析，已完成批次会保留。</string>
+    <string name="tts_cast_analysis_pending">本章 AI 建议：%2$d 句有说话人，%3$d 句未定。本次新增 %1$d 个角色。还有 %4$d 句待补，可继续分析。</string>
     <string name="tts_single_voice_title">本书单人声音</string>
     <string name="tts_single_voice_hint">仅更改本书当前引擎的单人声音；恢复默认后跟随引擎设置。</string>
     <string name="tts_single_voice_unsupported">当前引擎没有可选声音，请切换到带声音目录的脚本引擎。</string>
@@ -3751,4 +3751,5 @@
     <string name="tts_picker_engine_count">%1$d 个引擎</string>
     <string name="tts_picker_voice_count">%1$d 个音色</string>
     <string name="tts_picker_current_voice">当前声音：%1$s</string>
+    <string name="tts_cast_analysis_cached">已读取本章缓存：AI 为 %1$d 句建议了说话人，%2$d 句未定。</string>
 </resources>

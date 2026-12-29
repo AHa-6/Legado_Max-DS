@@ -324,6 +324,7 @@ open class TtsEnginePickerDialog() : BaseComposeDialogFragment() {
 
     private fun hostBusy(): Boolean = managerBusy || engineApplying || pendingEngineNavigation != null ||
         viewModel.saveInFlight || viewModel.pendingSave != null || castViewModel.state.value.busy || castViewModel.state.value.analyzing ||
+        castViewModel.state.value.localAnalyzing ||
         parameterHost.state.value.submitting || parameterSubmitJob?.isActive == true
 
     private inline fun whenIdle(action: () -> Unit) {
@@ -357,6 +358,7 @@ open class TtsEnginePickerDialog() : BaseComposeDialogFragment() {
             when {
                 cast.voiceTarget != null -> { castViewModel.selectVoice(null); return }
                 cast.speakerEditor != null -> { castViewModel.updateSpeakerEditor(null); return }
+                cast.aiConfirmation != null -> { castViewModel.confirmAiMode(null); return }
                 cast.clearConfirmation -> { castViewModel.confirmClear(false); return }
             }
         }
@@ -379,7 +381,7 @@ open class TtsEnginePickerDialog() : BaseComposeDialogFragment() {
         val castState by castViewModel.state.collectAsStateWithLifecycle()
         val parameters by parameterHost.state.collectAsStateWithLifecycle()
         val busy = managerBusy || engineApplying || pendingEngineNavigation != null || pickerState.saving ||
-            castState.busy || castState.analyzing || parameters.submitting
+            castState.busy || castState.analyzing || castState.localAnalyzing || parameters.submitting
         val pickerUiState = pickerState.copy(saving = busy)
         val castUiState = castState.copy(busy = busy,
             error = parameterError(parameters) ?: castState.error)
@@ -509,7 +511,19 @@ open class TtsEnginePickerDialog() : BaseComposeDialogFragment() {
         onBuiltin = { whenIdle { castViewModel.switchToBuiltin() } },
         onPicker = { openPage(ReadAloudDrawerPage.ENGINES) },
         onAiSettings = { whenIdle { startActivity<ConfigActivity> { putExtra("configTag", ConfigTag.AI_CONFIG) } } },
+        onAiMode = { bookUrl, mode, shown ->
+            // 此操作属于整本书。分析中只能收紧，具体范围由 VM 再核对。
+            if (bookUrl == targetBook?.bookUrl && (!hostBusy() || castViewModel.state.value.analyzing)) {
+                castViewModel.setAiMode(bookUrl, mode, shown)
+            }
+        },
+        onConfirmAiMode = { dialog ->
+            if (dialog == null || (dialog is TtsCastAiDialog.Confirm && dialog.bookUrl == targetBook?.bookUrl && !hostBusy())) {
+                castViewModel.confirmAiMode(dialog)
+            }
+        },
         onAnalyze = { force -> whenIdle { syncCastTarget(); castViewModel.analyze(force) } },
+        onAnalyzeLocal = { whenIdle { syncCastTarget(); castViewModel.analyzeLocal() } },
         onAssign = { whenIdle { castViewModel.assignVoices() } },
         onVoiceTarget = { target -> whenIdle { castViewModel.selectVoice(target) } },
         onSaveVoice = { id -> whenIdle { castViewModel.saveVoice(id) } },

@@ -3,10 +3,27 @@ package io.legado.app.help.ai
 import io.legado.app.data.entities.ai.AiModelRef
 import io.legado.app.data.entities.ai.TtsCastConfig
 import io.legado.app.data.entities.ai.TtsCastSpeaker
+import io.legado.app.data.entities.ai.TtsCastSpeakerMatch
 import io.legado.app.data.entities.ai.TtsSpeakerKind
 
 internal data class TtsCastAnalysisSnapshot(val config: TtsCastConfig, val revision: Long)
-internal data class TtsCastQuestion(val lineId: Int, val key: TtsCastSegmentKey, val text: String, val context: String)
+
+/** 前后文以该句的精确坐标为界；原文中的同句重复出现时也不需要模型猜测目标位置。 */
+internal data class TtsCastQuestion(
+    val lineId: Int,
+    val key: TtsCastSegmentKey,
+    val text: String,
+    val before: String,
+    val after: String = "",
+    val speakerCues: List<String> = emptyList(),
+    val addressee: String? = null,
+) {
+    // 切分器只会把受限的「姓名：语气词…」作为无引号独立对白。
+    val hasPlainLabel: Boolean get() = before.trimEnd().let { it.endsWith('：') || it.endsWith(':') }
+
+    fun mentions(value: String): Boolean = value in before || value in text || value in after
+}
+
 internal data class TtsCastParsedAnalysis(val speakers: List<TtsCastSpeaker>,
     val assignments: List<TtsCastLineAttribution>, val reviewed: List<TtsCastSegmentKey>)
 
@@ -27,7 +44,12 @@ internal interface TtsCastAnalysisAccess {
 internal fun TtsCastConfig.mergeAiSpeakers(incoming: List<TtsCastSpeaker>): TtsCastConfig {
     val merged = speakers.toMutableList()
     incoming.forEach { candidate ->
-        val index = merged.indexOfFirst { it.name == candidate.name || candidate.name in it.aliases }
+        val match = copy(speakers = merged).resolveSpeaker(candidate.name)
+        val index = when (match) {
+            is TtsCastSpeakerMatch.Unique -> merged.indexOfFirst { it.name == match.speaker.name }
+            TtsCastSpeakerMatch.Ambiguous -> return@forEach
+            TtsCastSpeakerMatch.None -> -1
+        }
         if (index < 0) merged += candidate.copy(voiceId = "", kindManuallySet = false)
         else {
             val old = merged[index]

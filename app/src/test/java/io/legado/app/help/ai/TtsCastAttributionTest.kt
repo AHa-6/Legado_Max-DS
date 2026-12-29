@@ -1,6 +1,7 @@
 package io.legado.app.help.ai
 
 import io.legado.app.data.entities.ai.TtsCastConfig
+import io.legado.app.data.entities.ai.TtsCastSegment
 import io.legado.app.data.entities.ai.TtsCastSpeaker
 import io.legado.app.data.entities.ai.TtsSpeakerKind
 import org.junit.Assert.*
@@ -21,6 +22,49 @@ class TtsCastAttributionTest {
         },
     )
 
+    @Test fun `无引号发言与姓名分开且名册变化不改变原文键`() {
+        val text = "  小青：  嗯？！等一下。  "
+        val empty = TtsDialogueSplitter.split(text, TtsCastConfig())
+        val known = config.copy(speakers = listOf(alice.copy(aliases = listOf("小青"))))
+        val split = TtsDialogueSplitter.split(text, known)
+        assertEquals(listOf("小青", "嗯？！等一下。"), split.map { it.text })
+        assertEquals(listOf(-1, 0), split.map { it.dialogueIndex })
+        assertEquals(text.indexOf('嗯'), split.last().charStartInParagraph)
+        assertFalse(split.first().isDialogue)
+        assertTrue(empty.last().isDialogue)
+        assertNull(empty.last().speaker)
+        assertEquals("甲", split.last().speaker?.name)
+        assertEquals(TtsCastSegmentKey.of(empty.last()), TtsCastSegmentKey.of(split.last()))
+        for (line in listOf("系统提示：啊！升级了。", "标题：嗯？", "属性：哦！", "甲和乙：哎！", "小青：晴天。")) {
+            assertTrue(TtsDialogueSplitter.split(line, known).none { it.isDialogue })
+        }
+    }
+
+    @Test fun `同向引号拆出独立对白和中间旁白且人工只覆盖命中句`() {
+        val row = "“等等， “小船🚣靠岸，“上来吧！“"
+        val rows = listOf("甲说：“好。”", row)
+        val split = TtsDialogueSplitter.splitChapter(rows, config).filter { it.paragraphIndex == 1 }
+        assertEquals(listOf("等等，", "小船🚣靠岸", "上来吧！"), split.map { it.text })
+        assertEquals(listOf(0, -1, 1), split.map { it.dialogueIndex })
+        assertTrue(split.all { it.speaker == null && !it.inheritedSpeaker })
+        assertEquals(row.indexOf("上来"), split.last().charStartInParagraph)
+        val id = identity(rows)
+        val auto = TtsCastChapterAttribution(id, split.filter { it.isDialogue }.map {
+            TtsCastLineAttribution(TtsCastSegmentKey.of(it), "甲")
+        })
+        val mid = TtsCastManualChapterIdentity.create("book-a", 7, rows, "source-a")
+        val manual = TtsCastManualChapterAttribution(mid, listOf(TtsCastManualLineAttribution(
+            TtsCastSegmentKey.of(split.last()), TtsCastManualOverride(TtsCastManualKind.SPEAKER, "乙"))))
+        val units = TtsCastUnitPlanner.planChapter(rows, config.copy(narratorVoiceId = "narrator"),
+            attribution = auto, identity = id, manualAttribution = manual, manualIdentity = mid,
+            speakFilter = { it }).filter { it.paragraphIndex == 1 }
+        assertEquals(listOf("manual-a", "narrator", "manual-b"), units.map { it.voiceId })
+        assertEquals(split.map { it.charStartInParagraph }, units.map { it.charStartInParagraph })
+        for (line in listOf("“甲。“乙“", "“甲“文字“乙。“", "“甲。“文字“乙。”")) {
+            assertEquals(1, TtsDialogueSplitter.split(line, config).count { it.isDialogue })
+        }
+    }
+
     @Test fun `相同对白按精确坐标分配而非全局文本匹配`() {
         val split = TtsDialogueSplitter.splitChapter(paragraphs, config)
         assertEquals(listOf(1, 5, 1), split.map { it.charStartInParagraph })
@@ -39,6 +83,17 @@ class TtsCastAttributionTest {
         assertEquals("乙", plan.units.first().speakerName)
         assertEquals(5, plan.units.first().charStartInParagraph)
         assertTrue(plan.units.first().paragraphEnd)
+    }
+
+    @Test fun `旁白与对白都保留原文段落坐标`() {
+        val text = "前旁白。“好。”后旁白"
+        val segments = TtsDialogueSplitter.split(text, config)
+        assertEquals(listOf("前旁白", "好。", "后旁白"), segments.map { it.text })
+        assertEquals(listOf(0, 5, 8), segments.map { it.charStartInParagraph })
+
+        val units = TtsCastUnitPlanner.planParagraph(text, config, 0, speakFilter = { it })
+        assertEquals(listOf(0, 5, 8), units.map { it.charStartInParagraph })
+        assertEquals(listOf("前旁白", "好。", "后旁白"), units.map { it.text })
     }
 
     @Test fun `正文改动分段改动换源模型提示及书章变化均失效`() {
@@ -82,5 +137,30 @@ class TtsCastAttributionTest {
         val partial = TtsCastChapterAttribution(identity(), reviewed = keys.take(1))
         assertFalse(partial.covers(keys))
         assertTrue(partial.copy(reviewed = keys).covers(keys))
+    }
+
+    @Test fun `过滤朗读副本不改变原文坐标`() {
+        val filter: (String) -> String = { it.replace("。", "") }
+        val units = TtsCastUnitPlanner.planChapter(paragraphs, config,
+            attribution = record(), identity = identity(), speakFilter = filter)
+        assertEquals(listOf(1, 5, 1), units.map { it.charStartInParagraph })
+        assertEquals(listOf("好", "好", "好"), units.map { it.speakText })
+
+        val plan = TtsCastPlaybackPlanner.plan(paragraphs, config,
+            attribution = record(), identity = identity(), speakFilter = filter)
+        assertEquals(listOf(2, 2, 2), plan.units.map { it.textLength })
+        assertEquals(listOf("好", "好", "好"), plan.units.map { it.speakText })
+    }
+
+    @Test fun `片段无可靠原文坐标时回退整段不伪造游标`() {
+        val malformed = listOf(TtsCastSegment(
+            text = "不存在", speaker = alice, paragraphIndex = 0, isDialogue = true,
+            charStartInParagraph = 5, dialogueIndex = 0,
+        ))
+        val units = TtsCastUnitPlanner.expandSegments("原文", malformed, config, 0, 0) { it }
+        assertEquals(1, units.size)
+        assertEquals("原文", units.single().text)
+        assertEquals(0, units.single().charStartInParagraph)
+        assertNull(units.single().speaker)
     }
 }

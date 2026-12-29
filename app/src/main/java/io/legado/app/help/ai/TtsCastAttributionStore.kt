@@ -18,10 +18,24 @@ object TtsCastAttributionStore {
             }
         })
     }
-    /** 计算通知是否属于当前章，不初始化缓存或执行偏好 IO。 */
+    /** Automatic and manual records share the observer boundary but not storage keys or lifetimes. */
     fun isRecordKey(key: String?, identity: TtsCastChapterIdentity): Boolean =
-        key == TtsCastAttributionCache.preferenceKey(identity)
+        key == TtsCastAttributionCache.preferenceKey(identity) ||
+            key == TtsCastAttributionCache.manualPreferenceKey(identity)
 
     suspend fun read(identity: TtsCastChapterIdentity): TtsCastChapterAttribution? = cache.read(identity)
-    suspend fun write(attribution: TtsCastChapterAttribution): Boolean = cache.write(attribution)
+    suspend fun readManual(identity: TtsCastManualChapterIdentity): TtsCastManualChapterAttribution? =
+        cache.readManual(identity)
+
+    internal suspend fun updateManual(
+        identity: TtsCastManualChapterIdentity,
+        key: TtsCastSegmentKey,
+        override: TtsCastManualOverride?,
+    ): TtsCastManualAttributionUndo? = cache.updateManual(identity, key, override)
+
+    internal suspend fun undoManual(undo: TtsCastManualAttributionUndo): Boolean = cache.undoManual(undo)
+
+    /** 写入前在授权与角色修订的同一临界区内提交，序列化不占用配置锁。 */
+    internal suspend fun write(attribution: TtsCastChapterAttribution, commit: (() -> Unit) -> Boolean): Boolean =
+        cache.write(attribution, commit)
 }

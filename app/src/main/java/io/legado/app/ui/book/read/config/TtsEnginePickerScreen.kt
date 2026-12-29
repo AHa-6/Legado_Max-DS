@@ -65,6 +65,10 @@ internal fun TtsEnginePickerScreen(
         }
     }
     val selected = entries.firstOrNull { it.key == draft.engineKey }
+    val currentVoiceLabel = pickerState.voices.firstOrNull { it.id == draft.voiceId }?.name
+        ?: draft.voiceId.ifBlank { stringResource(R.string.tts_cast_voice_engine_default) }
+    val scopeLabel = if (book == null || draft.global) stringResource(R.string.tts_picker_scope_global)
+    else stringResource(R.string.tts_picker_scope_book)
     val filtered = remember(entries, draft.query) {
         entries.filter { draft.query.isBlank() || it.name.contains(draft.query.trim(), true) ||
             it.detail.contains(draft.query.trim(), true) }
@@ -143,6 +147,45 @@ internal fun TtsEnginePickerScreen(
                             Text(stringResource(R.string.close))
                         }
                     }
+                    Surface(
+                        shape = composePanelShape(),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(AppDimens.panelSpacing),
+                            verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
+                        ) {
+                            Text(stringResource(R.string.tts_picker_scope),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer)
+                            Text(
+                                stringResource(
+                                    R.string.tts_picker_current,
+                                    selected?.name ?: defaultName,
+                                    scopeLabel,
+                                ),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                            if (selected?.kind == TtsPickerEngineKind.BUILTIN ||
+                                selected?.kind == TtsPickerEngineKind.SCRIPT) {
+                                Text(
+                                    stringResource(R.string.tts_picker_current_voice, currentVoiceLabel),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                )
+                            }
+                            Text(
+                                if (draft.global) stringResource(R.string.tts_picker_global_hint)
+                                else stringResource(
+                                    R.string.tts_picker_book_hint,
+                                    book?.name.orEmpty(),
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                    }
                     Row(Modifier.fillMaxWidth()) {
                         TextButton(onClick = { draft = draft.copy(route = "library") }, enabled = !pickerState.saving, modifier = Modifier.weight(1f)) {
                             Text(stringResource(R.string.tts_resource_center))
@@ -158,6 +201,9 @@ internal fun TtsEnginePickerScreen(
                     OutlinedTextField(value = draft.query, enabled = !pickerState.saving, onValueChange = { draft = draft.copy(query = it) },
                         label = { Text(stringResource(R.string.tts_picker_search)) },
                         singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Text(stringResource(R.string.tts_picker_engine_count, filtered.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (pickerState.loading || pickerState.saving) LinearProgressIndicator(Modifier.fillMaxWidth())
                     LazyColumn(Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {

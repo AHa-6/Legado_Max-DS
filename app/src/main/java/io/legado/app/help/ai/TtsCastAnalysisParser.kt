@@ -5,6 +5,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import io.legado.app.data.entities.ai.TtsCastConfig
 import io.legado.app.data.entities.ai.TtsCastSpeaker
+import io.legado.app.data.entities.ai.TtsCastSpeakerMatch
 import io.legado.app.data.entities.ai.TtsSpeakerKind
 
 /** 校验模型行号与原文人名；纯 Gson 解析可在本地测试，无 Android JSON 依赖。 */
@@ -28,24 +29,30 @@ internal object TtsCastAnalysisParser {
             ?: throw IllegalArgumentException("Missing speaker list")
         val lines = json.get("lines")?.takeIf { it.isJsonArray }?.asJsonArray
             ?: throw IllegalArgumentException("Missing line list")
-        val speakers = mutableListOf<TtsCastSpeaker>()
-        val names = config.speakers.mapTo(mutableSetOf()) { it.name }
+        val candidates = mutableListOf<TtsCastSpeaker>()
+        val declaredNames = mutableSetOf<String>()
         speakerArray.take(80).forEach { entry ->
             val item = entry.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
             val name = item.text("name")?.trim().orEmpty()
-            if (!validName(name) || (name !in names && questions.none { name in it.context || name in it.text })) return@forEach
-            if (speakers.any { it.name == name }) return@forEach
+            if (!validName(name) || (config.speaker(name) == null && questions.none { it.mentions(name) })) return@forEach
+            if (!declaredNames.add(name)) return@forEach
             val aliases = item.get("aliases")?.takeIf { it.isJsonArray }?.asJsonArray?.toList().orEmpty()
                 .mapNotNull { alias -> alias.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
-                    ?.asString?.trim()?.takeIf { value -> validName(value) && value != name && value !in names &&
-                        questions.any { value in it.context } } }.distinct().take(4)
+                    ?.asString?.trim()?.takeIf { value -> validName(value) && value != name &&
+                        questions.any { it.mentions(value) } } }.distinct()
             val kind = when (item.text("kind")?.lowercase()) {
                 "male", "m", "男", "男性" -> TtsSpeakerKind.MALE
                 "female", "f", "女", "女性" -> TtsSpeakerKind.FEMALE
                 else -> guessKindFromName(name)
             }
-            speakers += TtsCastSpeaker(name, aliases, kind, occurrenceCount = 1)
-            names += name
+            candidates += TtsCastSpeaker(name, aliases, kind, occurrenceCount = 1)
+        }
+        // 收齐正名后再审别名，先后顺序不能决定归属。已有称呼（含共享别名）保持原状。
+        val aliasClaims = candidates.flatMap { it.aliases }.groupingBy { it }.eachCount()
+        val speakers = candidates.map { candidate ->
+            candidate.copy(aliases = candidate.aliases.filter {
+                it !in declaredNames && aliasClaims[it] == 1 && config.resolveSpeaker(it) == TtsCastSpeakerMatch.None
+            }.take(4))
         }
         val merged = config.mergeAiSpeakers(speakers)
         val byId = questions.associateBy { it.lineId }
@@ -66,11 +73,21 @@ internal object TtsCastAnalysisParser {
                 reviewed += question.key
                 continue
             }
-            val speaker = line.text("speaker")?.trim()?.let(merged::matchSpeaker)
-            if (speaker != null) {
-                reviewed += question.key
-                assignments += TtsCastLineAttribution(question.key, speaker.name)
+            val name = line.text("speaker")?.trim()?.takeUnless { it in pronouns } ?: continue
+            val speaker = merged.matchSpeaker(name) ?: continue
+            reviewed += question.key
+            // 明确标签与建议冲突时只记已检查，不用本地猜测替模型作答或触发反复补查。
+            val listener = question.addressee?.takeUnless { it in pronouns }?.let(merged::matchSpeaker)
+            val conflict = listener?.name == speaker.name || question.speakerCues.any { cue ->
+                if (cue in pronouns) return@any false
+                when (val match = merged.resolveSpeaker(cue)) {
+                    is TtsCastSpeakerMatch.Unique -> match.speaker.name != speaker.name
+                    TtsCastSpeakerMatch.Ambiguous -> true
+                    TtsCastSpeakerMatch.None -> question.hasPlainLabel
+                }
             }
+            // 存经验证的原称呼，回放时再用最新名册解析，不能把合并期间的正名永久写死。
+            if (!conflict) assignments += TtsCastLineAttribution(question.key, name)
         }
         return TtsCastParsedAnalysis(speakers, assignments, reviewed.toList())
     }

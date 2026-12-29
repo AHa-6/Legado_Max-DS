@@ -6,11 +6,14 @@ import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.HttpTTS
 import io.legado.app.data.entities.ai.AiModelRef
 import io.legado.app.data.entities.ai.TtsCastConfig
+import io.legado.app.domain.model.TtsCastAiPermission
 import io.legado.app.help.ai.AiConfigStore
 import io.legado.app.help.ai.TtsCastAnalyzer
 import io.legado.app.help.ai.TtsCastAttributionStore
 import io.legado.app.help.ai.TtsCastChapterAttribution
 import io.legado.app.help.ai.TtsCastChapterIdentity
+import io.legado.app.help.ai.TtsCastManualChapterAttribution
+import io.legado.app.help.ai.TtsCastManualChapterIdentity
 import io.legado.app.help.ai.TtsCastPlayPlan
 import io.legado.app.help.ai.TtsCastPlayUnit
 import io.legado.app.help.ai.TtsCastPlaybackPlanner
@@ -38,6 +41,7 @@ internal data class HttpReadAloudCastRequest(
     val httpTts: HttpTTS?,
     val readAloudByPage: Boolean,
     val nextChapter: TextChapter?,
+    val traceSession: Long = 0L,
 )
 
 /**
@@ -48,9 +52,11 @@ internal data class HttpReadAloudCastPreparation(
     val request: HttpReadAloudCastRequest,
     val modelRef: AiModelRef,
     val identity: TtsCastChapterIdentity,
+    val manualIdentity: TtsCastManualChapterIdentity,
     val config: TtsCastConfig,
     val manualRevision: Long,
     val attribution: TtsCastChapterAttribution?,
+    val manualAttribution: TtsCastManualChapterAttribution?,
     val plan: TtsCastPlayPlan,
     val engineKey: String,
     val engineKind: TtsCacheParams.Kind,
@@ -60,17 +66,20 @@ internal data class HttpReadAloudCastPreparation(
     val speechRate: Int,
     val playbackSpeed: Float,
     val streamAudio: Boolean,
-    val analysisReady: Boolean,
     val cacheEngineKey: String,
     val cacheSpeedKey: String?,
     val cacheVoiceEnabled: Boolean,
+    /** 音频准备不携带授权；仅正式播放当前章时在 IO 读取、交给分析副本。 */
+    val aiPermission: TtsCastAiPermission = TtsCastAiPermission(),
 ) {
+    val analysisReady: Boolean get() = aiPermission.allows(automatic = true, enabled = config.enabled)
     val unitsById: Map<String, TtsCastPlayUnit> = plan.units.associateBy { it.mediaId }
     val paragraphLengths: List<Int> = request.paragraphs.map { it.length }
 
     /** Compare prepared inputs without requiring multi-voice mode (also used when disabling it). */
     fun hasSameInputs(other: HttpReadAloudCastPreparation): Boolean =
-        identity == other.identity && manualRevision == other.manualRevision &&
+        identity == other.identity && manualIdentity == other.manualIdentity &&
+            manualAttribution == other.manualAttribution && manualRevision == other.manualRevision &&
             engineKey == other.engineKey && speechRate == other.speechRate &&
             streamAudio == other.streamAudio && cacheEngineKey == other.cacheEngineKey &&
             cacheSpeedKey == other.cacheSpeedKey && cacheVoiceEnabled == other.cacheVoiceEnabled &&
@@ -79,7 +88,7 @@ internal data class HttpReadAloudCastPreparation(
     /** Roster merges and playback settings do not alter the model's chapter analysis inputs. */
     fun isAnalysisCompatible(other: HttpReadAloudCastPreparation): Boolean =
         identity == other.identity && manualRevision == other.manualRevision &&
-            config.enabled && other.config.enabled
+            analysisReady && other.analysisReady && aiPermission == other.aiPermission
 
     fun voice(voiceId: String?): TtsVoice? = voiceId?.takeIf { it.isNotBlank() }?.let { id ->
         voices.firstOrNull { it.id == id } ?: TtsVoice(id = id, name = id)
@@ -119,8 +128,21 @@ internal data class HttpReadAloudCastPreparation(
                 modelFingerprint = modelFingerprint,
                 castRevision = config.attributionRevision,
             )
+            val manualIdentity = TtsCastManualChapterIdentity.create(
+                bookUrl = request.book.bookUrl,
+                chapterIndex = request.chapter.chapter.index,
+                paragraphs = request.paragraphs,
+                sourceIdentity = request.sourceIdentity,
+            )
             val attribution = if (config.enabled) try {
                 TtsCastAttributionStore.read(identity)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                null
+            } else null
+            val manualAttribution = if (config.enabled) try {
+                TtsCastAttributionStore.readManual(manualIdentity)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
@@ -166,6 +188,8 @@ internal data class HttpReadAloudCastPreparation(
                 startOffset = cursor.characterOffset,
                 attribution = attribution,
                 identity = identity,
+                manualAttribution = manualAttribution,
+                manualIdentity = manualIdentity,
                 speakFilter = { it.replace(AppPattern.notReadAloudRegex, "") },
             )
             val cacheSpeedKey = if (AppConfig.ttsCacheKeySpeed || engineKind == TtsCacheParams.Kind.BUILTIN) {
@@ -177,13 +201,13 @@ internal data class HttpReadAloudCastPreparation(
             } else null
             currentCoroutineContext().ensureActive()
             HttpReadAloudCastPreparation(
-                request, modelRef, identity, config, stored.revision, attribution, plan,
-                engineKey, engineKind, engine, voices, defaultVoice, speechRate,
+                request, modelRef, identity, manualIdentity, config, stored.revision,
+                attribution, manualAttribution, plan, engineKey, engineKind, engine, voices,
+                defaultVoice, speechRate,
                 if (engineKind == TtsCacheParams.Kind.BUILTIN) {
                     TtsCacheParams.builtinPlaybackSpeed(speechRate)
                 } else 1f,
                 AppConfig.streamReadAloudAudio,
-                config.enabled && localOr(false) { TtsCastAnalyzer.isReady(request.book.bookUrl, modelRef) },
                 cacheEngineKey, cacheSpeedKey,
                 AppConfig.ttsCacheKeyVoice || engineKind == TtsCacheParams.Kind.BUILTIN,
             )

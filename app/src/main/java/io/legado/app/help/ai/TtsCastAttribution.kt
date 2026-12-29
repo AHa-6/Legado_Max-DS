@@ -28,8 +28,8 @@ data class TtsCastChapterIdentity(
     val sourceFingerprint: String,
     val modelFingerprint: String,
     val castRevision: String,
-    val splitterVersion: Int = 2,
-    val promptVersion: Int = 2,
+    val splitterVersion: Int = 3,
+    val promptVersion: Int = 4,
 ) {
     companion object {
         fun create(bookUrl: String, chapterIndex: Int, paragraphs: List<String>,
@@ -50,6 +50,68 @@ data class TtsCastSegmentKey(val paragraphIndex: Int, val dialogueIndex: Int, va
 }
 
 data class TtsCastLineAttribution(val key: TtsCastSegmentKey, val speakerName: String)
+
+/** 人工修正单独使用书、章、来源和原文指纹，不依赖模型、提示版本或自动缓存修订。 */
+data class TtsCastManualChapterIdentity(
+    val bookFingerprint: String,
+    val chapterIndex: Int,
+    val contentFingerprint: String,
+    val sourceFingerprint: String,
+) {
+    fun matches(expected: TtsCastManualChapterIdentity): Boolean = this == expected
+
+    companion object {
+        fun create(bookUrl: String, chapterIndex: Int, paragraphs: List<String>, sourceIdentity: String) =
+            TtsCastManualChapterIdentity(
+                bookFingerprint = TtsCastFingerprint.text(bookUrl),
+                chapterIndex = chapterIndex,
+                contentFingerprint = TtsCastFingerprint.chapter(paragraphs),
+                sourceFingerprint = TtsCastFingerprint.text(sourceIdentity),
+            )
+    }
+}
+
+enum class TtsCastManualKind { SPEAKER, NARRATOR, UNKNOWN }
+
+data class TtsCastManualOverride(val kind: TtsCastManualKind, val speakerName: String? = null)
+data class TtsCastManualLineAttribution(val key: TtsCastSegmentKey, val override: TtsCastManualOverride)
+
+data class TtsCastManualChapterAttribution(
+    val identity: TtsCastManualChapterIdentity,
+    val assignments: List<TtsCastManualLineAttribution> = emptyList(),
+    /** Increased for every committed edit so undo cannot overwrite a later edit in this chapter. */
+    val revision: Long = 0L,
+) {
+    fun applyTo(
+        segments: List<TtsCastSegment>,
+        config: TtsCastConfig,
+        expected: TtsCastManualChapterIdentity,
+    ): List<TtsCastSegment> {
+        if (!identity.matches(expected)) return segments
+        val unique = assignments.groupBy { it.key }.filterValues { it.size == 1 }
+        return segments.map { segment ->
+            val override = unique[TtsCastSegmentKey.of(segment)]?.singleOrNull()?.override
+                ?: return@map segment
+            if (segment.dialogueIndex < 0) return@map segment
+            when (override.kind) {
+                TtsCastManualKind.SPEAKER -> {
+                    val speaker = override.speakerName?.let(config::matchSpeaker)
+                    segment.copy(speaker = speaker, isDialogue = true, inheritedSpeaker = false)
+                }
+                TtsCastManualKind.NARRATOR -> segment.copy(speaker = null, isDialogue = false, inheritedSpeaker = false)
+                TtsCastManualKind.UNKNOWN -> segment.copy(speaker = null, isDialogue = true, inheritedSpeaker = false)
+            }
+        }
+    }
+}
+
+data class TtsCastManualAttributionUndo(
+    val identity: TtsCastManualChapterIdentity,
+    val key: TtsCastSegmentKey,
+    val previous: TtsCastManualOverride?,
+    val written: TtsCastManualOverride?,
+    val expectedRevision: Long,
+)
 
 data class TtsCastChapterAttribution(
     val identity: TtsCastChapterIdentity,

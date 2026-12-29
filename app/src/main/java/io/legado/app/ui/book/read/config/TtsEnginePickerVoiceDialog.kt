@@ -5,12 +5,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -24,9 +26,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.Alignment
 import io.legado.app.R
 import io.legado.app.domain.model.TtsPickerVoice
 import io.legado.app.ui.theme.AppDimens
+import io.legado.app.ui.theme.composePanelShape
 
 /**
  * 音色选择面板（复用内置脚本的真实音色目录）。
@@ -66,17 +70,36 @@ internal fun TtsEnginePickerVoicePanel(
             ).any { it.contains(draft.query.trim(), true) })
         }
     }
+    val currentVoiceLabel = voices.firstOrNull { it.id == selectedVoiceId }?.name
+        ?: selectedVoiceId.ifBlank { stringResource(R.string.tts_cast_voice_engine_default) }
     Column(
         Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(AppDimens.cardSpacing),
     ) {
-        Row {
+        Row(Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget),
+            verticalAlignment = Alignment.CenterVertically) {
             Text(
                 stringResource(R.string.tts_picker_voice_title),
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleMedium,
             )
             TextButton(onClick = onBack, enabled = !saving) { Text(stringResource(R.string.cancel)) }
+        }
+        Surface(
+            shape = composePanelShape(),
+            color = MaterialTheme.colorScheme.secondaryContainer,
+        ) {
+            Column(
+                Modifier.fillMaxWidth().padding(AppDimens.panelSpacing),
+                verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
+            ) {
+                Text(stringResource(R.string.tts_picker_current_voice, currentVoiceLabel),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer)
+                Text(stringResource(R.string.tts_picker_voice_count, filtered.size),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer)
+            }
         }
         if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
         error?.let {
