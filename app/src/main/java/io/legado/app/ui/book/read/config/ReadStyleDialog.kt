@@ -1,11 +1,17 @@
 package io.legado.app.ui.book.read.config
 
 import android.content.DialogInterface
+import android.graphics.Typeface
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.RadioButton
 import androidx.core.view.get
 import com.github.liuyueyi.quick.transfer.constants.TransType
 import io.legado.app.R
@@ -18,6 +24,7 @@ import io.legado.app.databinding.ItemReadStyleBinding
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.lib.dialogs.selector
+import io.legado.app.lib.theme.Selector
 import io.legado.app.lib.theme.accentColor
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.getPrimaryTextColor
@@ -75,6 +82,7 @@ class ReadStyleDialog : BaseDialogFragment(R.layout.dialog_read_book_style),
         tvPageAnim.setTextColor(textColor)
         tvBgTs.setTextColor(textColor)
         tvShareLayout.setTextColor(textColor)
+        initButtonStyles(bg, textColor)
         dsbTextSize.valueFormat = {
             (it + 5).toString()
         }
@@ -98,6 +106,86 @@ class ReadStyleDialog : BaseDialogFragment(R.layout.dialog_read_book_style),
                     showBgTextConfig(ReadBookConfig.configList.lastIndex)
                 }
             }
+        }
+    }
+
+    // 仅覆盖本面板的按钮外观，不影响全局复用的文字与单选控件。
+    private fun initButtonStyles(bg: Int, textColor: Int) = binding.run {
+        val accent = requireContext().accentColor
+        val buttonBg = ColorUtils.blendColors(bg, textColor, 0.06f)
+        val pressedBg = ColorUtils.blendColors(bg, textColor, 0.12f)
+        val border = ColorUtils.blendColors(bg, textColor, 0.55f)
+        listOf(
+            textFontWeightConverter, tvTextFont, tvTextIndent,
+            chineseConverter, tvPadding, tvTip
+        ).forEach { button ->
+            button.background = Selector.shapeBuild()
+                .setCornerRadius(4.dpToPx())
+                .setStrokeWidth(1.dpToPx())
+                .setDefaultBgColor(buttonBg)
+                .setDefaultStrokeColor(border)
+                .setPressedBgColor(pressedBg)
+                .setPressedStrokeColor(accent)
+                .setFocusedBgColor(pressedBg)
+                .setFocusedStrokeColor(accent)
+                .create()
+        }
+        for (i in 0 until rgPageAnim.childCount) {
+            val button = rgPageAnim[i] as RadioButton
+            button.background = StateListDrawable().apply {
+                // 组合状态必须在单一状态前，按下或聚焦时仍保留选中底线。
+                addState(
+                    intArrayOf(android.R.attr.state_checked, android.R.attr.state_pressed),
+                    pageAnimBackground(pressedBg, accent, true)
+                )
+                addState(
+                    intArrayOf(android.R.attr.state_checked, android.R.attr.state_focused),
+                    pageAnimBackground(pressedBg, accent, true)
+                )
+                addState(
+                    intArrayOf(android.R.attr.state_checked),
+                    pageAnimBackground(buttonBg, accent, true)
+                )
+                addState(
+                    intArrayOf(android.R.attr.state_pressed),
+                    pageAnimBackground(pressedBg, accent, false)
+                )
+                addState(
+                    intArrayOf(android.R.attr.state_focused),
+                    pageAnimBackground(pressedBg, accent, false)
+                )
+                addState(
+                    intArrayOf(),
+                    pageAnimBackground(buttonBg, border, false)
+                )
+            }
+            button.setPadding(5.dpToPx(), 5.dpToPx(), 5.dpToPx(), 5.dpToPx())
+            button.setTextColor(textColor)
+        }
+    }
+
+    private fun pageAnimBackground(bg: Int, border: Int, checked: Boolean): Drawable {
+        val outline = GradientDrawable().apply {
+            setColor(bg)
+            cornerRadius = 4.dpToPx().toFloat()
+            setStroke(if (checked) 2.dpToPx() else 1.dpToPx(), border)
+        }
+        if (!checked) return outline
+        val underline = GradientDrawable().apply { setColor(border) }
+        return LayerDrawable(arrayOf(outline, underline)).apply {
+            setLayerGravity(1, Gravity.BOTTOM)
+            setLayerHeight(1, 3.dpToPx())
+            setLayerInset(1, 2.dpToPx(), 0, 2.dpToPx(), 1.dpToPx())
+        }
+    }
+
+    private fun updatePageAnimButtons() = binding.run {
+        for (i in 0 until rgPageAnim.childCount) {
+            val button = rgPageAnim[i] as RadioButton
+            button.setTypeface(
+                button.typeface,
+                if (button.isChecked) Typeface.BOLD else Typeface.NORMAL
+            )
         }
     }
 
@@ -139,6 +227,7 @@ class ReadStyleDialog : BaseDialogFragment(R.layout.dialog_read_book_style),
             ReadBookConfig.pageAnim = binding.rgPageAnim.getIndexById(checkedId)
             callBack?.upPageAnim()
             ReadBook.loadContent(false)
+            updatePageAnimButtons()
         }
         cbShareLayout.onCheckedChangeListener = { _, isChecked ->
             ReadBookConfig.shareLayout = isChecked
@@ -191,6 +280,7 @@ class ReadStyleDialog : BaseDialogFragment(R.layout.dialog_read_book_style),
                 rgPageAnim.check(rgPageAnim[it].id)
             }
         }
+        updatePageAnimButtons()
         ReadBookConfig.let {
             dsbTextSize.progress = it.textSize - 5
             dsbTextLetterSpacing.progress = (it.letterSpacing * 100).toInt() + 50
