@@ -61,7 +61,7 @@ private const val COVER_DISPLAY_SNAPSHOT_MAX_DIMENSION = 1024
  * @param cornerRadius 封面圆角
  * @param loadOnlyWifi 是否只允许 WiFi 下加载网络封面
  * @param onImageAspectRatio 仅真实图片成功时回报原图宽高比，默认/HTML/失败均不回报
- * @param onCoverPixelsChange 最终展示图的自有小像素快照，null 表示重置或无法采样
+ * @param onCoverPixelsChange 最终展示图的像素及实际采样宽高，null 表示重置或无法采样
  */
 @Composable
 fun AppBookCover(
@@ -75,7 +75,7 @@ fun AppBookCover(
     cornerRadius: Dp = AppDimens.bookCoverCornerRadius,
     loadOnlyWifi: Boolean = false,
     onImageAspectRatio: ((Float) -> Unit)? = null,
-    onCoverPixelsChange: ((IntArray?) -> Unit)? = null,
+    onCoverPixelsChange: ((CoverPixelSnapshot?) -> Unit)? = null,
 ) {
     var bounds by remember { mutableStateOf(IntSize.Zero) }
     val request = AppBookCoverRequest(coverPath, sourceOrigin, name, author, galleryIdentity, loadOnlyWifi)
@@ -83,7 +83,7 @@ fun AppBookCover(
     val reportPixels by rememberUpdatedState(onCoverPixelsChange)
     val reportRatio by rememberUpdatedState(onImageAspectRatio)
     LaunchedEffect(artwork, onCoverPixelsChange != null) {
-        reportPixels?.invoke(artwork.pixels)
+        reportPixels?.invoke(artwork.snapshot)
         artwork.imageAspectRatio?.let { reportRatio?.invoke(it) }
     }
     AppBookCover(

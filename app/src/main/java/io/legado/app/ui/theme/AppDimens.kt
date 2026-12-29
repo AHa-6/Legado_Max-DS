@@ -180,8 +180,7 @@ object AppDimens {
     val bookInfoSmallSpacing: Dp = 4.dp
     val bookInfoSectionSpacing: Dp = 8.dp
     val bookInfoTagHorizontalPadding: Dp = 8.dp
-    val bookInfoTagVerticalPadding: Dp = 3.dp
-    val bookInfoTagCornerRadius: Dp = 8.dp
+    val bookInfoTagVerticalPadding: Dp = bookInfoSmallSpacing
     val bookInfoTouchTarget: Dp = 48.dp
     // MD3 Material Tonal：36dp 表面 / 20dp 图标；48dp 命中区不重叠。
     val bookInfoTopBarHeight: Dp = 64.dp
@@ -196,8 +195,8 @@ object AppDimens {
     val bookInfoSourceIconSize: Dp = 14.dp
     val bookInfoFabIconSize: Dp = 18.dp
     val bookInfoFabSpacer: Dp = 88.dp
-    /** 与详情页 XML 的 vw_backdrop_fade(4dp) 联动，缩短信息区与动作区之间的留白。 */
-    val bookInfoHeaderBottomPadding: Dp = 4.dp
+    /** 有标签时计入标签行触控区，无标签时只保留这段底距。 */
+    val bookInfoHeaderBottomPadding: Dp = bookInfoSectionSpacing
 
     // ── 书架条目（列表 / 网格，尺寸对齐原 item_bookshelf_* 布局）──
 

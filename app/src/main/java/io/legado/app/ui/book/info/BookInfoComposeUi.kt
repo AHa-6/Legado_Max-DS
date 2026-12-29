@@ -5,25 +5,26 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -32,10 +33,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -46,12 +47,13 @@ import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.theme.AppDimens
+import io.legado.app.ui.theme.composeActionShape
+import io.legado.app.ui.theme.composePanelShape
 import io.legado.app.ui.theme.fadingEdge
 import io.legado.app.ui.widget.components.AppBookCover
+import io.legado.app.ui.widget.components.CoverPixelSnapshot
 
 private const val BookInfoCoverDefaultAspectRatio = 5f / 7f
-// 头部留白与 XML 渐变同步，避免信息区与正文按钮之间出现额外空隙。
-private val BookInfoHeaderBottomPadding = AppDimens.bookInfoHeaderBottomPadding
 
 private fun bookInfoCoverHeightDp(aspectRatio: Float): Dp {
     val ratio = aspectRatio.takeIf { it.isFinite() && it > 0f }
@@ -83,29 +85,26 @@ fun BookInfoHeaderWithBackdrop(
 ) {
     val base = MaterialTheme.colorScheme
     val colorEnabled = followCoverColor && !AppConfig.isEInkMode
-    var coverPixels by remember(state.bookUrl, state.coverPath, state.origin) {
-        mutableStateOf<IntArray?>(null)
+    var coverPixels by remember(state.bookUrl, state.coverPath, state.origin, colorEnabled) {
+        mutableStateOf<CoverPixelSnapshot?>(null)
     }
-    val rawSeed by rememberCoverSeedColor(
-        pixels = coverPixels,
-        enabled = colorEnabled,
-        fallback = base.primary,
-    )
+    val rawSeed by rememberBookInfoCoverSeed(coverPixels, colorEnabled)
     val targetScheme = remember(base, rawSeed) {
-        tintedColorScheme(base, rawSeed, base.surface.luminance() < 0.5f)
+        bookInfoColorScheme(base, rawSeed)
     }
     val scheme = rememberAnimatedBookInfoColorScheme(targetScheme)
-    val overlay by animateColorAsState(
-        targetValue = bookInfoSeedOverlay(targetScheme, rawSeed) ?: Color.Transparent,
+    val seed by animateColorAsState(
+        targetValue = rawSeed ?: base.primary.copy(alpha = 0f),
         animationSpec = tween(BookInfoTintDurationMillis, easing = FastOutSlowInEasing),
-        label = "book_info_seed_overlay",
+        label = "book_info_seed",
     )
+    val overlay = bookInfoSeedOverlay(scheme, seed)
     SideEffect {
         onColorSchemeChange(scheme)
         onSeedOverlayChange(overlay.toArgb())
     }
     MaterialTheme(colorScheme = scheme) {
-        val mid = lerp(scheme.surface, overlay.copy(alpha = 1f), 0.08f * overlay.alpha)
+        val mid = lerp(scheme.surface, seed, 0.08f * seed.alpha)
         BookInfoHeader(
             modifier = modifier.background(
                 Brush.verticalGradient(
@@ -150,7 +149,7 @@ fun BookInfoHeader(
     onOriginClick: () -> Unit = {},
     onKindClick: (String) -> Unit = {},
     onKindLongClick: ((String) -> Unit)? = null,
-    onCoverPixelsChange: ((IntArray?) -> Unit)? = null,
+    onCoverPixelsChange: ((CoverPixelSnapshot?) -> Unit)? = null,
 ) {
     var coverRatio by remember(state.coverPath) { mutableStateOf(BookInfoCoverDefaultAspectRatio) }
     val coverHeight = bookInfoCoverHeightDp(coverRatio)
@@ -159,9 +158,7 @@ fun BookInfoHeader(
             start = AppDimens.screenPadding,
             top = AppDimens.screenPadding,
             end = AppDimens.screenPadding,
-            bottom = BookInfoHeaderBottomPadding,
         ),
-        verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSpacing),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -183,46 +180,47 @@ fun BookInfoHeader(
                 onImageAspectRatio = { coverRatio = it },
                 onCoverPixelsChange = onCoverPixelsChange,
             )
-            Column(
-                modifier = Modifier.weight(1f).align(Alignment.CenterVertically)
-                    .padding(vertical = AppDimens.bookInfoSectionSpacing),
-                verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
-            ) {
+            val hasAuthor = showAuthor && state.author.isNotBlank()
+            val hasOrigin = showOrigin && state.originName.isNotBlank()
+            Column(modifier = Modifier.weight(1f).align(Alignment.CenterVertically)) {
                 Text(
                     text = state.name,
-                    modifier = Modifier.fillMaxWidth()
-                        .heightIn(min = AppDimens.bookInfoTouchTarget)
-                        .wrapContentHeight(Alignment.CenterVertically)
-                        .combinedClickable(onClick = onNameClick, onLongClick = onNameLongClick),
-                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.bookInfoTextModifier(
+                        alignment = if (hasAuthor || hasOrigin) Alignment.BottomStart else Alignment.CenterStart,
+                        onClick = onNameClick,
+                        onLongClick = onNameLongClick,
+                    ),
+                    style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (showAuthor && state.author.isNotBlank()) {
+                if (hasAuthor) {
                     Text(
                         text = state.author,
-                        modifier = Modifier.fillMaxWidth()
-                            .heightIn(min = AppDimens.bookInfoTouchTarget)
-                            .wrapContentHeight(Alignment.CenterVertically)
-                            .combinedClickable(onClick = onAuthorClick, onLongClick = onAuthorLongClick),
+                        modifier = Modifier.bookInfoTextModifier(
+                            alignment = if (hasOrigin) Alignment.CenterStart else Alignment.TopStart,
+                            onClick = onAuthorClick,
+                            onLongClick = onAuthorLongClick,
+                        ),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (showOrigin && state.originName.isNotBlank()) {
+                if (hasOrigin) {
                     Text(
                         text = state.originName,
-                        modifier = Modifier.fillMaxWidth()
-                            .heightIn(min = AppDimens.bookInfoTouchTarget)
-                            .wrapContentHeight(Alignment.CenterVertically)
-                            .clickable(role = Role.Button,
-                                onClickLabel = stringResource(R.string.change_origin), onClick = onOriginClick),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.bookInfoTextModifier(
+                            alignment = Alignment.TopStart,
+                            onClick = if (state.isLocal) null else onOriginClick,
+                            onClickLabel = stringResource(R.string.edit_book_source),
+                        ),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (state.isLocal) MaterialTheme.colorScheme.onSurfaceVariant
+                            else MaterialTheme.colorScheme.primary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -241,13 +239,48 @@ fun BookInfoHeader(
             }
         }
         if (labels.isNotEmpty()) {
-            BookInfoTagRow(labels = labels, keyPrefix = "book-info-label",
-                onClick = onKindClick, onLongClick = onKindLongClick)
+            BookInfoTagRow(
+                labels = labels,
+                keyPrefix = "book-info-label",
+                onClick = onKindClick,
+                onLongClick = onKindLongClick,
+            )
+        } else {
+            Spacer(Modifier.height(AppDimens.bookInfoHeaderBottomPadding))
         }
     }
 }
 
-/** 标签表面按 MD3 的强调小标签排版，48dp 约束留在可交互文字层。 */
+/** 外层保留独立的触控范围，内层只在文字周围绘制反馈，首尾两行向中间靠拢。 */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Modifier.bookInfoTextModifier(
+    alignment: Alignment,
+    onClick: (() -> Unit)?,
+    onLongClick: (() -> Unit)? = null,
+    onClickLabel: String? = null,
+): Modifier {
+    val interactions = remember { MutableInteractionSource() }
+    val target = if (onClick == null) this else combinedClickable(
+        interactionSource = interactions,
+        indication = null,
+        role = Role.Button,
+        onClickLabel = onClickLabel,
+        onClick = onClick,
+        onLongClick = onLongClick,
+    )
+    return target
+        .sizeIn(
+            minWidth = AppDimens.bookInfoTouchTarget,
+            minHeight = AppDimens.bookInfoTouchTarget,
+        )
+        .wrapContentSize(alignment)
+        .clip(composeActionShape())
+        .indication(interactions, ripple(bounded = false, color = MaterialTheme.colorScheme.onSurface))
+        .padding(horizontal = AppDimens.bookInfoSmallSpacing, vertical = AppDimens.bookInfoSmallSpacing / 2)
+}
+
+/** 标签行把上下留白算进触控区，避免出现可点击分类时额外撑高。波纹只画在小卡片内。 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BookInfoTagRow(
@@ -258,7 +291,7 @@ private fun BookInfoTagRow(
     onLongClick: ((String) -> Unit)? = null,
 ) {
     val listState = rememberLazyListState()
-    val shape = RoundedCornerShape(AppDimens.bookInfoTagCornerRadius)
+    val shape = composePanelShape()
     LazyRow(
         state = listState,
         modifier = modifier.fillMaxWidth().fadingEdge(listState),
@@ -267,21 +300,35 @@ private fun BookInfoTagRow(
     ) {
         itemsIndexed(labels, key = { index, label -> "$keyPrefix-$index-${label.first}" }) { _, item ->
             val (label, payload) = item
+            val interactions = remember { MutableInteractionSource() }
             val action = if (payload != null && onClick != null) {
-                Modifier.heightIn(min = AppDimens.bookInfoTouchTarget)
-                    .widthIn(min = AppDimens.bookInfoTouchTarget)
-                    .wrapContentHeight(Alignment.CenterVertically)
-                    .combinedClickable(
-                        role = Role.Button,
-                        onClick = { onClick(payload) },
-                        onLongClick = onLongClick?.let { callback -> { callback(payload) } },
-                    )
+                Modifier.combinedClickable(
+                    interactionSource = interactions,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = { onClick(payload) },
+                    onLongClick = onLongClick?.let { callback -> { callback(payload) } },
+                )
             } else Modifier
             Text(
                 text = label,
-                modifier = action.background(MaterialTheme.colorScheme.surfaceContainer, shape)
-                    .padding(horizontal = AppDimens.bookInfoTagHorizontalPadding,
-                        vertical = AppDimens.bookInfoSmallSpacing),
+                modifier = action
+                    .sizeIn(
+                        minWidth = AppDimens.bookInfoTouchTarget,
+                        minHeight = AppDimens.bookInfoTouchTarget,
+                    )
+                    .wrapContentSize()
+                    .padding(
+                        top = AppDimens.bookInfoSpacing,
+                        bottom = AppDimens.bookInfoHeaderBottomPadding,
+                    )
+                    .clip(shape)
+                    .background(MaterialTheme.colorScheme.surfaceContainer)
+                    .indication(interactions, ripple(bounded = false, color = MaterialTheme.colorScheme.onSurface))
+                    .padding(
+                        horizontal = AppDimens.bookInfoTagHorizontalPadding,
+                        vertical = AppDimens.bookInfoTagVerticalPadding,
+                    ),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -57,13 +57,16 @@ internal data class AppBookCoverRequest(
     val loadOnlyWifi: Boolean = false,
 )
 
-/** Drawable 留在主线程；后台取色只接收自有 pixels，不持有 Glide 的位图。 */
+/** Drawable 留在主线程；后台取色只接收自有快照，不持有 Glide 的位图。 */
 internal data class AppBookCoverArtwork(
     val drawable: Drawable?,
-    val pixels: IntArray? = null,
+    val snapshot: CoverPixelSnapshot? = null,
     val drawTextOverlay: Boolean = false,
     val imageAspectRatio: Float? = null,
-)
+) {
+    // 听书按全图取色，直接使用同一份数组，不复制也不改变像素顺序。
+    val pixels: IntArray? get() = snapshot?.pixels
+}
 
 internal enum class AppBookCoverSourceKind { IMAGE, HTML, DEFAULT }
 
@@ -240,7 +243,7 @@ internal fun rememberAppBookCoverArtwork(
                     }
                 artwork.value = AppBookCoverArtwork(
                     drawable = shown,
-                    pixels = if (samplePixels) shown?.snapshotCoverPixels() else null,
+                    snapshot = if (samplePixels) shown?.snapshotCoverPixels() else null,
                     drawTextOverlay = selected.drawsTextOverlay(loadFailed = loaded == null),
                     imageAspectRatio = ratio,
                 )
@@ -249,7 +252,7 @@ internal fun rememberAppBookCoverArtwork(
             } catch (_: Exception) {
                 if (active) artwork.value = AppBookCoverArtwork(
                     drawable = placeholder,
-                    pixels = if (samplePixels) placeholder?.snapshotCoverPixels() else null,
+                    snapshot = if (samplePixels) placeholder?.snapshotCoverPixels() else null,
                     drawTextOverlay = source?.drawsTextOverlay(loadFailed = true) ?: true,
                 )
             }

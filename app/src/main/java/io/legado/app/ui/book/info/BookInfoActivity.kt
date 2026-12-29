@@ -141,7 +141,6 @@ import kotlinx.coroutines.withContext
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
-import android.graphics.drawable.GradientDrawable
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
@@ -299,7 +298,7 @@ class BookInfoActivity :
         }
         // 简介有可能晚于封面色板完成后才创建，创建时也要应用当前颜色。
         coverColorScheme?.let { scheme ->
-            view.setTextColor(scheme.onSurfaceVariant.toArgb())
+            view.setTextColor(scheme.onSurface.toArgb())
             view.setLinkTextColor(scheme.primary.toArgb())
         }
         view
@@ -337,7 +336,6 @@ class BookInfoActivity :
     private var contentBgColor: Int = -1
     private var coverColorScheme by mutableStateOf<ColorScheme?>(null)
     private var followCoverColor by mutableStateOf(AppConfig.bookInfoFollowCoverColor)
-    private var backdropFade: GradientDrawable? = null
 
     /**
      * 页级渐变蒙层（`vw_bg` 的背景）。
@@ -1268,7 +1266,7 @@ class BookInfoActivity :
      * 与头部回调同理抽成具名函数，两套布局行为必须一致。
      */
 
-    /** 书源文字点击：看书源（本地书直接 return，与原 tvOrigin 行为一致） */
+    /** 点击在线书源名称，编辑当前书源。 */
     private fun onOriginClickAction() {
         viewModel.getBook()?.let { book ->
             if (book.isLocal) return@let
@@ -1282,7 +1280,7 @@ class BookInfoActivity :
         }
     }
 
-    /** 换源胶囊点击 */
+    /** 操作区第四格：换源。 */
     private fun onChangeSourceAction() {
         viewModel.getBook()?.let { book ->
             showDialogFragment(ChangeBookSourceDialog(book.name, book.author))
@@ -1310,7 +1308,7 @@ class BookInfoActivity :
         }
     }
 
-    /** 阅读时长/阅读记录点击：进阅读记录页（头部与信息行共用） */
+    /** 点击摘要中的阅读时长，查看本书阅读记录。 */
     private fun onReadRecordAction() {
         openBookReadRecord()
     }
@@ -1333,7 +1331,7 @@ class BookInfoActivity :
         }
     }
 
-    /** 横竖屏共用页级色雾和头部 8dp 渐变，颜色随同一封面色板更新。 */
+    /** 整页色雾覆盖整个窗口，头部到正文的渐变由 Compose 按头部实际高度绘制。 */
     private fun installBackdropGradient() {
         val vwBg = binding.vwBg
         val drawable = BookInfoBackdropDrawable(backgroundColor)
@@ -1346,11 +1344,6 @@ class BookInfoActivity :
         // 同理补 baseColor：正文 Compose 的首轮回调也可能早于这里
         if (contentBgColor != -1) drawable.setBaseColor(contentBgColor)
         vwBg.background = drawable
-        val surface = contentBgColor.takeIf { it != -1 } ?: backgroundColor
-        backdropFade = GradientDrawable(
-            GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(surface and 0x00ffffff, surface),
-        ).also { fade -> findViewById<android.view.View>(R.id.vw_backdrop_fade)?.background = fade }
     }
 
     private var bookInfoTopBar: BookInfoTopBarController? = null
@@ -1400,11 +1393,10 @@ class BookInfoActivity :
             binding.llContentBg.setBackgroundColor(surface)
             binding.vSpacerBottom.setBackgroundColor(surface)
             backdropDrawable?.setBaseColor(surface)
-            backdropFade?.colors = intArrayOf(surface and 0x00ffffff, surface)
         }
         bookInfoTopBar?.setPalette(surface)
         if (initIntroView) {
-            introTextView.setTextColor(scheme.onSurfaceVariant.toArgb())
+            introTextView.setTextColor(scheme.onSurface.toArgb())
             introTextView.setLinkTextColor(scheme.primary.toArgb())
         }
         authorWorksBinding.tvAuthorOtherWorksState.setTextColor(scheme.onSurfaceVariant.toArgb())
@@ -1418,13 +1410,7 @@ class BookInfoActivity :
      *
      * 横竖屏使用相同的可滚动 Compose 结构，头部负责取色，正文和悬浮按钮共用色板。
      *
-     * 头部接管：封面 / 书名 / 作者 / **书源名** / 分类胶囊 / 阅读时长。
-     *
-     * 书源名于 2026-11-14 从信息行搬到这里（`showOrigin = true`），对齐 md3：md3 的
-     * `BookInfoHeader` 就是「书名 → 作者 → 书源名」三行，书源名用 `origin_show` +
-     * labelMedium 并绑定 `onOriginClick`（`ref_repos/legado_MD3/.../BookInfoScreen.kt:1373-1378`）。
-     * 用户主清单第 4 项点名的第一件事就是「书源名称的位置」。搬到头部后信息行少一行、
-     * 更紧凑，「看书源」点击一并上移（两处都是 `onOriginClick`，行为不变）。
+     * 书源名打开当前书源编辑页；换源由操作区第四格负责，阅读时长链接属于正文摘要。
      *
      * 标签行已打开（`showTags = true`）：2026-11-18 起分组 / 标签那两张正文卡片已删除
      * （问题 5 的重复入口），头部胶囊是标签在详情页的**唯一展示位置**。编辑入口不受影响 ——
@@ -1451,12 +1437,7 @@ class BookInfoActivity :
                     onNameLongClick = ::onBookNameLongClickAction,
                     onAuthorClick = ::onAuthorClickAction,
                     onAuthorLongClick = ::onAuthorLongClickAction,
-                    // 书源行点击 = 换源（用户 2026-11-17 补充确认：换源按钮从四宫格删除，
-                    // 只保留「点当前书源名进入换源页」这一条入口）。
-                    // 原绑定是 ::onOriginClickAction（打开书源详情），与图标语义不符：头部书源行
-                    // 已加 SwapHoriz 提示与「点击换源」无障碍描述，行为必须同步，否则界面说换源、
-                    // 实际去看了书源详情。
-                    onOriginClick = ::onChangeSourceAction,
+                    onOriginClick = ::onOriginClickAction,
                     onKindClick = ::onKindClickAction,
                     onKindLongClick = ::onKindLongClickAction,
                     // 同一帧色板分发到正文、FAB、顶栏及 View 背景；色雾另做 400ms 颜色过渡。
@@ -1501,6 +1482,7 @@ class BookInfoActivity :
                         onTocClick = ::onViewTocAction,
                         onGroupClick = ::onChangeGroupAction,
                         onTagLongClick = ::onSetTagAction,
+                        onChangeSourceClick = ::onChangeSourceAction,
                         onReadRecordClick = ::onReadRecordAction,
                     )
                 }

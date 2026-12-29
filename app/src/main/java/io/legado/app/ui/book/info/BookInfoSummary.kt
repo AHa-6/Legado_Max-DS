@@ -11,10 +11,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.core.os.ConfigurationCompat
 import io.legado.app.R
@@ -27,6 +30,7 @@ import java.util.Locale
 fun BookInfoSummary(
     modifier: Modifier = Modifier,
     state: BookInfoUiState,
+    onReadRecordClick: () -> Unit,
 ) {
     Column(
         modifier = modifier.fillMaxWidth().padding(
@@ -79,7 +83,17 @@ fun BookInfoSummary(
             append(progress)
             if (readTime != null) {
                 append(" · ")
-                append(readTime)
+                withLink(
+                    LinkAnnotation.Clickable(
+                        tag = "book_read_time",
+                        styles = TextLinkStyles(
+                            style = SpanStyle(color = scheme.primary),
+                            pressedStyle = SpanStyle(background = scheme.secondaryContainer),
+                        ),
+                    ) { onReadRecordClick() }
+                ) {
+                    append(readTime)
+                }
             }
             if (failure != null) {
                 append(" · ")
@@ -90,7 +104,7 @@ fun BookInfoSummary(
             text = metadata,
             modifier = Modifier.fillMaxWidth(),
             style = MaterialTheme.typography.labelMedium,
-            color = scheme.onSurfaceVariant,
+            color = scheme.secondary,
         )
     }
 }

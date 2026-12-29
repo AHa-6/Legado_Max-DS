@@ -24,6 +24,7 @@ fun BookInfoBody(
     onTocClick: () -> Unit = {},
     onGroupClick: () -> Unit = {},
     onTagLongClick: () -> Unit = {},
+    onChangeSourceClick: () -> Unit = {},
     onReadRecordClick: () -> Unit = {},
 ) {
     Column(modifier = modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
@@ -33,9 +34,9 @@ fun BookInfoBody(
             onTocClick = onTocClick,
             onGroupClick = onGroupClick,
             onTagLongClick = onTagLongClick,
-            onReadRecordClick = onReadRecordClick,
+            onChangeSourceClick = onChangeSourceClick,
         )
-        BookInfoSummary(state = state)
+        BookInfoSummary(state = state, onReadRecordClick = onReadRecordClick)
         AndroidView(
             modifier = Modifier.fillMaxWidth().padding(horizontal = AppDimens.bookInfoSectionSpacing),
             factory = { introView },

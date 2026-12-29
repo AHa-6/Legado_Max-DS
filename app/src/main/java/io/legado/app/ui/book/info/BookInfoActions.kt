@@ -12,7 +12,7 @@ import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Label
-import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.Book
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
@@ -32,7 +32,7 @@ import io.legado.app.R
 import io.legado.app.ui.theme.AppDimens
 import io.legado.app.ui.widget.components.card.GlassCard
 
-/** 四格沿用蝶书的书架、目录、分组与阅读记录，分组长按设置标签。 */
+/** 四格为书架、目录、分组与换源，分组长按设置标签。 */
 @Composable
 fun BookInfoActions(
     modifier: Modifier = Modifier,
@@ -41,7 +41,7 @@ fun BookInfoActions(
     onTocClick: () -> Unit = {},
     onGroupClick: () -> Unit = {},
     onTagLongClick: () -> Unit = {},
-    onReadRecordClick: () -> Unit = {},
+    onChangeSourceClick: () -> Unit = {},
 ) {
     Row(
         modifier = modifier.fillMaxWidth().padding(
@@ -57,8 +57,8 @@ fun BookInfoActions(
         BookInfoActionCard(Modifier.weight(1f), stringResource(R.string.group),
             Icons.Default.Label, onClick = onGroupClick, onLongClick = onTagLongClick,
             onLongClickLabel = stringResource(R.string.book_tag))
-        BookInfoActionCard(Modifier.weight(1f), stringResource(R.string.read_record),
-            Icons.Default.Timeline, onClick = onReadRecordClick)
+        BookInfoActionCard(Modifier.weight(1f), stringResource(R.string.change_origin),
+            Icons.Default.SwapHoriz, onClick = onChangeSourceClick)
     }
 }
 
@@ -78,7 +78,9 @@ private fun BookInfoActionCard(
         modifier = modifier.semantics(mergeDescendants = true) { role = Role.Button },
         containerColor = container,
         contentColor = scheme.onSurface,
-        border = BorderStroke(AppDimens.manageCardBorderWidth, scheme.outlineVariant),
+        border = if (container == scheme.surface) {
+            BorderStroke(AppDimens.manageCardBorderWidth, scheme.outlineVariant)
+        } else null,
         onClick = onClick,
         onLongClick = onLongClick,
         onLongClickLabel = onLongClickLabel,
@@ -90,7 +92,7 @@ private fun BookInfoActionCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
         ) {
-            Icon(icon, null, Modifier.size(AppDimens.bookInfoIconSize), tint = scheme.primary)
+            Icon(icon, null, Modifier.size(AppDimens.bookInfoIconSize))
             Text(text = label, style = MaterialTheme.typography.bodySmall,
                 maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
         }
