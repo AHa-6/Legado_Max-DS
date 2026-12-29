@@ -81,6 +81,7 @@ import io.legado.app.data.entities.Bookmark
 import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.book.simulatedTotalChapterNum
 import io.legado.app.ui.theme.AppDimens
+import io.legado.app.ui.theme.composePanelShape
 import io.legado.app.ui.widget.components.AppScaffold
 import io.legado.app.ui.widget.components.AppSearchBar
 import io.legado.app.ui.widget.components.VerticalScrollbar
@@ -564,10 +565,8 @@ private fun ChapterTab(
                 items = visibleChapters,
                 key = { "toc_${it.index}" },
             ) { chapter ->
+                // 排序会同时重排整表并定位当前章，不叠加逐项位移动画，避免旧行图层残留。
                 TocChapterRow(
-                    // MD3 每个列表项都挂 animateItem()：增删章节（换源、目录更新）时
-                    // 其它行平滑位移，不会整列表瞬移
-                    modifier = Modifier.animateItem(),
                     chapter = chapter,
                     title = displayTitles[chapter.index] ?: chapter.title,
                     isCurrent = chapter.index == currentIndex,
@@ -1217,7 +1216,11 @@ private fun TocOverflowMenu(
                 Icon(Icons.Default.MoreVert, stringResource(R.string.more))
             }
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            shape = composePanelShape(),
+        ) {
             val entry: @Composable (
                 labelRes: Int,
                 action: TocMenuAction?,

@@ -2405,7 +2405,6 @@
     <string name="read_settings_layout">版面配置與操作</string>
     <string name="read_catalog_style">目錄抽屜樣式</string>
     <string name="read_catalog_page">原版全螢幕</string>
-    <string name="read_catalog_card">卡片式</string>
     <string name="read_catalog_side">緊湊側欄</string>
     <string name="read_catalog_list">緊湊清單</string>
     <string name="read_catalog_ascending">正序</string>

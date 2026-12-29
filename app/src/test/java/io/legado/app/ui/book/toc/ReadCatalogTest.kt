@@ -9,6 +9,8 @@ class ReadCatalogTest {
     fun defaultAndUnknownStylesKeepFullPage() {
         assertEquals(ReadCatalogStyle.PAGE, ReadCatalogStyle.fromValue(null))
         assertEquals(ReadCatalogStyle.PAGE, ReadCatalogStyle.fromValue("unknown"))
+        assertEquals(ReadCatalogStyle.PAGE, ReadCatalogStyle.fromValue("card"))
+        assertEquals(listOf("page", "compactSide", "compactList"), ReadCatalogStyle.entries.map { it.value })
         ReadCatalogStyle.entries.forEach {
             assertEquals(it, ReadCatalogStyle.fromValue(it.value))
         }

@@ -1,12 +1,16 @@
 package io.legado.app.ui.book.toc
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -62,15 +66,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.lerp
 import androidx.compose.ui.text.style.TextOverflow
 import io.legado.app.R
+import io.legado.app.help.config.AppConfig
 import io.legado.app.ui.book.read.config.rememberReadMoreConfigColors
 import io.legado.app.ui.theme.AppDimens
+import io.legado.app.ui.theme.composeActionRadius
 import io.legado.app.ui.theme.composePanelRadius
-import io.legado.app.ui.theme.composePanelShape
 import io.legado.app.ui.widget.components.AppBookCover
 import io.legado.app.ui.widget.components.AppSearchBar
 import kotlinx.coroutines.launch
 
-/** 三种浮窗共用书籍信息、目录工具和底部页签。侧栏把横向拖动留给抽屉。 */
+/** 侧栏和底部列表共用书籍信息、目录工具和底部页签。侧栏把横向拖动留给抽屉。 */
 @Composable
 internal fun ReadCatalogPanel(
     style: ReadCatalogStyle,
@@ -130,52 +135,64 @@ internal fun ReadCatalogPanel(
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (searchExpanded) {
-                        AppSearchBar(
-                            query = state.query,
-                            onQueryChange = { onAction(TocScreenAction.QueryChanged(it)) },
-                            hint = stringResource(R.string.search),
-                            containerColor = colors.group,
-                            contentColor = colors.content,
-                            modifier = Modifier.weight(1f),
-                        )
-                    } else {
-                        val book = state.book
-                        Row(
-                            modifier = Modifier.weight(1f)
-                                .semantics(mergeDescendants = true) {},
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AppBookCover(
-                                modifier = Modifier.size(
-                                    AppDimens.catalogBookCoverWidth,
-                                    AppDimens.catalogBookCoverHeight,
-                                ),
-                                name = book?.name,
-                                author = book?.author,
-                                coverPath = book?.getDisplayCover(),
-                                galleryIdentity = book?.bookUrl,
-                                sourceOrigin = book?.origin,
-                                contentDescription = null,
+                    Crossfade(
+                        targetState = searchExpanded,
+                        modifier = Modifier.weight(1f),
+                        animationSpec = tween(
+                            durationMillis = if (AppConfig.isEInkMode) 0 else 300,
+                            easing = FastOutSlowInEasing,
+                        ),
+                        label = "catalogSearch",
+                    ) { searchVisible ->
+                        if (searchVisible) {
+                            AppSearchBar(
+                                query = state.query,
+                                onQueryChange = { onAction(TocScreenAction.QueryChanged(it)) },
+                                hint = stringResource(R.string.search),
+                                containerColor = colors.group,
+                                contentColor = colors.content,
+                                contentPadding = PaddingValues(),
+                                cornerRadius = composeActionRadius(),
+                                modifier = Modifier.fillMaxWidth(),
                             )
-                            Spacer(Modifier.width(AppDimens.catalogBookHeaderSpacing))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = book?.name.orEmpty(),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                        } else {
+                            val book = state.book
+                            Row(
+                                modifier = Modifier.fillMaxWidth()
+                                    .semantics(mergeDescendants = true) {},
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                AppBookCover(
+                                    modifier = Modifier.size(
+                                        AppDimens.catalogBookCoverWidth,
+                                        AppDimens.catalogBookCoverHeight,
+                                    ),
+                                    name = book?.name,
+                                    author = book?.author,
+                                    coverPath = book?.getDisplayCover(),
+                                    galleryIdentity = book?.bookUrl,
+                                    sourceOrigin = book?.origin,
+                                    contentDescription = null,
                                 )
-                                if (!book?.author.isNullOrBlank()) {
-                                    Spacer(Modifier.height(AppDimens.catalogBookTitleAuthorSpacing))
+                                Spacer(Modifier.width(AppDimens.catalogBookHeaderSpacing))
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = book?.author.orEmpty(),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        text = book?.name.orEmpty(),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
+                                    if (!book?.author.isNullOrBlank()) {
+                                        Spacer(Modifier.height(AppDimens.catalogBookTitleAuthorSpacing))
+                                        Text(
+                                            text = book?.author.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -238,11 +255,10 @@ private fun CatalogFrame(
     content: @Composable () -> Unit,
 ) {
     val radius = composePanelRadius()
-    if (style != ReadCatalogStyle.COMPACT_SIDE) {
-        val card = style == ReadCatalogStyle.CARD
+    if (style == ReadCatalogStyle.COMPACT_LIST) {
         Surface(
-            modifier = if (card) Modifier.fillMaxSize().padding(AppDimens.cardSpacing) else Modifier.fillMaxSize(),
-            shape = if (card) composePanelShape() else RoundedCornerShape(topStart = radius, topEnd = radius),
+            modifier = Modifier.fillMaxSize(),
+            shape = RoundedCornerShape(topStart = radius, topEnd = radius),
             color = MaterialTheme.colorScheme.surface,
             content = content,
         )

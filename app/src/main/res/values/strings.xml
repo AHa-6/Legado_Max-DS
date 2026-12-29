@@ -2919,7 +2919,6 @@ Night: %5$s / %6$s / %7$s / %8$s</string>
     <string name="read_settings_layout">Layout &amp; controls</string>
     <string name="read_catalog_style">Contents style</string>
     <string name="read_catalog_page">Original full screen</string>
-    <string name="read_catalog_card">Card</string>
     <string name="read_catalog_side">Compact sidebar</string>
     <string name="read_catalog_list">Compact list</string>
     <string name="read_catalog_ascending">Asc.</string>

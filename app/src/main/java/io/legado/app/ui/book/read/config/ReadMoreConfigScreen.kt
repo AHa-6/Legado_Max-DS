@@ -277,7 +277,8 @@ internal fun ReadMoreConfigScreen(
 private fun SettingsGroup(colors: ReadMoreConfigColors, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier = Modifier.fillMaxWidth()
-            .background(colors.group, composePanelShape())
+            .clip(composePanelShape())
+            .background(colors.group)
             .padding(horizontal = AppDimens.readSettingsGroupPadding),
         content = content,
     )
@@ -769,6 +770,7 @@ private fun ChoiceSettingRow(
             DropdownMenu(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
+                shape = composePanelShape(),
                 containerColor = colors.container,
             ) {
                 options.forEach { option ->

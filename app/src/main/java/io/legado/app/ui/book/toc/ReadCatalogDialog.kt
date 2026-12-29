@@ -1,5 +1,6 @@
 package io.legado.app.ui.book.toc
 
+import android.os.Build
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -13,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.os.bundleOf
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
 import androidx.fragment.app.activityViewModels
 import io.legado.app.R
 import io.legado.app.constant.EventBus
@@ -51,9 +53,19 @@ internal class ReadCatalogDialog : BaseComposeDialogFragment() {
             decorView.setPadding(0, 0, 0, 0)
             WindowCompat.setDecorFitsSystemWindows(this, false)
             val bars = WindowCompat.getInsetsController(this, decorView)
+            // 独立窗口不继承阅读页的沉浸行为，普通点击不应唤出已隐藏的系统栏。
+            if (ReadBookConfig.hideNavigationBar || ReadBookConfig.hideStatusBar) {
+                bars.systemBarsBehavior = BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
             if (ReadBookConfig.hideStatusBar) bars.hide(WindowInsetsCompat.Type.statusBars())
             if (ReadBookConfig.hideNavigationBar) bars.hide(WindowInsetsCompat.Type.navigationBars())
             if (catalogStyle == ReadCatalogStyle.COMPACT_SIDE) {
+                // 侧栏和遮罩要盖住阅读页页眉，只有面板内的控件需要避开刘海。
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    attributes = attributes.apply {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
                 // 侧栏的遮罩跟随拖动进度，由 ModalNavigationDrawer 绘制。
                 clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                 setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -73,7 +85,9 @@ internal class ReadCatalogDialog : BaseComposeDialogFragment() {
     override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
         val host = activity as? ReadBookActivity
         val book = ReadBook.book
-        if (host == null || book == null || book.bookUrl != arguments?.getString(BOOK_URL)) {
+        if (catalogStyle == ReadCatalogStyle.PAGE || host == null || book == null ||
+            book.bookUrl != arguments?.getString(BOOK_URL)
+        ) {
             dismissAllowingStateLoss()
             return
         }

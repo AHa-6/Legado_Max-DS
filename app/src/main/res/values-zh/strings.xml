@@ -2903,7 +2903,6 @@
     <string name="read_settings_layout">布局与操作</string>
     <string name="read_catalog_style">目录抽屉样式</string>
     <string name="read_catalog_page">原版全屏</string>
-    <string name="read_catalog_card">卡片式</string>
     <string name="read_catalog_side">紧凑侧栏</string>
     <string name="read_catalog_list">紧凑列表</string>
     <string name="read_catalog_ascending">正序</string>
