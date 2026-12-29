@@ -1,5 +1,6 @@
 package io.legado.app.model.jsSource
 
+import androidx.room.withTransaction
 import io.legado.app.R
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.BookSource
@@ -81,7 +82,7 @@ object JsSourceUpsert {
                 val old = openedSource ?: targetSource
                 val changed = prepareForSave(source, old)
                 if (!changed && old != null) return@withContext old
-                appDb.runInTransaction {
+                appDb.withTransaction {
                     old?.let {
                         if (it.bookSourceUrl != source.bookSourceUrl ||
                             it.exploreUrl != source.exploreUrl

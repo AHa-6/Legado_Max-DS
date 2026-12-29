@@ -627,6 +627,19 @@ class ReadBookActivity :
     private fun upMenu() {
         val menu = menu ?: return
         val book = ReadBook.book ?: return
+        upMenuItems(menu, book)
+        lifecycleScope.launch {
+            val show = ReadBook.inBookshelf &&
+                withContext(IO) {
+                    AppWebDav.isOk
+                }
+            menu.findItem(R.id.menu_get_progress)?.isVisible = show
+            menu.findItem(R.id.menu_cover_progress)?.isVisible = show
+        }
+    }
+
+    // 分类只调整入口层级；所有子项仍按原书籍类型与偏好刷新。
+    private fun upMenuItems(menu: Menu, book: Book) {
         val onLine = !book.isLocal
         for (i in 0 until menu.size) {
             val item = menu[i]
@@ -651,14 +664,7 @@ class ReadBookActivity :
                 // 首次使用也能进入；规则与已存快照在管理页分别说明。
                 R.id.menu_review_cache -> item.isVisible = true
             }
-        }
-        lifecycleScope.launch {
-            val show = ReadBook.inBookshelf &&
-                withContext(IO) {
-                    AppWebDav.isOk
-                }
-            menu.findItem(R.id.menu_get_progress)?.isVisible = show
-            menu.findItem(R.id.menu_cover_progress)?.isVisible = show
+            item.subMenu?.let { upMenuItems(it, book) }
         }
     }
 

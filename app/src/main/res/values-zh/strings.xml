@@ -3752,4 +3752,7 @@
     <string name="tts_picker_voice_count">%1$d 个音色</string>
     <string name="tts_picker_current_voice">当前声音：%1$s</string>
     <string name="tts_cast_analysis_cached">已读取本章缓存：AI 为 %1$d 句建议了说话人，%2$d 句未定。</string>
+    <string name="read_menu_content_tools">正文与净化</string>
+    <string name="read_menu_ai_tools">AI 工具</string>
+    <string name="read_menu_book_tools">本书与进度</string>
 </resources>
