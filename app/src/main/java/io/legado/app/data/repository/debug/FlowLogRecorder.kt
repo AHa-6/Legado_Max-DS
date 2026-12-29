@@ -7,6 +7,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.RssSource
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.debug.DebugLogScope
+import io.legado.app.model.debug.detachedForDebugLog
 import io.legado.app.model.debug.FlowLogItem
 import io.legado.app.model.debug.SourceType
 import io.legado.app.model.debug.FlowStage
@@ -212,7 +213,10 @@ object FlowLogRecorder {
         val sourceUrl = source?.getKey()
         val sourceName = source?.getTag()
         val operation = getOperation(sourceUrl)
-        
+        // 排队中的日志协程也不能捕获原始脚本异常或内嵌记录。
+        val safeError = error?.detachedForDebugLog()
+        val safeTree = executionTree.detachedForDebugLog()
+
         DebugLogScope.launch {
             val requestId = sourceUrl?.let { getOrCreateRequestId(it) }
                 ?: UUID.randomUUID().toString()
@@ -225,15 +229,15 @@ object FlowLogRecorder {
                 stage = FlowStage.PARSE,
                 operation = operation,
                 message = message,
-                rule = executionTree.fullRule,
-                result = executionTree.root.output?.take(100),
-                duration = executionTree.totalDuration,
-                executionTree = executionTree,
-                ruleType = executionTree.root.ruleType,
-                matchCount = executionTree.root.matchCount,
-                inputPreview = executionTree.root.input?.take(100),
-                outputPreview = executionTree.root.output?.take(100),
-                error = error,
+                rule = safeTree.fullRule,
+                result = safeTree.root.output?.take(100),
+                duration = safeTree.totalDuration,
+                executionTree = safeTree,
+                ruleType = safeTree.root.ruleType,
+                matchCount = safeTree.root.matchCount,
+                inputPreview = safeTree.root.input?.take(100),
+                outputPreview = safeTree.root.output?.take(100),
+                error = safeError,
                 book = book,
                 bookChapter = bookChapter,
                 bookSource = bookSource
@@ -265,7 +269,10 @@ object FlowLogRecorder {
         val sourceUrl = source?.getKey()
         val sourceName = source?.getTag()
         val operation = getOperation(sourceUrl)
-        
+        // 排队中的日志协程也不能捕获原始脚本异常或内嵌记录。
+        val safeError = (error ?: jsExecution.error)?.detachedForDebugLog()
+        val safeJsExecution = jsExecution.detachedForDebugLog()
+
         DebugLogScope.launch {
             val requestId = sourceUrl?.let { getOrCreateRequestId(it) }
                 ?: UUID.randomUUID().toString()
@@ -278,12 +285,12 @@ object FlowLogRecorder {
                 stage = FlowStage.PARSE,
                 operation = operation,
                 message = message,
-                rule = jsExecution.jsCode.take(200),
-                result = jsExecution.result?.take(100),
-                duration = jsExecution.duration,
-                jsExecution = jsExecution,
+                rule = safeJsExecution.jsCode.take(200),
+                result = safeJsExecution.result?.take(100),
+                duration = safeJsExecution.duration,
+                jsExecution = safeJsExecution,
                 ruleType = RuleType.JS,
-                error = error ?: jsExecution.error,
+                error = safeError,
                 book = book,
                 bookChapter = bookChapter,
                 bookSource = bookSource
@@ -632,6 +639,10 @@ object FlowLogRecorder {
         bookSource: BookSource? = null
     ) {
         if (!isEnabled) return
+        // 排队中的日志协程也不能捕获原始脚本异常或内嵌记录。
+        val safeError = error?.detachedForDebugLog()
+        val safeTree = executionTree?.detachedForDebugLog()
+        val safeJsExecution = jsExecution?.detachedForDebugLog()
 
         DebugLogScope.launch {
             // 获取或创建请求ID，用于分组
@@ -655,9 +666,9 @@ object FlowLogRecorder {
                 rule = rule,
                 result = result,
                 originalValue = originalValue,
-                error = error,
-                executionTree = executionTree,
-                jsExecution = jsExecution,
+                error = safeError,
+                executionTree = safeTree,
+                jsExecution = safeJsExecution,
                 ruleType = ruleType,
                 matchCount = matchCount,
                 inputPreview = inputPreview,

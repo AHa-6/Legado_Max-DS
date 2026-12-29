@@ -33,3 +33,16 @@ internal fun Throwable.detachedForDebugLog(): DetachedDebugThrowable {
     if (this is DetachedDebugThrowable) return this
     return DetachedDebugThrowable(javaClass.name, message, stackTrace, stackTraceToString())
 }
+
+/** 流程日志的嵌套记录同样不能保留原异常对象图。 */
+internal fun JsExecutionRecord.detachedForDebugLog(): JsExecutionRecord =
+    copy(error = error?.detachedForDebugLog())
+
+/** 复制规则树及所有子节点，保留诊断字段，不修改解析过程正在使用的记录。 */
+internal fun RuleExecutionTree.detachedForDebugLog(): RuleExecutionTree =
+    copy(root = root.detachedForDebugLog())
+
+private fun RuleExecutionNode.detachedForDebugLog(): RuleExecutionNode = copy(
+    error = error?.detachedForDebugLog(),
+    children = children.map { it.detachedForDebugLog() }
+)

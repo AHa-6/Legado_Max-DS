@@ -509,6 +509,12 @@ class RssSortActivity : VMBaseActivity<ActivityRssArtivlesBinding, RssSortViewMo
             fragmentMap[sortList[position].first] = fragment
             return fragment
         }
+
+        override fun destroyItem(container: ViewGroup, position: Int, `object`: Any) {
+            // 分类可能已重排或有同名的新实例，只移除本次销毁的对象。
+            fragmentMap.entries.removeAll { it.value === `object` }
+            super.destroyItem(container, position, `object`)
+        }
     }
 
     companion object {
