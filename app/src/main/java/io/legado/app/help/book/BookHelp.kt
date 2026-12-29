@@ -16,6 +16,7 @@ import io.legado.app.data.entities.BookSource
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.exoplayer.ExoPlayerHelper
 import io.legado.app.model.CacheBook
+import io.legado.app.model.ReadBook
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import io.legado.app.model.localBook.LocalBook
 import io.legado.app.utils.ArchiveUtils
@@ -585,9 +586,11 @@ object BookHelp {
     }
 
     /**
-     * 读取章节内容
+     * 读取章节内容。只有阅读及其预下载传入 [checkQuality]，导出等读取不触发清理。
+     * 异常空文件保留空字符串作为显示副本，避免被当作缺章立即重新下载。
      */
-    fun getContent(book: Book, bookChapter: BookChapter): String? {
+    fun getContent(book: Book, bookChapter: BookChapter, checkQuality: Boolean = false): String? {
+        if (checkQuality) bookChapter.cacheQualityExcluded = false
         // 标题/序号变过时按当前名字找不到文件，清单里记着缓存当时的名字
         val file = CacheManifestHelper.cachedTextFile(book, bookChapter) ?: downloadDir.getFile(
             cacheFolderName,
@@ -595,7 +598,22 @@ object BookHelp {
             bookChapter.getFileName(),
         )
         if (file.exists()) {
-            val string = file.readText()
+            // 与写入/删除共用锁，不能把刚截断、尚未写完的文件误判为空正文。
+            val string = synchronized(chapterTextLock) {
+                file.takeIf(File::isFile)?.readText()
+            } ?: return null
+            if (checkQuality && book.isOnLineTxt && !bookChapter.isVolume) {
+                val settings = CacheQualityStore.settings()
+                val excluded = runCatching { settings.shouldDiscardDownload(string) }
+                    .onFailure { AppLog.put("AppTag.BookHelp: check cached reading text", it) }
+                    .getOrDefault(false)
+                if (excluded && CacheQualityStore.settings() == settings) {
+                    bookChapter.cacheQualityExcluded = true
+                    ReadBook.skipAutoDownload(book.bookUrl, bookChapter.index)
+                    CacheBook.checkReadingCache(book)
+                    return string
+                }
+            }
             if (string.isEmpty()) {
                 return null
             }
