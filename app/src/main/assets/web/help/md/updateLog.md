@@ -23,6 +23,10 @@
 - [Github分支GEd520](https://github.com/GEd520/legados)
 - [Github分支Suml-1](https://github.com/Suml-1/Legado_Max)
 
+**2026/12/29**
+
+- fix(书源): 修复网页弹窗将图片转为 PNG 时，图片最长边可能超过设定上限的问题。
+
 **2026/12/28**
 
 - fix(书源登录): 修复网页登录弹窗中，书源脚本回填的表单内容偶尔为空或仍显示旧值的问题。

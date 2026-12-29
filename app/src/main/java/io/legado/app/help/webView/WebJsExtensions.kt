@@ -295,6 +295,7 @@ class WebJsExtensions(
             .coerceIn(MIN_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION)
         val target = ImageLoader.loadBitmap(activity, httpUrl.toString())
             .override(maxDimension, maxDimension)
+            .centerInside()
             .disallowHardwareConfig()
             .submit()
         return try {
