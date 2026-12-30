@@ -2,13 +2,13 @@ package io.legado.app.model.jsSource
 
 import android.os.SystemClock
 import androidx.collection.LruCache
-import cn.hutool.core.codec.Base64
 import com.google.gson.JsonObject
 import com.script.CompiledScript
 import com.script.ScriptBindings
 import com.script.buildScriptBindings
 import com.script.rhino.RhinoContext
 import com.script.rhino.RhinoScriptEngine
+import com.script.rhino.rhinoContextOrNull
 import io.legado.app.R
 import io.legado.app.data.entities.BaseSource
 import io.legado.app.data.entities.BookSource
@@ -24,7 +24,6 @@ import io.legado.app.model.Debug
 import io.legado.app.model.JsLibraryBundle
 import io.legado.app.model.SharedJsScope
 import io.legado.app.utils.GSON
-import io.legado.app.utils.fromJsonObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
@@ -39,11 +38,7 @@ import org.htmlunit.corejs.javascript.ScriptableObject
 import org.htmlunit.corejs.javascript.Undefined
 import org.htmlunit.corejs.javascript.Wrapper
 import splitties.init.appCtx
-import java.io.ByteArrayInputStream
-import java.io.ByteArrayOutputStream
-import java.util.zip.GZIPInputStream
-import java.util.zip.GZIPOutputStream
-import java.util.zip.InflaterInputStream
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 
@@ -89,57 +84,47 @@ class JsSourceEngine(
      * 仅单文件 JS 运行时可达。用于协议确实要求原始二进制正文的请求；调用方以 Base64
      * 传入，避免把任意字节先转换成 UTF-8 字符串而损坏内容。
      */
-    fun postBase64Body(url: String, bodyBase64: String, headersJson: String?): String {
+    fun postBase64Body(url: String, bodyBase64: String, headers: Any?): String {
         val httpUrl = url.toHttpUrl()
-        require(httpUrl.isHttps) { appCtx.getString(R.string.js_source_error_https_only) }
-        val body = Base64.decode(bodyBase64)
-        require(body.isNotEmpty()) { appCtx.getString(R.string.js_source_content_empty) }
-        require(body.size <= MAX_BINARY_REQUEST_BYTES) { appCtx.getString(R.string.js_source_error_body_too_large) }
-        val headers = headersJson
-            ?.let { GSON.fromJsonObject<Map<String, String>>(it).getOrNull() }
-            ?: emptyMap()
-        val contentType = headers.entries
+        require(httpUrl.isHttps) { "postBase64Body 只允许 https 地址" }
+        val body = cn.hutool.core.codec.Base64.decode(bodyBase64)
+        require(body != null && body.isNotEmpty()) { "postBase64Body 的正文为空" }
+        require(body.size <= MAX_BINARY_REQUEST_BYTES) { "postBase64Body 的正文超过 512KB 上限" }
+        val headerMap = when (headers) {
+            null, is Undefined -> emptyMap()
+            // JS 里不传该参数时, Rhino 会把 undefined 转成字符串 "undefined" 送进来
+            is CharSequence -> headers.toString().takeUnless { it.isBlank() || it == "undefined" || it == "null" }
+                ?.let { parseJsRequestHeaders(it) } ?: emptyMap()
+
+            else -> parseJsRequestHeaders(headers)
+        }
+        val contentType = headerMap.entries
             .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
             ?.value
             ?.toMediaTypeOrNull()
-        val response = runBlocking(coroutineContext ?: EmptyCoroutineContext) {
+        // 同步 JS 桥: 只带取消信号, 不把请求再调度回当前正被阻塞的线程池
+        val callContext = (rhinoContextOrNull?.coroutineContext ?: coroutineContext ?: EmptyCoroutineContext)
+            .minusKey(ContinuationInterceptor)
+        val response = runBlocking(callContext) {
             okHttpClient.newCallResponse {
                 url(httpUrl)
-                addHeaders(headers)
+                addHeaders(headerMap)
                 post(body.toRequestBody(contentType))
             }
         }
-        response.use {
-            return JsonObject().apply {
+        return response.use {
+            JsonObject().apply {
                 addProperty("code", it.code)
                 addProperty("body", it.body.string())
             }.toString()
         }
     }
 
-    /** 仅单文件 JS 运行时可达；把 UTF-8 文本压成可安全跨 Rhino 边界传递的 Base64。 */
-    fun gzipUtf8ToBase64(value: String): String {
-        val output = ByteArrayOutputStream()
-        GZIPOutputStream(output).use { it.write(value.toByteArray(Charsets.UTF_8)) }
-        return Base64.encode(output.toByteArray())
-    }
+    /** 把 UTF-8 文本 gzip 后转成 Base64(可直接交给 [postBase64Body]) */
+    fun gzipUtf8ToBase64(value: String): String = JsSourceCodec.gzipUtf8ToBase64(value)
 
-    /**
-     * 仅单文件 JS 运行时可达；解开 Base64 中的 gzip/zlib 数据。未压缩输入按 UTF-8 原样返回。
-     */
-    fun decompressBase64ToUtf8(value: String): String {
-        val input = Base64.decode(value)
-        val stream = when {
-            input.size >= 2 && input[0] == 0x1f.toByte() && input[1] == 0x8b.toByte() ->
-                GZIPInputStream(ByteArrayInputStream(input))
-
-            input.size >= 2 && input[0] == 0x78.toByte() ->
-                InflaterInputStream(ByteArrayInputStream(input))
-
-            else -> ByteArrayInputStream(input)
-        }
-        return stream.use { it.readBytes().toString(Charsets.UTF_8) }
-    }
+    /** 解开 Base64 里的 gzip / zlib 数据; 没有压缩头的输入按 UTF-8 文本原样返回 */
+    fun decompressBase64ToUtf8(value: String): String = JsSourceCodec.decompressBase64ToUtf8(value)
 
     fun callFunction(name: String, args: List<Pair<String, Any?>>): String? {
         val scope = buildScope(args)
@@ -155,8 +140,8 @@ class JsSourceEngine(
     /**
      * 执行一段自定义表达式（表达式里用 [bindings] 的键当变量名）。
      *
-     * 用于登录 UI v2 这类「函数存在与否由脚本决定、参数必须是 JS 对象」的场景：
-     * 直接传 JSON 字符串再在 JS 侧 `JSON.parse`，避免依赖 Kotlin Map 的宿主包装语义。
+     * 需要 JS 对象参数时，可传 JSON 字符串再在表达式里 `JSON.parse`，
+     * 避免依赖 Kotlin Map 的宿主包装语义。
      */
     internal fun callExpression(expression: String, bindings: List<Pair<String, Any?>>): String? {
         val scope = buildScope(bindings)

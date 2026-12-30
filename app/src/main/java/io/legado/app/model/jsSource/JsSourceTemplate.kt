@@ -7,7 +7,7 @@ import splitties.init.appCtx
  *
  * 模板正文维护在 `assets/js_source_template.js`（唯一来源，改动只动 asset），
  * 内容覆盖：绑定与 java.* 清单、引擎已知坑、config 常用字段、五个入口函数、
- * 登录界面 v2 与空作用域沙箱的说明。
+ * RowUi 表单登录与空作用域 Rhino 沙箱的说明。
  */
 object JsSourceTemplate {
 

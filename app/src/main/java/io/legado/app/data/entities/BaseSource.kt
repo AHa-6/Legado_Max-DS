@@ -21,6 +21,8 @@ import io.legado.app.model.AutoTask
 import io.legado.app.model.SharedJsScope
 import io.legado.app.model.SharedJsScope.remove
 import io.legado.app.model.login.LoginUiUseWeb
+import io.legado.app.model.jsSource.isJsSource
+import io.legado.app.model.login.isLoginUiV2
 import io.legado.app.utils.GSON
 import io.legado.app.utils.GSONStrict
 import io.legado.app.utils.fromJsonArray
@@ -75,7 +77,13 @@ interface BaseSource : JsHttpExtensions {
         return this
     }
 
+    /** 单文件源表单由主脚本承载；普通源仍按原登录地址或 v2 标记判断。 */
+    fun hasLogin(): Boolean = !loginUrl.isNullOrBlank() ||
+        (this is BookSource && isJsSource() && !loginUi.isNullOrBlank()) || isLoginUiV2()
+
     fun getLoginJs(): String? {
+        val mainJs = (this as? BookSource)?.mainJs
+        if (!mainJs.isNullOrBlank()) return mainJs
         val loginJs = loginUrl
         return when {
             loginJs == null -> null
@@ -390,6 +398,9 @@ interface BaseSource : JsHttpExtensions {
         val bindings = buildScriptBindings { bindings ->
             bindings["java"] = this
             bindings["source"] = this
+            if (this is BookSource && isJsSource()) {
+                bindings["sourceApi"] = this
+            }
             bindings["baseUrl"] = getKey()
             // 定时任务（虚拟源 key 为 auto_task:{任务id}）且开启 cookie 容器时，
             // cookie 按任务作用域隔离，不与书源/订阅源共享的全局域名 cookie 互相污染

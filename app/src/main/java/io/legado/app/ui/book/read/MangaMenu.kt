@@ -85,7 +85,7 @@ class MangaMenu @JvmOverloads constructor(
     private fun upSourceMenuView() {
         val source = ReadManga.bookSource
         sourceMenu.menu.findItem(R.id.menu_login)?.isVisible =
-            source != null && !source.loginUrl.isNullOrEmpty()
+            source?.hasLogin() == true
         val chapter = ReadManga.curMangaChapter?.chapter
         sourceMenu.menu.findItem(R.id.menu_chapter_pay)?.isVisible =
             source != null && chapter != null && chapter.isVip && !chapter.isPay &&

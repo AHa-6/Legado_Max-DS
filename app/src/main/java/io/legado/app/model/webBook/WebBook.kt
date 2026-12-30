@@ -15,6 +15,8 @@ import io.legado.app.help.http.StrResponse
 import io.legado.app.help.source.getBookType
 import io.legado.app.help.source.obtainExploreInfoMap
 import io.legado.app.model.Debug
+import io.legado.app.model.jsSource.JsSourceBook
+import io.legado.app.model.jsSource.isJsSource
 import io.legado.app.model.analyzeRule.AnalyzeRule
 import io.legado.app.model.analyzeRule.AnalyzeRule.Companion.setCoroutineContext
 import io.legado.app.model.analyzeRule.AnalyzeRule.Companion.setToastRuleType
@@ -26,6 +28,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Semaphore
 import kotlin.coroutines.CoroutineContext
 
@@ -101,6 +104,9 @@ object WebBook {
         shouldBreak: ((size: Int) -> Boolean)? = null
     ): ArrayList<SearchBook> {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "搜索")
+        if (bookSource.isJsSource()) {
+            return JsSourceBook.searchAwait(bookSource, key, page, filter)
+        }
         val searchUrl = bookSource.searchUrl
         if (searchUrl.isNullOrBlank()) {
             throw NoStackTraceException("搜索url不能为空")
@@ -194,6 +200,9 @@ object WebBook {
         page: Int? = 1,
     ): ArrayList<SearchBook> {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "发现")
+        if (bookSource.isJsSource()) {
+            return JsSourceBook.exploreAwait(bookSource, url, page)
+        }
         val ruleData = RuleData()
         val sourceUrl = bookSource.bookSourceUrl
         // 直接打开网页书单、混合分类首屏或 LRU 淘汰后，不能假定分类 UI 已初始化筛选上下文。
@@ -285,6 +294,9 @@ object WebBook {
         canReName: Boolean = true,
     ): Book {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "详情")
+        if (bookSource.isJsSource()) {
+            return JsSourceBook.getBookInfoAwait(bookSource, book)
+        }
         book.removeAllBookType()
         book.addType(bookSource.getBookType())
         if (!book.infoHtml.isNullOrEmpty()) {
@@ -414,6 +426,9 @@ object WebBook {
         isFromBookInfo : Boolean = false
     ): Result<List<BookChapter>> {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "目录")
+        if (bookSource.isJsSource()) {
+            return JsSourceBook.getChapterListAwait(bookSource, book)
+        }
         book.removeAllBookType()
         book.addType(bookSource.getBookType())
         return kotlin.runCatching {
@@ -499,6 +514,10 @@ object WebBook {
         runPerJs: Boolean = false,
         isFromBookInfo: Boolean = false
     ): Flow<PartialChapterList> {
+        if (bookSource.isJsSource()) {
+            val chapters = JsSourceBook.getChapterListAwait(bookSource, book).getOrThrow()
+            return flowOf(PartialChapterList(chapters, isComplete = true))
+        }
         AppLog.putReaderDebug(
             "[TOC] getChapterListFlow入口A: bookUrl=${book.bookUrl}, " +
                     "tocUrl='${book.tocUrl}', runPerJs=$runPerJs, " +
@@ -646,6 +665,9 @@ object WebBook {
         needSave: Boolean = true
     ): String {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "正文")
+        if (bookSource.isJsSource()) {
+            return JsSourceBook.getContentAwait(bookSource, book, bookChapter, nextChapterUrl, needSave)
+        }
         val contentRule = bookSource.getContentRule()
         if (contentRule.content.isNullOrEmpty()) {
             Debug.log(bookSource.bookSourceUrl, "⇒正文规则为空,使用章节链接:${bookChapter.url}")
@@ -727,6 +749,9 @@ object WebBook {
         callback: LazyContentCallback? = null
     ): Pair<String, LazyContentManager?> {
         FlowLogRecorder.setOperation(bookSource.bookSourceUrl, "正文(懒加载)")
+        if (bookSource.isJsSource()) {
+            return Pair(JsSourceBook.getContentAwait(bookSource, book, bookChapter, nextChapterUrl), null)
+        }
         val contentRule = bookSource.getContentRule()
         if (contentRule.content.isNullOrEmpty()) {
             Debug.log(bookSource.bookSourceUrl, "⇒正文规则为空,使用章节链接:${bookChapter.url}")

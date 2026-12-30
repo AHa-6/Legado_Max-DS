@@ -256,6 +256,35 @@ object BookChapterList {
     }
 
     /**
+     * 回写书籍目录信息(JS 源用):durChapterTitle/totalChapterNum/latestChapterTitle 等,
+     * 与声明式 finalizeChapterList 尾部的 book 回写同款,供 JsSourceBook 复用。
+     */
+    suspend fun updateBookTocInfo(book: Book, list: List<BookChapter>) {
+        val cacheMigrator = BookHelp.createChapterCacheMigrator(
+            book,
+            appDb.bookChapterDao.getChapterList(book.bookUrl)
+        )
+        val replaceRules = ContentProcessor.get(book).getTitleReplaceRules()
+        val replaceBook = book.toReplaceBook()
+        book.durChapterTitle = list.getOrElse(book.durChapterIndex) { list.last() }
+            .getDisplayTitle(replaceRules, book.getUseReplaceRule(), replaceBook = replaceBook)
+        if (book.totalChapterNum < list.size) {
+            book.lastCheckCount = list.size - book.totalChapterNum
+            book.latestChapterTime = System.currentTimeMillis()
+        }
+        book.lastCheckTime = System.currentTimeMillis()
+        book.totalChapterNum = list.size
+        book.latestChapterTitle =
+            list.getOrElse(book.simulatedTotalChapterNum() - 1) { list.last() }
+                .getDisplayTitle(replaceRules, book.getUseReplaceRule(), replaceBook = replaceBook)
+        currentCoroutineContext().ensureActive()
+        if (list is ArrayList<BookChapter>) {
+            upChapterInfo(list, book)
+        }
+        cacheMigrator.migrate(list)
+    }
+
+    /**
      * 渐进式解析章节目录
      *
      * 与 [analyzeChapterList] 不同，此方法通过 Flow 逐页发射目录结果，

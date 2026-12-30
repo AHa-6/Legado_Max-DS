@@ -49,6 +49,7 @@ import io.legado.app.utils.startActivity
 import io.legado.app.utils.toastOnUi
 import io.legado.app.utils.viewbindingdelegate.viewBinding
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 
 /**
  * 代码编辑活动
@@ -64,6 +65,7 @@ class CodeEditActivity :
          * 初始文本来自数据库，保存时由本页调用 JsSourceUpsert 写库并结束页面。
          */
         const val EXTRA_JS_SOURCE_URL = "jsSourceUrl"
+        private const val STATE_JS_SOURCE_SAVED = "jsSourceSaved"
         private var isInitialized = false
         private var findText = ""
         private var replaceText = ""
@@ -79,6 +81,7 @@ class CodeEditActivity :
     private var searchOptions: SearchOptions? = null
     private var menuSaveBtn: MenuItem? = null
     private var menuDebugBtn: MenuItem? = null
+    private var jsSourceSaved = false
 
     private val isDark
         get() = AppConfig.editTemeAuto && ThemeConfig.isDarkTheme()
@@ -91,6 +94,13 @@ class CodeEditActivity :
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         softKeyboardTool.attachToWindow(window)
         editor.colorScheme = TextMateColorScheme2.create(ThemeRegistry.getInstance()) //先设置颜色,避免一开始的白屏
+        savedInstanceState?.getString(EXTRA_JS_SOURCE_URL)?.let { sourceUrl ->
+            intent.putExtra(EXTRA_JS_SOURCE_URL, sourceUrl)
+            jsSourceSaved = savedInstanceState.getBoolean(STATE_JS_SOURCE_SAVED)
+            if (jsSourceSaved) {
+                setResult(RESULT_OK, Intent().putExtra("origin", sourceUrl))
+            }
+        }
         viewModel.initData(intent) {
             editor.apply {
                 viewModel.title?.let {
@@ -122,6 +132,15 @@ class CodeEditActivity :
             softKeyboardTool.initialPadding = windowInsets.imeHeight
             windowInsets
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        val sourceUrl = viewModel.jsSourceUrl ?: intent.getStringExtra(EXTRA_JS_SOURCE_URL)
+        if (sourceUrl != null) {
+            outState.putString(EXTRA_JS_SOURCE_URL, sourceUrl)
+            outState.putBoolean(STATE_JS_SOURCE_SAVED, jsSourceSaved)
+        }
+        super.onSaveInstanceState(outState)
     }
 
     override fun onDestroy() {
@@ -192,6 +211,15 @@ class CodeEditActivity :
         }
     }
 
+    /** 记录已写库的版本与结果，不受后续未保存编辑影响。 */
+    private fun recordJsSourceSaved(sourceUrl: String, script: String) {
+        viewModel.jsSourceUrl = sourceUrl
+        viewModel.initialText = script
+        intent.putExtra(EXTRA_JS_SOURCE_URL, sourceUrl)
+        jsSourceSaved = true
+        setResult(RESULT_OK, Intent().putExtra("origin", sourceUrl))
+    }
+
     /**
      * 保存 JS 书源主脚本。
      *
@@ -218,11 +246,11 @@ class CodeEditActivity :
         lifecycleScope.launch {
             runCatching { JsSourceUpsert.save(script, sourceUrl) }
                 .onSuccess {
-                    viewModel.initialText = script
-                    setResult(RESULT_OK, Intent().putExtra("origin", it.bookSourceUrl))
+                    recordJsSourceSaved(it.bookSourceUrl, it.mainJs ?: script)
                     super.finish()
                 }
                 .onFailure {
+                    if (it is CancellationException) throw it
                     toastOnUi(
                         getString(R.string.js_source_save_failed)
                             .format(it.localizedMessage.orEmpty())
@@ -245,12 +273,21 @@ class CodeEditActivity :
         lifecycleScope.launch {
             runCatching { JsSourceUpsert.save(script, sourceUrl) }
                 .onSuccess {
-                    viewModel.initialText = script
+                    recordJsSourceSaved(it.bookSourceUrl, it.mainJs ?: script)
+                    if (editor.text.toString() == script && viewModel.initialText != script) {
+                        val cursorIndex = editor.cursor.left
+                        editor.setText(viewModel.initialText)
+                        val position = editor.cursor.indexer.getCharPosition(
+                            cursorIndex.coerceAtMost(viewModel.initialText.length),
+                        )
+                        editor.setSelection(position.line, position.column)
+                    }
                     startActivity<BookSourceDebugActivity> {
                         putExtra("key", it.bookSourceUrl)
                     }
                 }
                 .onFailure {
+                    if (it is CancellationException) throw it
                     toastOnUi(
                         getString(R.string.js_source_save_failed)
                             .format(it.localizedMessage.orEmpty())

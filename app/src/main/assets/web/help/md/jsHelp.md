@@ -36,6 +36,49 @@
 | nextChapterUrl | 下一章节url                                                                                                              |
 | isFromBookInfo | 是否为详情页刷新                                                                                                             |
 
+## 单文件 JS 书源（GEd520 版）
+
+单文件源使用 `GEd520/legados` 公开历史提交 [83b05e21](https://github.com/GEd520/legados/tree/83b05e219ffc90b27fe0edc2397fc6f9a153281c) 的实现与协议，并接入蝶书现有的编辑器、共享库隔离和正文缓存流程。不是群内未公开版本，也不是把普通规则字段改成 `@js:`。判据是书源的 `mainJs` 非空；只有 `jsLib` 的普通源仍按原规则解析。
+
+- 主文件声明 `config`，提供非空的 `bookSourceUrl`、`bookSourceName`，文本源必须实现 `search(key, page)`、`getChapters(book)`、`getContent(chapter, book, nextChapterUrl)`；`getBookInfo(book)` 可选。文件下载源必须实现 `search`、`getBookInfo`，详情提供 `downloadUrls`。
+- 非空 `exploreUrl` 与 `explore(url, page)` 成对。详情返回字段补丁；`name`、`author` 按返回值覆盖，`variable` 返回 JSON 对象的字符串，而不是直接返回对象。主键和阅读进度等用户字段不由详情补丁修改。
+- 抓书调用的绑定包含 `java`、`source`、`sourceApi`、`cookie`、`cache`、`baseUrl`；每次函数调用建立新的局部作用域。跨调用状态使用现有源变量或缓存，不依赖局部全局变量常驻。
+
+### 保存、调试与校验
+
+- 在编辑现有单文件源时修改 `config.bookSourceUrl`，保存会同步迁移关联书籍的源地址；新地址已被其他源占用时拒绝保存，不覆盖目标源。
+- 调试前保存成功后，返回调用页会通知刷新；页面重建时恢复已保存的源地址与成功结果。调试之后继续输入但未保存的修改不会因此自动落库。
+- 书源校验直接调用 `search`，无需额外填写普通规则源的 `searchUrl`；空目录和空正文按既有目录／正文失效分组处理，不当作 JS 脚本异常。
+
+### 表单登录迁移
+
+`config.loginUi` 使用现有 RowUi 数组（也可为返回表单的脚本）；非空时必须配套顶层 `login()`。登录函数和按钮 `action` 引用的函数都放在主文件顶层，表单值通过 `source.getLoginInfoMap()` 读取。主文件是单文件源的登录脚本载体，不要将这些函数只放进 `config.loginUrl`。
+
+```js
+// 放入 config 的属性；非空表单需配套下面的顶层函数
+// loginUi: [{ name: "账号", type: "text" }, { name: "密码", type: "password" }]
+function login() {
+    var form = source.getLoginInfoMap();
+    // 使用 form.get("账号") / form.get("密码") 执行实际站点登录。
+}
+```
+
+仅声明旧 `loginUi(state)` / `loginAction(action, state, form)` 的单文件源不再自动启用函数式 v2 登录，需要作者调整。普通规则源及定时任务的 v2 标记与 `loginUrl` 登录脚本保留；已有登录信息的存储方式不变。按钮侧继续复用蝶书原有登录界面能力，不把抓书侧的 `java` 和界面侧能力视为完全相同。
+
+单文件源的 `<useweb>` 登录宿主脚本会话同样提供 `sourceApi`（当前书源），与 `source` 指向同一对象；不向网页 `window` 直接暴露原生源对象，网页仍使用现有 `loginUI` 异步桥。
+
+### 单文件源专属辅助
+
+| 调用 | 契约 |
+| --- | --- |
+| `java.postBase64Body(url, bodyBase64, headers)` | HTTPS 二进制 POST，正文最多 512 KiB；请求头接受 JS 对象、Map 或 JSON 字符串；返回含 `code`、`body` 的 JSON 字符串。 |
+| `java.gzipUtf8ToBase64(text)` | UTF-8 文本压缩后以 Base64 返回。 |
+| `java.decompressBase64ToUtf8(base64)` | 检测 gzip / zlib，解压展开上限 16 MiB；无压缩头时按 UTF-8 返回。 |
+| `java.getQuickJsSandbox().evalString(script)` | 使用全新 Rhino 作用域执行，不注入源、缓存和 Java 宿主入口；并非 QuickJS/V8 或进程级安全沙箱。 |
+| `java.getQuickJsSandbox().evalStringWithData(script, data)` | 数据以字符串形参 `__data` 传入，脚本体用 `return` 返回结果。 |
+
+模板可从新建 JS 书源入口查看。可选的 `getReviewSummary` / `getReviewDetail` 须成对声明；已迁入对应两阶段解析器，但当前阅读页尚未接入这组新解析入口，不能据此认为新段评协议已完整可用。原有图片点击、`onImageClick` 回调和离线评论快照路径保留。
+
 ## 当前类对象的可使用的部分方法
 
 函数带有默认值的函数会自动重载，可以不填。

@@ -18,6 +18,7 @@ import io.legado.app.R
 import io.legado.app.base.BaseDialogFragment
 import io.legado.app.constant.AppLog
 import io.legado.app.data.entities.BaseSource
+import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.rule.RowUi
 import io.legado.app.databinding.DialogLoginBinding
 import io.legado.app.databinding.ItemFilletTextBinding
@@ -56,6 +57,7 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.AppCompatSpinner
 import io.legado.app.data.entities.rule.RowUi.Type
+import io.legado.app.model.jsSource.isJsSource
 import io.legado.app.model.login.LoginUiUseWeb
 import io.legado.app.model.login.LoginUiUseWebScriptEngine
 import io.legado.app.model.login.LoginUiV2
@@ -830,6 +832,9 @@ class SourceLoginDialog :
             configureBindings = {
                 put("java", sourceLoginJsExtensions)
                 put("source", source)
+                if (source is BookSource && source.isJsSource()) {
+                    put("sourceApi", source)
+                }
                 put("book", viewModel.book)
                 put("chapter", viewModel.chapter)
                 put("isLongClick", false)

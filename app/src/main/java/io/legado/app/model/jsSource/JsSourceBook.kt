@@ -1,7 +1,6 @@
 package io.legado.app.model.jsSource
 
 import io.legado.app.R
-import io.legado.app.constant.BookSourceType
 import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
@@ -10,170 +9,188 @@ import io.legado.app.exception.ContentEmptyException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.exception.TocEmptyException
 import io.legado.app.help.book.BookHelp
-import io.legado.app.help.book.ContentProcessor
 import io.legado.app.help.book.addType
 import io.legado.app.help.book.isWebFile
-import io.legado.app.help.book.simulatedTotalChapterNum
+import io.legado.app.help.book.removeAllBookType
 import io.legado.app.help.source.getBookType
 import io.legado.app.model.Debug
+import io.legado.app.model.webBook.BookChapterList
 import kotlinx.coroutines.ensureActive
 import splitties.init.appCtx
 import kotlin.coroutines.coroutineContext
 
 /**
- * 单文件 JS 书源的五个业务入口：搜索 / 发现 / 详情 / 目录 / 正文。
- *
- * 与声明式书源的区别只在「数据怎么来」：这里调脚本函数并解析 JSON，之后的入库、缓存、
- * 正文保存、目录字段回填都尽量复用主流程已有的辅助（[ContentProcessor]、[BookHelp] 等）。
- *
- * 约定：脚本返回值不合法时抛异常，让上层按普通书源失败处理；单条数据不合法时只丢弃该条
- * 并记调试日志（见 [JsSourceMarshaller]）。
+ * 纯JS源抓取(spec §5),搜索/发现/详情/目录/正文与 WebBook 入口同构;
+ * Debug/CheckSource/换源/缓存只经 WebBook,分派后自动继承。
  */
 object JsSourceBook {
 
-    /**
-     * 搜索。`filter` 与声明式书源一致，用于「精准搜索」等场景的二次过滤。
-     */
     suspend fun searchAwait(
-        source: BookSource,
+        bookSource: BookSource,
         key: String,
         page: Int? = 1,
         filter: ((name: String, author: String, kind: String?) -> Boolean)? = null,
     ): ArrayList<SearchBook> {
-        val json = JsSourceEngine(source, coroutineContext).callFunction(
-            "search",
-            listOf("key" to key, "page" to (page ?: 1)),
-        )
-        Debug.log(source.bookSourceUrl, json.orEmpty(), state = 10)
-        val books = JsSourceMarshaller.parseSearchBooks(json, source)
-        if (filter != null) books.removeAll { !filter(it.name, it.author, it.kind) }
-        Debug.log(source.bookSourceUrl, "◇JS源搜索完成，共${books.size}条")
+        val engine = JsSourceEngine(bookSource, coroutineContext)
+        val json = engine.callFunction("search", listOf("key" to key, "page" to (page ?: 1)))
+        // 调试页"源码查看"的四个缓冲位(state 10/20/30/40):声明式源存响应体,JS 源无从
+        // 拦截函数内请求,存函数返回值——检视 JS 给出的原始数据,与日志列表的编组结果互证
+        Debug.log(bookSource.bookSourceUrl, "≡函数执行成功:search")
+        Debug.log(bookSource.bookSourceUrl, json ?: "", state = 10)
+        val books = JsSourceMarshaller.parseSearchBooks(json, bookSource)
+        if (filter != null) {
+            books.removeAll { !filter(it.name, it.author, it.kind) }
+        }
+        logBookList(bookSource, books)
         return books
     }
 
-    /**
-     * 发现。`url` 即书源 `exploreUrl` 里配置的地址，脚本自己决定怎么拼参数。
-     */
+    /** 发现:与 exploreUrl 分类成对,url=分类项的 url 段;返回契约同 search */
     suspend fun exploreAwait(
-        source: BookSource,
+        bookSource: BookSource,
         url: String,
         page: Int? = 1,
     ): ArrayList<SearchBook> {
-        val json = JsSourceEngine(source, coroutineContext).callFunction(
-            "explore",
-            listOf("url" to url, "page" to (page ?: 1)),
-        )
-        Debug.log(source.bookSourceUrl, json.orEmpty(), state = 10)
-        val books = JsSourceMarshaller.parseSearchBooks(json, source)
-        Debug.log(source.bookSourceUrl, "◇JS源发现完成，共${books.size}条")
+        val engine = JsSourceEngine(bookSource, coroutineContext)
+        val json = engine.callFunction("explore", listOf("url" to url, "page" to (page ?: 1)))
+        Debug.log(bookSource.bookSourceUrl, "≡函数执行成功:explore")
+        Debug.log(bookSource.bookSourceUrl, json ?: "", state = 10)
+        val books = JsSourceMarshaller.parseSearchBooks(json, bookSource)
+        logBookList(bookSource, books)
         return books
     }
 
-    /**
-     * 详情。`getBookInfo` 是可选函数：脚本没写就沿用搜索阶段字段，
-     * 但仍会补齐 `tocUrl` 兜底、文件源下载链接校验。
-     */
-    suspend fun getBookInfoAwait(
-        source: BookSource,
-        book: Book,
-        canReName: Boolean,
-    ): Book {
-        book.addType(source.getBookType())
-        val json = JsSourceEngine(source, coroutineContext).callFunctionIfExists(
-            "getBookInfo",
-            listOf("book" to book),
-        )
+    /** 与声明式 BookList 同款行文:列表规模 → 首条逐字段 ┌└ → 总数 */
+    private fun logBookList(bookSource: BookSource, books: List<SearchBook>) {
+        val url = bookSource.bookSourceUrl
+        Debug.log(url, "┌获取书籍列表")
+        Debug.log(url, "└列表大小:${books.size}")
+        books.firstOrNull()?.let {
+            logField(url, "书名", it.name)
+            logField(url, "作者", it.author)
+            logField(url, "分类", it.kind)
+            logField(url, "字数", it.wordCount)
+            logField(url, "最新章节", it.latestChapterTitle)
+            logField(url, "简介", it.intro)
+            logField(url, "封面链接", it.coverUrl)
+            logField(url, "详情页链接", it.bookUrl)
+        }
+        Debug.log(url, "◇书籍总数:${books.size}")
+    }
+
+    private fun logField(sourceUrl: String, label: String, value: Any?) {
+        Debug.log(sourceUrl, "┌获取$label")
+        Debug.log(sourceUrl, "└${value ?: ""}")
+    }
+
+    suspend fun getBookInfoAwait(bookSource: BookSource, book: Book): Book {
+        // 与 WebBook.getBookInfoAwait 同款:先注默认 type,JS 可覆写
+        book.removeAllBookType()
+        book.addType(bookSource.getBookType())
+        val engine = JsSourceEngine(bookSource, coroutineContext)
+        val json = engine.callFunctionIfExists("getBookInfo", listOf("book" to book))
         if (json == null) {
-            Debug.log(source.bookSourceUrl, "≡getBookInfo 未定义或无返回，沿用搜索阶段字段")
+            Debug.log(bookSource.bookSourceUrl, "≡getBookInfo 未定义或无返回,沿用搜索阶段字段")
+        } else {
+            Debug.log(bookSource.bookSourceUrl, "≡函数执行成功:getBookInfo")
+            Debug.log(bookSource.bookSourceUrl, json, state = 20)
         }
-        Debug.log(source.bookSourceUrl, json.orEmpty(), state = 20)
-        JsSourceMarshaller.mergeBookInfo(book, json, source, canReName)
-        if (source.bookSourceType == BookSourceType.file) {
-            book.addType(source.getBookType())
-        }
-        if (!book.isWebFile && book.tocUrl.isBlank()) book.tocUrl = book.bookUrl
-        if (book.isWebFile && book.downloadUrls.isNullOrEmpty()) {
-            throw NoStackTraceException(appCtx.getString(R.string.js_source_download_url_empty))
+        JsSourceMarshaller.mergeBookInfo(book, json, bookSource)
+        val url = bookSource.bookSourceUrl
+        logField(url, "书名", book.name)
+        logField(url, "作者", book.author)
+        logField(url, "分类", book.kind)
+        logField(url, "字数", book.wordCount)
+        logField(url, "最新章节", book.latestChapterTitle)
+        logField(url, "简介", book.intro)
+        logField(url, "封面链接", book.coverUrl)
+        if (book.isWebFile) {
+            // 文件源不走目录/正文:详情页据 downloadUrls 弹下载列表转本地书
+            val downloadUrls = book.downloadUrls
+            logField(url, "文件下载链接", downloadUrls?.joinToString("，\n"))
+            if (downloadUrls.isNullOrEmpty()) {
+                throw NoStackTraceException("下载链接为空")
+            }
+        } else {
+            if (book.tocUrl.isBlank()) {
+                book.tocUrl = book.bookUrl   // 声明式同款兜底:无目录页则详情页即目录页
+            }
+            logField(url, "目录链接", book.tocUrl)
         }
         return book
     }
 
-    /**
-     * 目录。除了返回章节列表，还必须回填 Book 的目录字段：
-     * [Book.durChapterTitle]（详情页「目录」行直接显示它）、[Book.totalChapterNum]、
-     * [Book.latestChapterTitle]。声明式书源由 `BookChapterList` 统一回填，JS 源这里要自己补，
-     * 否则详情页会显示「目录：null」。
-     */
     suspend fun getChapterListAwait(
-        source: BookSource,
+        bookSource: BookSource,
         book: Book,
     ): Result<List<BookChapter>> {
-        book.addType(source.getBookType())
-        val context = coroutineContext
-        return runCatching {
-            val json = JsSourceEngine(source, context).callFunction(
-                "getChapters",
-                listOf("book" to book),
-            )
-            Debug.log(source.bookSourceUrl, json.orEmpty(), state = 30)
-            val chapters = JsSourceMarshaller.parseChapters(json, book, source)
+        book.removeAllBookType()
+        book.addType(bookSource.getBookType())
+        val cc = coroutineContext
+        return kotlin.runCatching {
+            val engine = JsSourceEngine(bookSource, cc)
+            val json = engine.callFunction("getChapters", listOf("book" to book))
+            Debug.log(bookSource.bookSourceUrl, "≡函数执行成功:getChapters")
+            Debug.log(bookSource.bookSourceUrl, json ?: "", state = 30)
+            val chapters = JsSourceMarshaller.parseChapters(json, book, bookSource)
+            Debug.log(bookSource.bookSourceUrl, "┌获取目录列表")
+            Debug.log(bookSource.bookSourceUrl, "└列表大小:${chapters.size}")
             if (chapters.isEmpty()) {
                 throw TocEmptyException(appCtx.getString(R.string.chapter_list_empty))
             }
-            updateChapterSummary(book, chapters)
-            Debug.log(source.bookSourceUrl, "◇JS源目录完成，共${chapters.size}章")
+            // 声明式同款 book 回写(totalChapterNum 等):目录页/书架进度/更新检查都读这些字段
+            BookChapterList.updateBookTocInfo(book, chapters)
+            Debug.log(bookSource.bookSourceUrl, "◇目录总数:${chapters.size}")
+            logChapter(bookSource, "首章", chapters.first())
+            if (chapters.size > 1) {
+                logChapter(bookSource, "末章", chapters.last())
+            }
             chapters
         }.onFailure {
-            context.ensureActive()
+            cc.ensureActive()
         }
     }
 
-    /**
-     * 正文。`nextChapterUrl` 供需要「下一章地址」参与解密/分页的站点使用；
-     * `needSave` 为 false 时只返回内容不落缓存（预览、调试场景）。
-     */
+    /** 与声明式 BookChapterList 首章信息同款行文,末章为 JS 源附加(检视目录抓全与否) */
+    private fun logChapter(bookSource: BookSource, label: String, chapter: BookChapter) {
+        val url = bookSource.bookSourceUrl
+        Debug.log(url, "≡${label}信息")
+        Debug.log(url, "◇章节名称:${chapter.title}")
+        Debug.log(url, "◇章节链接:${chapter.url}")
+        Debug.log(url, "◇章节信息:${chapter.tag ?: ""}")
+        Debug.log(url, "◇是否VIP:${chapter.isVip}")
+        Debug.log(url, "◇是否购买:${chapter.isPay}")
+    }
+
     suspend fun getContentAwait(
-        source: BookSource,
+        bookSource: BookSource,
         book: Book,
-        chapter: BookChapter,
+        bookChapter: BookChapter,
         nextChapterUrl: String? = null,
         needSave: Boolean = true,
     ): String {
-        if (chapter.isVolume && chapter.url.startsWith(chapter.title)) {
-            Debug.log(source.bookSourceUrl, "⇒一级目录正文不解析")
-            return ""
+        if (bookChapter.isVolume && bookChapter.url.startsWith(bookChapter.title)) {
+            // WebBook.getContentAwait 同款:卷占位章不抓正文
+            Debug.log(bookSource.bookSourceUrl, "⇒一级目录正文不解析")
+            return bookChapter.tag ?: ""
         }
-        val content = JsSourceEngine(source, coroutineContext).callFunction(
+        val engine = JsSourceEngine(bookSource, coroutineContext)
+        val content = engine.callFunction(
             "getContent",
-            listOf(
-                "chapter" to chapter,
-                "book" to book,
-                "nextChapterUrl" to nextChapterUrl,
-            ),
-        ).orEmpty()
-        if (!chapter.isVolume && content.isBlank()) {
-            throw ContentEmptyException(appCtx.getString(R.string.js_source_content_empty))
+            listOf("chapter" to bookChapter, "book" to book, "nextChapterUrl" to nextChapterUrl),
+        )
+        if (content.isNullOrBlank()) {
+            throw ContentEmptyException("内容为空")
         }
-        Debug.log(source.bookSourceUrl, content, state = 40)
-        if (needSave) BookHelp.saveContent(source, book, chapter, content)
+        Debug.log(bookSource.bookSourceUrl, "≡函数执行成功:getContent")
+        Debug.log(bookSource.bookSourceUrl, content, state = 40)
+        Debug.log(bookSource.bookSourceUrl, "┌获取章节名称")
+        Debug.log(bookSource.bookSourceUrl, "└${bookChapter.title}")
+        Debug.log(bookSource.bookSourceUrl, "┌获取正文内容")
+        Debug.log(bookSource.bookSourceUrl, "└\n$content")
+        if (needSave) {
+            BookHelp.saveContent(bookSource, book, bookChapter, content)
+        }
         return content
-    }
-
-    /**
-     * 按当前阅读进度回填 Book 的目录摘要字段。
-     *
-     * 标题统一走 [BookChapter.getDisplayTitle]，与声明式书源保持同样的替换规则/简繁处理，
-     * 避免 JS 源与规则源在详情页、书架显示的标题不一致。
-     */
-    private fun updateChapterSummary(book: Book, chapters: List<BookChapter>) {
-        val replaceRules = ContentProcessor.get(book).getTitleReplaceRules()
-        val replaceBook = book.toReplaceBook()
-        val useReplace = book.getUseReplaceRule()
-        book.durChapterTitle = chapters.getOrElse(book.durChapterIndex) { chapters.last() }
-            .getDisplayTitle(replaceRules, useReplace, replaceBook = replaceBook)
-        book.totalChapterNum = chapters.size
-        book.latestChapterTitle = chapters
-            .getOrElse(book.simulatedTotalChapterNum() - 1) { chapters.last() }
-            .getDisplayTitle(replaceRules, useReplace, replaceBook = replaceBook)
     }
 }
