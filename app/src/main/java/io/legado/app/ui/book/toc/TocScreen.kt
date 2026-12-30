@@ -240,8 +240,9 @@ internal fun TocScreen(
         bookmarkChapterKeys.all { it in collapsedBookmarkChapters }
 
     val overlay = catalogStyle != ReadCatalogStyle.PAGE
-    val menu: @Composable () -> Unit = {
-        TocOverflowMenu(
+    val menuItems: @Composable (() -> Unit) -> Unit = { onDismissRequest ->
+        TocOverflowMenuItems(
+            onDismissRequest = onDismissRequest,
             selectedTab = selectedTab,
             state = state,
             overlay = overlay,
@@ -296,13 +297,28 @@ internal fun TocScreen(
             onSelect = selectTab,
             onSearchToggle = toggleSearch,
             onAction = onAction,
-            menu = menu,
+            menu = menuItems,
         ) { descending, locateRequest ->
             pages(Modifier.fillMaxSize(), descending, locateRequest)
         }
         return
     }
 
+    val menu: @Composable () -> Unit = {
+        var expanded by remember { mutableStateOf(false) }
+        Box {
+            IconButton(onClick = { expanded = true }) {
+                Icon(Icons.Default.MoreVert, stringResource(R.string.more))
+            }
+            DropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                shape = composePanelShape(),
+            ) {
+                menuItems { expanded = false }
+            }
+        }
+    }
     FullPageToc(
         modifier = modifier,
         state = state,
@@ -1194,7 +1210,8 @@ private fun BookmarkRow(
  * 存本地 `remember` 的原因。
  */
 @Composable
-private fun TocOverflowMenu(
+private fun TocOverflowMenuItems(
+    onDismissRequest: () -> Unit,
     selectedTab: TocTab,
     overlay: Boolean,
     state: TocScreenState,
@@ -1202,117 +1219,96 @@ private fun TocOverflowMenu(
     onToggleBookmarkGroup: () -> Unit,
     onAction: (TocScreenAction) -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-
-    Box {
-        IconButton(onClick = { expanded = true }) {
-            if (overlay) {
-                Icon(
-                    painterResource(R.drawable.ic_tune),
-                    stringResource(R.string.setting),
-                    modifier = Modifier.size(AppDimens.panelRowIconSize),
-                )
-            } else {
-                Icon(Icons.Default.MoreVert, stringResource(R.string.more))
-            }
-        }
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            shape = composePanelShape(),
-        ) {
-            val entry: @Composable (
-                labelRes: Int,
-                action: TocMenuAction?,
-                checked: Boolean?,
-                onClick: () -> Unit,
-            ) -> Unit = { labelRes, action, checked, onClick ->
-                DropdownMenuItem(
-                    text = { Text(stringResource(labelRes)) },
-                    onClick = {
-                        expanded = false
-                        if (action != null) {
-                            onAction(TocScreenAction.Menu(action))
-                        } else {
-                            onClick()
-                        }
-                    },
-                    trailingIcon = if (checked == true) {
-                        {
-                            Icon(
-                                Icons.Default.Check,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                    } else {
-                        null
-                    },
-                )
-            }
-
-            if (selectedTab == TocTab.CHAPTERS) {
-                if (!overlay) {
-                    entry(R.string.txt_toc_rule, TocMenuAction.TocRegex, null) {}
-                    entry(
-                        R.string.split_long_chapter,
-                        TocMenuAction.SplitLongChapter,
-                        state.splitLongChapter,
-                    ) {}
-                    entry(R.string.reverse_toc, TocMenuAction.ReverseToc, null) {}
-                    HorizontalDivider()
+    val entry: @Composable (
+        labelRes: Int,
+        action: TocMenuAction?,
+        checked: Boolean?,
+        onClick: () -> Unit,
+    ) -> Unit = { labelRes, action, checked, onClick ->
+        DropdownMenuItem(
+            text = { Text(stringResource(labelRes)) },
+            onClick = {
+                onDismissRequest()
+                if (action != null) {
+                    onAction(TocScreenAction.Menu(action))
+                } else {
+                    onClick()
                 }
-                entry(R.string.use_replace, TocMenuAction.UseReplace, state.useReplace) {}
-                entry(
-                    R.string.load_word_count,
-                    TocMenuAction.LoadWordCount,
-                    state.loadWordCount,
-                ) {}
-                entry(
-                    R.string.collapse_volume_name,
-                    TocMenuAction.CollapseVolumeName,
-                    state.collapseVolumeName,
-                ) {}
-                entry(
-                    R.string.show_full_chapter_name,
-                    TocMenuAction.ShowFullChapterName,
-                    state.showFullChapterName,
-                ) {}
-            } else {
-                if (!state.bookmarksFiltered) {
-                    entry(
-                        if (bookmarkAllCollapsed) R.string.expand_all else R.string.collapse_all,
-                        null,
-                        null,
-                        onToggleBookmarkGroup,
+            },
+            trailingIcon = if (checked == true) {
+                {
+                    Icon(
+                        Icons.Default.Check,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
                     )
-                    HorizontalDivider()
                 }
-                entry(
-                    R.string.bookmark_search_chapter_name,
-                    TocMenuAction.BookmarkSearchChapterName,
-                    state.bookmarkSearchChapterName,
-                ) {}
-                entry(
-                    R.string.bookmark_search_book_text,
-                    TocMenuAction.BookmarkSearchBookText,
-                    state.bookmarkSearchBookText,
-                ) {}
-                entry(
-                    R.string.bookmark_search_content,
-                    TocMenuAction.BookmarkSearchContent,
-                    state.bookmarkSearchContent,
-                ) {}
-                if (!overlay) {
-                    HorizontalDivider()
-                    entry(R.string.export, TocMenuAction.ExportBookmark, null) {}
-                    entry(R.string.export_md, TocMenuAction.ExportMarkdown, null) {}
-                }
-            }
-            if (!overlay) {
-                HorizontalDivider()
-                entry(R.string.log, TocMenuAction.Log, null) {}
-            }
+            } else {
+                null
+            },
+        )
+    }
+
+    if (selectedTab == TocTab.CHAPTERS) {
+        if (!overlay) {
+            entry(R.string.txt_toc_rule, TocMenuAction.TocRegex, null) {}
+            entry(
+                R.string.split_long_chapter,
+                TocMenuAction.SplitLongChapter,
+                state.splitLongChapter,
+            ) {}
+            entry(R.string.reverse_toc, TocMenuAction.ReverseToc, null) {}
+            HorizontalDivider()
         }
+        entry(R.string.use_replace, TocMenuAction.UseReplace, state.useReplace) {}
+        entry(
+            R.string.load_word_count,
+            TocMenuAction.LoadWordCount,
+            state.loadWordCount,
+        ) {}
+        entry(
+            R.string.collapse_volume_name,
+            TocMenuAction.CollapseVolumeName,
+            state.collapseVolumeName,
+        ) {}
+        entry(
+            R.string.show_full_chapter_name,
+            TocMenuAction.ShowFullChapterName,
+            state.showFullChapterName,
+        ) {}
+    } else {
+        if (!state.bookmarksFiltered) {
+            entry(
+                if (bookmarkAllCollapsed) R.string.expand_all else R.string.collapse_all,
+                null,
+                null,
+                onToggleBookmarkGroup,
+            )
+            HorizontalDivider()
+        }
+        entry(
+            R.string.bookmark_search_chapter_name,
+            TocMenuAction.BookmarkSearchChapterName,
+            state.bookmarkSearchChapterName,
+        ) {}
+        entry(
+            R.string.bookmark_search_book_text,
+            TocMenuAction.BookmarkSearchBookText,
+            state.bookmarkSearchBookText,
+        ) {}
+        entry(
+            R.string.bookmark_search_content,
+            TocMenuAction.BookmarkSearchContent,
+            state.bookmarkSearchContent,
+        ) {}
+        if (!overlay) {
+            HorizontalDivider()
+            entry(R.string.export, TocMenuAction.ExportBookmark, null) {}
+            entry(R.string.export_md, TocMenuAction.ExportMarkdown, null) {}
+        }
+    }
+    if (!overlay) {
+        HorizontalDivider()
+        entry(R.string.log, TocMenuAction.Log, null) {}
     }
 }

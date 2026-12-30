@@ -50,9 +50,89 @@
         app:showAsAction="never" />
 
     <item
+        android:id="@+id/menu_edit_content"
+        android:title="@string/edit_content"
+        app:showAsAction="never" />
+
+    <item
         android:id="@+id/menu_page_anim"
         android:title="@string/book_page_anim"
         app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_get_progress"
+        android:title="@string/get_book_progress"
+        android:visible="false"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_cover_progress"
+        android:title="@string/cover_book_progress"
+        android:visible="false"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_reverse_content"
+        android:title="@string/reverse_content"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_simulated_reading"
+        android:title="@string/simulated_reading"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_enable_replace"
+        android:checkable="true"
+        android:checked="true"
+        android:title="@string/replace_rule_title"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_same_title_removed"
+        android:checkable="true"
+        android:title="@string/same_title_removed"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_re_segment"
+        android:checkable="true"
+        android:checked="false"
+        android:title="@string/re_segment"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_ai_chat"
+        android:title="@string/ai_chat_title"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_ai_purify"
+        android:title="@string/ai_chapter_purify"
+        app:showAsAction="never" />
+
+    <item
+        android:id="@+id/menu_review_cache"
+        android:title="@string/review_cache_manage"
+        app:showAsAction="never" />
+
+    <group android:id="@+id/menu_group_epub">
+
+        <item
+            android:id="@+id/menu_del_ruby_tag"
+            android:checkable="true"
+            android:checked="false"
+            android:title="@string/del_ruby_tag"
+            app:showAsAction="never" />
+
+        <item
+            android:id="@+id/menu_del_h_tag"
+            android:checkable="true"
+            android:checked="false"
+            android:title="@string/del_h_tag"
+            app:showAsAction="never" />
+
+    </group>
 
     <item
         android:id="@+id/menu_image_style"
@@ -60,120 +140,19 @@
         app:showAsAction="never" />
 
     <item
-        android:id="@+id/menu_read_content_tools"
-        android:title="@string/read_menu_content_tools"
-        app:showAsAction="never">
-        <menu>
-            <item
-                android:id="@+id/menu_edit_content"
-                android:title="@string/edit_content"
-                app:showAsAction="never" />
-
-            <item
-                android:id="@+id/menu_enable_replace"
-                android:checkable="true"
-                android:checked="true"
-                android:title="@string/replace_rule_title"
-                app:showAsAction="never" />
-
-            <item
-                android:id="@+id/menu_effective_replaces"
-                android:title="@string/effective_replaces"
-                app:showAsAction="never" />
-
-            <item
-                android:id="@+id/menu_highlight_rule_config"
-                android:title="@string/highlight_rule_config"
-                app:showAsAction="never" />
-
-            <item
-                android:id="@+id/menu_same_title_removed"
-                android:checkable="true"
-                android:title="@string/same_title_removed"
-                app:showAsAction="never" />
-
-            <item
-                android:id="@+id/menu_re_segment"
-                android:checkable="true"
-                android:checked="false"
-                android:title="@string/re_segment"
-                app:showAsAction="never" />
-
-            <item
-                android:id="@+id/menu_reverse_content"
-                android:title="@string/reverse_content"
-                app:showAsAction="never" />
-
-            <group android:id="@+id/menu_group_epub">
-
-                <item
-                    android:id="@+id/menu_del_ruby_tag"
-                    android:checkable="true"
-                    android:checked="false"
-                    android:title="@string/del_ruby_tag"
-                    app:showAsAction="never" />
-
-                <item
-                    android:id="@+id/menu_del_h_tag"
-                    android:checkable="true"
-                    android:checked="false"
-                    android:title="@string/del_h_tag"
-                    app:showAsAction="never" />
-
-            </group>
-        </menu>
-    </item>
+        android:id="@+id/menu_update_toc"
+        android:title="@string/update_toc"
+        app:showAsAction="never" />
 
     <item
-        android:id="@+id/menu_read_ai_tools"
-        android:title="@string/read_menu_ai_tools"
-        app:showAsAction="never">
-        <menu>
-            <item
-                android:id="@+id/menu_ai_chat"
-                android:title="@string/ai_chat_title"
-                app:showAsAction="never" />
-
-            <item
-                android:id="@+id/menu_ai_purify"
-                android:title="@string/ai_chapter_purify"
-                app:showAsAction="never" />
-        </menu>
-    </item>
+        android:id="@+id/menu_effective_replaces"
+        android:title="@string/effective_replaces"
+        app:showAsAction="never" />
 
     <item
-        android:id="@+id/menu_read_book_tools"
-        android:title="@string/read_menu_book_tools"
-        app:showAsAction="never">
-        <menu>
-            <item
-                android:id="@+id/menu_review_cache"
-                android:title="@string/review_cache_manage"
-                app:showAsAction="never" />
-
-            <item
-                android:id="@+id/menu_update_toc"
-                android:title="@string/update_toc"
-                app:showAsAction="never" />
-
-            <item
-                android:id="@+id/menu_simulated_reading"
-                android:title="@string/simulated_reading"
-                app:showAsAction="never" />
-
-            <item
-                android:id="@+id/menu_get_progress"
-                android:title="@string/get_book_progress"
-                android:visible="false"
-                app:showAsAction="never" />
-
-            <item
-                android:id="@+id/menu_cover_progress"
-                android:title="@string/cover_book_progress"
-                android:visible="false"
-                app:showAsAction="never" />
-        </menu>
-    </item>
+        android:id="@+id/menu_highlight_rule_config"
+        android:title="@string/highlight_rule_config"
+        app:showAsAction="never" />
 
     <item
         android:id="@+id/menu_log"

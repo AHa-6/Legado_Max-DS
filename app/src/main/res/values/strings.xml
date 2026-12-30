@@ -3768,7 +3768,4 @@ Night: %5$s / %6$s / %7$s / %8$s</string>
     <string name="tts_picker_engine_count">%1$d engines</string>
     <string name="tts_picker_voice_count">%1$d voices</string>
     <string name="tts_picker_current_voice">Current voice: %1$s</string>
-    <string name="read_menu_content_tools">Text &amp; cleanup</string>
-    <string name="read_menu_ai_tools">AI tools</string>
-    <string name="read_menu_book_tools">Book &amp; progress</string>
 </resources>

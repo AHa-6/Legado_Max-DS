@@ -3177,7 +3177,4 @@
     <string name="cache_quality_rule_fetch_failed">正文取得失敗</string>
     <string name="cache_quality_rule_error_code">錯誤碼提示</string>
     <string name="cache_quality_problem_count">有 %1$d 條品質紀錄待複核</string>
-    <string name="read_menu_content_tools">正文與淨化</string>
-    <string name="read_menu_ai_tools">AI 工具</string>
-    <string name="read_menu_book_tools">本書與進度</string>
 </resources>

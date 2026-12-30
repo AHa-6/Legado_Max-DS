@@ -190,12 +190,9 @@ class ReadMenu @JvmOverloads constructor(
     private fun initView(reset: Boolean = false) = binding.run {
         if (AppConfig.isNightTheme) {
             fabNightTheme.setImageResource(R.drawable.ic_daytime)
-            tvQuickNightTheme.setText(R.string.day_theme)
         } else {
             fabNightTheme.setImageResource(R.drawable.ic_brightness)
-            tvQuickNightTheme.setText(R.string.night_theme)
         }
-        llQuickNightTheme.contentDescription = tvQuickNightTheme.text
         initAnimation()
         tvCustomBtn.setColorFilter(context.accentColor)
         if (immersiveMenu) {
@@ -224,7 +221,6 @@ class ReadMenu @JvmOverloads constructor(
         } else {
             llBottomBg.setBackgroundColor(bgColor)
         }
-        llFloatingButton.setBackgroundColor(bgColor)
         fabSearch.backgroundTintList = bottomBackgroundList
         fabSearch.setColorFilter(textColor)
         fabAutoPage.backgroundTintList = bottomBackgroundList
@@ -233,10 +229,6 @@ class ReadMenu @JvmOverloads constructor(
         fabReplaceRule.setColorFilter(textColor)
         fabNightTheme.backgroundTintList = bottomBackgroundList
         fabNightTheme.setColorFilter(textColor)
-        tvQuickSearch.setTextColor(textColor)
-        tvQuickAutoPage.setTextColor(textColor)
-        tvQuickReplaceRule.setTextColor(textColor)
-        tvQuickNightTheme.setTextColor(textColor)
         tvPre.setTextColor(textColor)
         tvNext.setTextColor(textColor)
         ivCatalog.setColorFilter(textColor, PorterDuff.Mode.SRC_IN)
@@ -579,24 +571,24 @@ class ReadMenu @JvmOverloads constructor(
         })
 
         //搜索
-        llQuickSearch.setOnClickListener {
+        fabSearch.setOnClickListener {
             runMenuOut {
                 callBack.openSearchActivity(null)
             }
         }
 
         //自动翻页
-        llQuickAutoPage.setOnClickListener {
+        fabAutoPage.setOnClickListener {
             runMenuOut {
                 callBack.autoPage()
             }
         }
 
         //替换
-        llQuickReplaceRule.setOnClickListener { callBack.openReplaceRule() }
+        fabReplaceRule.setOnClickListener { callBack.openReplaceRule() }
 
         //夜间模式
-        llQuickNightTheme.setOnClickListener {
+        fabNightTheme.setOnClickListener {
             AppConfig.isNightTheme = !AppConfig.isNightTheme
             ThemeConfig.applyDayNight(context)
             // 主题切换后 setDefaultNightMode 会触发 Activity 重建，
@@ -734,13 +726,10 @@ class ReadMenu @JvmOverloads constructor(
         if (autoPage) {
             fabAutoPage.setImageResource(R.drawable.ic_auto_page_stop)
             fabAutoPage.contentDescription = context.getString(R.string.auto_next_page_stop)
-            tvQuickAutoPage.setText(R.string.auto_next_page_stop)
         } else {
             fabAutoPage.setImageResource(R.drawable.ic_auto_page)
             fabAutoPage.contentDescription = context.getString(R.string.auto_next_page)
-            tvQuickAutoPage.setText(R.string.auto_next_page)
         }
-        llQuickAutoPage.contentDescription = tvQuickAutoPage.text
         fabAutoPage.setColorFilter(textColor)
     }
 
