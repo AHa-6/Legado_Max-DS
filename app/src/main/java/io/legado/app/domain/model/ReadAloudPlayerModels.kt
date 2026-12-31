@@ -27,5 +27,16 @@ data class ReadAloudPlayerSnapshot(
     val selectionEngineKey: String = "",
 )
 
-/** 正文朗读单元；[index] 是段落下标，与服务端进度用同一坐标系。 */
-data class ReadAloudParagraph(val index: Int, val text: String)
+/** 正文朗读单元；[index] 与服务段落下标相同，章节起点缺失时不推测字符坐标。 */
+data class ReadAloudParagraph(
+    val index: Int,
+    val text: String,
+    val chapterPosition: Int? = null,
+)
+
+/** 阅读播放器当前浏览章节；标题和朗读单元来自同一次正文快照。 */
+data class ReadAloudTextChapter(
+    val index: Int,
+    val title: String,
+    val paragraphs: List<ReadAloudParagraph>,
+)

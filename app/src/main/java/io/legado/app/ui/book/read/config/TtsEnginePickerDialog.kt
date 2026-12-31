@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
@@ -324,6 +325,7 @@ open class TtsEnginePickerDialog() : BaseComposeDialogFragment() {
 
     private fun hostBusy(): Boolean = managerBusy || engineApplying || pendingEngineNavigation != null ||
         viewModel.saveInFlight || viewModel.pendingSave != null || castViewModel.state.value.busy || castViewModel.state.value.analyzing ||
+        castViewModel.state.value.localAnalyzing ||
         parameterHost.state.value.submitting || parameterSubmitJob?.isActive == true
 
     private inline fun whenIdle(action: () -> Unit) {
@@ -357,6 +359,7 @@ open class TtsEnginePickerDialog() : BaseComposeDialogFragment() {
             when {
                 cast.voiceTarget != null -> { castViewModel.selectVoice(null); return }
                 cast.speakerEditor != null -> { castViewModel.updateSpeakerEditor(null); return }
+                cast.aiConfirmation != null -> { castViewModel.confirmAiMode(null); return }
                 cast.clearConfirmation -> { castViewModel.confirmClear(false); return }
             }
         }
@@ -379,7 +382,7 @@ open class TtsEnginePickerDialog() : BaseComposeDialogFragment() {
         val castState by castViewModel.state.collectAsStateWithLifecycle()
         val parameters by parameterHost.state.collectAsStateWithLifecycle()
         val busy = managerBusy || engineApplying || pendingEngineNavigation != null || pickerState.saving ||
-            castState.busy || castState.analyzing || parameters.submitting
+            castState.busy || castState.analyzing || castState.localAnalyzing || parameters.submitting
         val pickerUiState = pickerState.copy(saving = busy)
         val castUiState = castState.copy(busy = busy,
             error = parameterError(parameters) ?: castState.error)
@@ -406,10 +409,21 @@ open class TtsEnginePickerDialog() : BaseComposeDialogFragment() {
             }
             BackHandler(onBack = requestBack)
             val holder = rememberSaveableStateHolder()
+            val parameterTitle = when (navigation.page) {
+                ReadAloudDrawerPage.MODE -> R.string.tts_parameters_v10_mode
+                ReadAloudDrawerPage.SPEED -> R.string.tts_parameters_v10_speed
+                ReadAloudDrawerPage.TIMER -> R.string.tts_parameters_v10_timer
+                else -> null
+            }
+            val drawerHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
+            // 长列表保留完整窗口，快捷参数只占内容所需的高度，超高时由表单滚动。
+            val panelSize = if (parameterTitle == null) Modifier.height(drawerHeight)
+            else Modifier.heightIn(max = drawerHeight)
             Surface(shape = composePanelShape(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                Column(Modifier.fillMaxWidth().height((LocalConfiguration.current.screenHeightDp * 0.86f).dp)
-                    .imePadding().navigationBarsPadding().padding(AppDimens.screenPadding),
-                    verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
+                Column(Modifier.fillMaxWidth().then(panelSize)
+                    .imePadding().navigationBarsPadding()
+                    .padding(horizontal = AppDimens.panelHorizontalPadding, vertical = AppDimens.bookInfoSmallSpacing),
+                    verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = requestBack, enabled = !busy,
                             modifier = Modifier.size(AppDimens.bookInfoTouchTarget)) {
@@ -417,14 +431,22 @@ open class TtsEnginePickerDialog() : BaseComposeDialogFragment() {
                                 stringResource(R.string.tts_parameters_v10_back),
                                 Modifier.size(AppDimens.panelRowIconSize))
                         }
-                        Text(currentBook?.name ?: stringResource(R.string.speak_engine), Modifier.weight(1f),
-                            style = MaterialTheme.typography.titleMedium)
+                        Column(Modifier.weight(1f)) {
+                            if (parameterTitle != null) Text(stringResource(parameterTitle),
+                                style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = currentBook?.name ?: stringResource(R.string.speak_engine),
+                                style = if (parameterTitle == null) MaterialTheme.typography.titleMedium
+                                else MaterialTheme.typography.labelMedium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         TextButton(onClick = { whenIdle { dismiss() } }, enabled = !busy) { Text(stringResource(R.string.close)) }
                     }
                     managerError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     if (managerBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     holder.SaveableStateProvider("${currentBook?.bookUrl}:${navigation.page}:$engineDraftGeneration") {
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                        Box(Modifier.weight(1f, fill = parameterTitle == null).fillMaxWidth()) {
                             val editing = editor
                             if (editing != null) {
                                 TtsScriptEditorPanel(editing, managerBusy, managerError,
@@ -509,7 +531,19 @@ open class TtsEnginePickerDialog() : BaseComposeDialogFragment() {
         onBuiltin = { whenIdle { castViewModel.switchToBuiltin() } },
         onPicker = { openPage(ReadAloudDrawerPage.ENGINES) },
         onAiSettings = { whenIdle { startActivity<ConfigActivity> { putExtra("configTag", ConfigTag.AI_CONFIG) } } },
+        onAiMode = { bookUrl, mode, shown ->
+            // 此操作属于整本书。分析中只能收紧，具体范围由 VM 再核对。
+            if (bookUrl == targetBook?.bookUrl && (!hostBusy() || castViewModel.state.value.analyzing)) {
+                castViewModel.setAiMode(bookUrl, mode, shown)
+            }
+        },
+        onConfirmAiMode = { dialog ->
+            if (dialog == null || (dialog is TtsCastAiDialog.Confirm && dialog.bookUrl == targetBook?.bookUrl && !hostBusy())) {
+                castViewModel.confirmAiMode(dialog)
+            }
+        },
         onAnalyze = { force -> whenIdle { syncCastTarget(); castViewModel.analyze(force) } },
+        onAnalyzeLocal = { whenIdle { syncCastTarget(); castViewModel.analyzeLocal() } },
         onAssign = { whenIdle { castViewModel.assignVoices() } },
         onVoiceTarget = { target -> whenIdle { castViewModel.selectVoice(target) } },
         onSaveVoice = { id -> whenIdle { castViewModel.saveVoice(id) } },

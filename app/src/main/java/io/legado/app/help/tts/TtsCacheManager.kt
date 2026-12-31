@@ -12,6 +12,7 @@ import io.legado.app.help.ai.TtsCastStore
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.analyzeRule.AnalyzeUrl
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,6 +33,7 @@ import okhttp3.Response
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 批量预缓存执行器。
@@ -93,6 +95,7 @@ object TtsCacheManager {
     private var autoJob: Job? = null
 
     val isRunning: Boolean get() = job?.isActive == true
+    internal val cacheBusy: Boolean get() = isRunning || autoJob?.isActive == true
 
     /**
      * 开始批量缓存。
@@ -160,10 +163,10 @@ object TtsCacheManager {
      * 与手动任务互不干扰——手动任务在跑时直接返回，避免两条链路同时抢配额。
      */
     @Synchronized
-    fun autoPreload(book: Book, startChapter: Int) {
-        if (!AppConfig.ttsCacheAutoPreload) return
-        if (isRunning || autoJob?.isActive == true) return
+    fun autoPreload(book: Book, startChapter: Int, remainingChapters: Int = 0) {
+        if (!AppConfig.ttsCacheAutoPreload || cacheBusy) return
         val count = AppConfig.ttsCachePreloadChapterCount.coerceAtLeast(1)
+            .coerceAtMost(remainingChapters.takeIf { it > 0 } ?: Int.MAX_VALUE)
         val previousAuto = autoJob
         autoJob = scope.launch {
             previousAuto?.join()
@@ -195,7 +198,7 @@ object TtsCacheManager {
                 throw e
             } catch (e: Throwable) {
                 // 自动预取失败不该打扰用户，只记日志
-                AppLog.put("自动预取朗读缓存失败\n${e.localizedMessage}", e)
+                AppLog.put("AppTag.TtsCacheManager: 自动预取朗读缓存失败")
             }
         }
     }
@@ -277,12 +280,19 @@ object TtsCacheManager {
         config: TtsCastConfig): List<SpeechUnit> {
         val identity = io.legado.app.help.ai.TtsCastChapterIdentity.create(book.bookUrl, chapter.index,
             paragraphs, book.origin, io.legado.app.help.ai.TtsCastAnalyzer.modelFingerprint(), config.attributionRevision)
+        val manualIdentity = io.legado.app.help.ai.TtsCastManualChapterIdentity.create(
+            book.bookUrl, chapter.index, paragraphs, book.origin,
+        )
         val attribution = if (config.enabled) io.legado.app.help.ai.TtsCastAttributionStore.read(identity) else null
+        val manualAttribution = if (config.enabled)
+            io.legado.app.help.ai.TtsCastAttributionStore.readManual(manualIdentity) else null
         val plan = TtsCastPlaybackPlanner.plan(
             paragraphs = paragraphs,
             config = config,
             attribution = attribution,
             identity = identity,
+            manualAttribution = manualAttribution,
+            manualIdentity = manualIdentity,
             speakFilter = { it.replace(AppPattern.notReadAloudRegex, "") },
         )
         val units = if (!plan.isEmpty) {
@@ -298,6 +308,19 @@ object TtsCacheManager {
         return units.filter { it.text.replace(AppPattern.notReadAloudRegex, "").isNotBlank() }
     }
 
+    // The chapter-local limiter bounds waiting workers. A shared permit also accounts for
+    // playback, so a one-slot script never receives an extra opening request alongside a batch.
+    private val speechPermits = List(MAX_CONCURRENCY) { Semaphore(it + 1) }
+
+    internal fun speechLimit(synthesis: TtsSynthesisSnapshot): Int = when (synthesis.kind) {
+        TtsCacheParams.Kind.BUILTIN, TtsCacheParams.Kind.SCRIPT ->
+            (synthesis.engine?.maxConcurrency ?: 1).coerceIn(1, MAX_CONCURRENCY)
+        else -> MAX_CONCURRENCY
+    }
+
+    internal suspend fun <T> withSpeechPermit(limit: Int, block: suspend () -> T): T =
+        speechPermits[limit - 1].withPermit { block() }
+
     private suspend fun synthesizeChapter(
         book: Book,
         chapter: BookChapter,
@@ -306,12 +329,7 @@ object TtsCacheManager {
         synthesis: TtsSynthesisSnapshot,
         onProgress: (Int) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
-        val concurrency = when (synthesis.kind) {
-            TtsCacheParams.Kind.BUILTIN, TtsCacheParams.Kind.SCRIPT ->
-                (synthesis.engine?.maxConcurrency ?: 1).coerceIn(1, MAX_CONCURRENCY)
-            else -> MAX_CONCURRENCY
-        }
-        val semaphore = Semaphore(concurrency)
+        val semaphore = Semaphore(speechLimit(synthesis))
         val counter = java.util.concurrent.atomic.AtomicInteger(0)
         units.mapIndexed { index, raw ->
             async {
@@ -328,6 +346,24 @@ object TtsCacheManager {
                 }
             }
         }.awaitAll().count { it }
+    }
+
+    // Only opening units compete with natural handoff. Wait for this exact file, never a chapter.
+    private val openingWrites = ConcurrentHashMap<File, CompletableDeferred<Unit>>()
+
+    internal suspend fun <T> withOpeningFile(target: File, block: suspend () -> T): T {
+        val mine = CompletableDeferred<Unit>()
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val pending = openingWrites.putIfAbsent(target, mine) ?: break
+            pending.await()
+        }
+        try {
+            return block()
+        } finally {
+            openingWrites.remove(target, mine)
+            mine.complete(Unit)
+        }
     }
 
     private suspend fun synthesizeUnit(
@@ -348,16 +384,37 @@ object TtsCacheManager {
         ) return false
         val key = synthesis.unitKey(chapter, speakText, unit.voiceName)
         val target = TtsCacheStore.unitFile(book, key)
+        if (index == 0) {
+            return withOpeningFile(target) {
+                cacheUnit(book, chapter, httpTts, unit, index, synthesis, speakText, key, target)
+            }
+        }
+        return cacheUnit(book, chapter, httpTts, unit, index, synthesis, speakText, key, target)
+    }
+
+    private suspend fun cacheUnit(
+        book: Book,
+        chapter: BookChapter,
+        httpTts: HttpTTS?,
+        unit: SpeechUnit,
+        index: Int,
+        synthesis: TtsSynthesisSnapshot,
+        speakText: String,
+        key: TtsCacheStore.UnitKey,
+        target: File,
+    ): Boolean {
         if (TtsCacheStore.has(book, key)) return true
         val tempFile = File(target.parentFile, "${target.name}.$index.tmp")
         return try {
-            val bytes = requestAudio(httpTts, speakText, key, unit.voiceName, synthesis)
+            val bytes = withSpeechPermit(speechLimit(synthesis)) {
+                requestAudio(httpTts, speakText, key, unit.voiceName, synthesis)
+            }
             if (bytes == null || bytes.isEmpty()) {
                 false
             } else {
                 currentCoroutineContext().ensureActive()
                 // key 与请求已经冻结；路由切走时仍丢弃，不能把新声音重新解释进旧 key。
-                if (requestedEngine != TtsCacheParams.engineKey(book)) {
+                if (key.engineKey != TtsCacheParams.engineKey(book)) {
                     false
                 } else {
                     tempFile.parentFile?.mkdirs()
@@ -373,7 +430,7 @@ object TtsCacheManager {
             throw e
         } catch (e: Exception) {
             tempFile.delete()
-            AppLog.put("第${chapter.index + 1}章 段${index + 1} 缓存失败\n${e.localizedMessage}")
+            AppLog.put("AppTag.TtsCacheManager: 缓存失败，章=${chapter.index}，单元=$index")
             false
         }
     }

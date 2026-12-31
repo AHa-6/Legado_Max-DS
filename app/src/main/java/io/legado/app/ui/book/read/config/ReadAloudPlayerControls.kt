@@ -1,23 +1,11 @@
 package io.legado.app.ui.book.read.config
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Subject
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Pause
@@ -29,24 +17,25 @@ import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import io.legado.app.R
 import io.legado.app.ui.book.read.config.ReadAloudPlayerAction.Command
 import io.legado.app.ui.theme.AppDimens
 import java.util.Locale
 
-/** 播放、目录、模式各保留一处；音色胶囊直达本书单人声音或多人角色页。 */
+/** 播放操作紧跟进度，避免小屏上工具标签换行把主播放键挤到滚动区下方。 */
 @Composable
 internal fun ReadAloudPlayerControls(
     modifier: Modifier = Modifier,
@@ -60,121 +49,76 @@ internal fun ReadAloudPlayerControls(
     }
     val speedLabel = if (playerState.followsSystemSpeed) stringResource(R.string.flow_sys)
     else String.format(Locale.getDefault(), "%.1f×", playerState.speed)
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(AppDimens.playerControlSectionSpacing),
-    ) {
-        ReadAloudPlayerQuickActions(
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(AppDimens.playerControlSectionSpacing)) {
+        ReadAloudPlayerProgress(playerState = playerState, onAction = onAction)
+        ReadAloudPlayerMainDesk(playerState = playerState, onAction = onAction)
+        ReadAloudPlayerToolRow(
             playerState = playerState,
-            timerLabel = timerLabel,
-            speedLabel = speedLabel,
+            items = listOf(
+                PlayerTool(Icons.Rounded.Timer, timerLabel, stringResource(R.string.set_timer), Command.TIMER),
+                PlayerTool(Icons.Rounded.Speed, speedLabel, stringResource(R.string.read_aloud_speed), Command.SPEED),
+                PlayerTool(Icons.Rounded.Download, stringResource(R.string.read_aloud_player_cache),
+                    stringResource(if (playerState.cacheRunning) R.string.tts_cache_running else R.string.read_aloud_player_cache), Command.CACHE),
+                PlayerTool(
+                    Icons.Rounded.Person, stringResource(R.string.read_aloud_player_ai_cast),
+                    stringResource(R.string.read_aloud_player_ai_cast), Command.CAST,
+                ),
+            ),
             onAction = onAction,
         )
-        ReadAloudPlayerProgress(playerState = playerState, onAction = onAction)
-        ReadAloudPlayerDock(playerState = playerState, onAction = onAction)
-        ReadAloudPlayerVoicePill(playerState = playerState, onAction = onAction)
+        // 多人配音已由工具栏的 AI 分配进入，单人选声才需要独立入口。
+        if (!playerState.multiVoice) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            ReadAloudPlayerVoiceEntry(playerState = playerState, onAction = onAction)
+        }
         if (playerState.cacheRunning) {
-            Text(
-                text = stringResource(
-                    R.string.read_aloud_player_cache_progress,
-                    playerState.cacheBookName,
-                    playerState.cachedUnits,
-                    playerState.cacheTotalUnits,
-                ),
+            Text(stringResource(R.string.read_aloud_player_cache_progress,
+                playerState.cacheBookName, playerState.cachedUnits, playerState.cacheTotalUnits),
                 style = MaterialTheme.typography.labelSmall,
-                color = ReadAloudPlayerColors.onSurfaceMuted,
-            )
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
 
-/** 单条快捷操作的数据，避免在 Row 里展开五份重复代码。 */
-private data class PlayerQuickAction(
+@Immutable
+private data class PlayerTool(
     val icon: ImageVector,
     val label: String,
     val description: String,
-    val enabled: Boolean,
-    val onClick: () -> Unit,
+    val command: Command,
 )
 
-/**
- * 快捷操作行：定时 / 语速 / 预缓存 / 原文 / AI 分配。
- *
- * 每格都是 `weight(1f)` 的整列可点区域：图标在 34dp 圆底里，标签在下面。
- * 旧实现用的是 Material3 `TextButton` 竖排图标+文字，按钮自带 12dp 内边距，
- * 一行四个就把屏幕边缘吃掉一圈，看起来像四个按钮而不是一条工具带。
- */
 @Composable
-private fun ReadAloudPlayerQuickActions(
+private fun ReadAloudPlayerToolRow(
     playerState: ReadAloudPlayerState,
-    timerLabel: String,
-    speedLabel: String,
+    items: List<PlayerTool>,
     onAction: (ReadAloudPlayerAction) -> Unit,
 ) {
-    val actions = listOf(
-        PlayerQuickAction(
-            Icons.Rounded.Timer, timerLabel, stringResource(R.string.set_timer),
-            playerState.hasBook,
-        ) { onAction(Command.TIMER) },
-        PlayerQuickAction(
-            Icons.Rounded.Speed, speedLabel, stringResource(R.string.read_aloud_speed),
-            playerState.hasBook,
-        ) { onAction(Command.SPEED) },
-        PlayerQuickAction(
-            Icons.Rounded.Download, stringResource(R.string.read_aloud_player_cache),
-            stringResource(if (playerState.cacheRunning) R.string.tts_cache_running else R.string.read_aloud_player_cache),
-            playerState.hasBook,
-        ) { onAction(Command.CACHE) },
-        PlayerQuickAction(
-            Icons.Rounded.Subject, stringResource(R.string.tts_player_text),
-            stringResource(R.string.tts_player_text), playerState.hasBook,
-        ) { onAction(ReadAloudPlayerAction.SelectPage(ReadAloudPlayerPage.TEXT)) },
-        PlayerQuickAction(
-            Icons.Rounded.Person, stringResource(R.string.read_aloud_player_ai_cast),
-            stringResource(R.string.read_aloud_player_ai_cast), playerState.hasBook,
-        ) { onAction(Command.CAST) },
-    )
-    Row(
-        modifier = Modifier.fillMaxWidth().height(AppDimens.playerQuickActionRowHeight),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        actions.forEach { item ->
-            val interactionSource = remember(item.description) { MutableInteractionSource() }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppDimens.playerToolSpacing)) {
+        items.forEach { item ->
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight()
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        enabled = item.enabled,
-                        role = Role.Button,
-                        onClick = item.onClick,
-                    ),
+                    .sizeIn(minWidth = AppDimens.bookInfoTouchTarget, minHeight = AppDimens.bookInfoTouchTarget)
+                    .semantics(mergeDescendants = true) {}
+                    .clickable(enabled = playerState.hasBook, role = Role.Button) { onAction(item.command) }
+                    .padding(vertical = AppDimens.playerToolPadding),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
+                verticalArrangement = Arrangement.spacedBy(AppDimens.playerToolSpacing),
             ) {
-                PlayerGlassSurface(
-                    modifier = Modifier.size(AppDimens.playerQuickActionButtonSize),
-                    shape = RoundedCornerShape(percent = 50),
-                    containerAlpha = AppDimens.PLAYER_GLASS_ALPHA_LIGHT,
-                    elevation = AppDimens.playerQuickActionElevation,
-                ) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = item.icon,
-                            contentDescription = item.description,
-                            tint = ReadAloudPlayerColors.onSurfaceMuted,
-                            modifier = Modifier.size(AppDimens.playerQuickActionIconSize),
-                        )
-                    }
-                }
+                Icon(
+                    item.icon,
+                    contentDescription = item.description,
+                    modifier = Modifier.size(AppDimens.playerToolIconSize),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Text(
                     text = item.label,
-                    modifier = Modifier.padding(top = AppDimens.playerQuickActionLabelSpacing),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ReadAloudPlayerColors.onSurfaceMuted,
-                    maxLines = 1,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (playerState.hasBook) MaterialTheme.colorScheme.onSurface
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -182,221 +126,110 @@ private fun ReadAloudPlayerQuickActions(
     }
 }
 
-/**
- * 控制坞：模式（带文字）+ 上一章 + 播放/暂停 + 下一章 + 目录（带文字）。
- *
- * 左右两格比例略宽（1.18 : 0.88 : 0.94 : 0.88 : 1.18），这是 NG 的实测比例：
- * 带文字的格子需要多占一点，纯图标格子窄一些，整体才不会左右失衡。
- */
 @Composable
-private fun ReadAloudPlayerDock(
+private fun ReadAloudPlayerMainDesk(
     playerState: ReadAloudPlayerState,
     onAction: (ReadAloudPlayerAction) -> Unit,
 ) {
-    PlayerGlassSurface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(AppDimens.playerDockHeight),
-        shape = RoundedCornerShape(AppDimens.playerDockCornerRadius),
-        containerAlpha = AppDimens.PLAYER_GLASS_ALPHA,
-        elevation = AppDimens.playerDockElevation,
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
-        Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-            PlayerDockSideAction(
-                icon = Icons.Rounded.Tune,
-                label = stringResource(if (playerState.multiVoice) R.string.tts_cast_multi_mode else R.string.tts_cast_single_mode),
-                enabled = playerState.hasBook,
-                onClick = { onAction(Command.MODE) },
-                modifier = Modifier.weight(1.18f),
-            )
-            PlayerDockIconAction(
-                icon = Icons.Rounded.SkipPrevious,
-                description = stringResource(R.string.previous_chapter),
-                enabled = if (playerState.skipByChapter) playerState.hasPreviousChapter
-                else playerState.hasBook,
-                onClick = { onAction(Command.PREVIOUS) },
-                modifier = Modifier.weight(0.88f),
-            )
-            PlayerDockPlay(
-                playerState = playerState,
-                onClick = { onAction(Command.PLAY_PAUSE) },
-                modifier = Modifier.weight(0.94f),
-            )
-            PlayerDockIconAction(
-                icon = Icons.Rounded.SkipNext,
-                description = stringResource(R.string.next_chapter),
-                enabled = if (playerState.skipByChapter) playerState.hasNextChapter
-                else playerState.hasBook,
-                onClick = { onAction(Command.NEXT) },
-                modifier = Modifier.weight(0.88f),
-            )
-            PlayerDockSideAction(
-                icon = Icons.Rounded.MenuBook,
-                label = stringResource(R.string.chapter_list),
-                enabled = playerState.hasBook,
-                onClick = { onAction(Command.CATALOG) },
-                modifier = Modifier.weight(1.18f),
-            )
+        PlayerDeskButton(Icons.Rounded.Tune,
+            stringResource(if (playerState.multiVoice) R.string.tts_cast_multi_mode else R.string.tts_cast_single_mode),
+            playerState.hasBook) { onAction(Command.MODE) }
+        PlayerDeskButton(Icons.Rounded.SkipPrevious, stringResource(if (playerState.skipByChapter) R.string.previous_chapter else R.string.tts_player_previous_paragraph),
+            if (playerState.skipByChapter) playerState.hasPreviousChapter else playerState.hasBook) {
+            onAction(Command.PREVIOUS)
         }
-    }
-}
-
-@Composable
-private fun PlayerDockSideAction(
-    icon: ImageVector,
-    label: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .fillMaxHeight()
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            modifier = Modifier.offset(y = -AppDimens.playerDockSideIconOffset),
-            horizontalAlignment = Alignment.CenterHorizontally,
+        // 窄窗先给两侧四个按钮留足触区，再用剩余宽度约束播放圆钮。
+        Box(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .widthIn(min = AppDimens.bookInfoTouchTarget, max = AppDimens.playerPlayTouchSize)
+                .aspectRatio(1f)
+                .clickable(enabled = playerState.hasBook, role = Role.Button) { onAction(Command.PLAY_PAUSE) },
+            contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = ReadAloudPlayerColors.onSurfaceMuted,
-                modifier = Modifier.size(AppDimens.playerDockSideIconSize),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = ReadAloudPlayerColors.onSurfaceMuted,
-                maxLines = 1,
-            )
+            Surface(
+                modifier = Modifier.size(AppDimens.playerPlayButtonSize),
+                shape = CircleShape,
+                color = if (playerState.hasBook) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.surfaceContainerHigh,
+            ) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        if (playerState.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = stringResource(if (playerState.playing) R.string.pause else R.string.audio_play),
+                        tint = if (playerState.hasBook) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(AppDimens.playerPlayIconSize),
+                    )
+                }
+            }
+        }
+        PlayerDeskButton(Icons.Rounded.SkipNext, stringResource(if (playerState.skipByChapter) R.string.next_chapter else R.string.tts_player_next_paragraph),
+            if (playerState.skipByChapter) playerState.hasNextChapter else playerState.hasBook) {
+            onAction(Command.NEXT)
+        }
+        PlayerDeskButton(Icons.Rounded.MenuBook, stringResource(R.string.chapter_list), playerState.hasBook) {
+            onAction(Command.CATALOG)
         }
     }
 }
 
 @Composable
-private fun PlayerDockIconAction(
-    icon: ImageVector,
-    description: String,
-    enabled: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .fillMaxHeight()
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = description,
-            tint = if (enabled) ReadAloudPlayerColors.onSurface else ReadAloudPlayerColors.onSurfaceSubtle,
-            modifier = Modifier.size(AppDimens.playerDockPlayIconSize),
-        )
+private fun PlayerDeskButton(icon: ImageVector, description: String, enabled: Boolean, onClick: () -> Unit) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(AppDimens.bookInfoTouchTarget)) {
+        Icon(icon, contentDescription = description,
+            tint = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(AppDimens.playerDeskIconSize))
     }
 }
 
-/**
- * 控制坞中央播放键。
- *
- * 准备阶段显示音柱而不是播放图标：此时点一下也不会立刻出声，
- * 给个"正在准备"的动效比让用户对着静止的播放键反复点更清楚。
- */
 @Composable
-private fun PlayerDockPlay(
-    playerState: ReadAloudPlayerState,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .fillMaxHeight()
-            .clickable(enabled = playerState.hasBook, role = Role.Button, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        if (playerState.preparing) {
-            PlayerLoadingBars()
-        } else {
-            Icon(
-                imageVector = if (playerState.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                contentDescription = stringResource(
-                    if (playerState.playing) R.string.pause else R.string.audio_play
-                ),
-                tint = ReadAloudPlayerColors.onSurface,
-                modifier = Modifier.size(AppDimens.playerDockPlayIconSize),
-            )
-        }
-    }
-}
-
-/**
- * 底部音色胶囊：显示当前引擎/音色，直达本书声音；引擎管理在同窗内进入。
- *
- * 多人模式时文案换成「N 个角色 · 配置音色」，让用户看出当前不是单音色在念。
- */
-@Composable
-private fun ReadAloudPlayerVoicePill(
+private fun ReadAloudPlayerVoiceEntry(
     playerState: ReadAloudPlayerState,
     onAction: (ReadAloudPlayerAction) -> Unit,
 ) {
     val label = when {
-        playerState.multiVoice && playerState.speakerCount > 0 -> stringResource(
-            R.string.read_aloud_player_cast_count, playerState.speakerCount
-        )
-
         playerState.engineLabel.isNotBlank() && playerState.voiceLabel.isNotBlank() ->
             playerState.engineLabel + " · " + playerState.voiceLabel
-
         playerState.engineLabel.isNotBlank() -> playerState.engineLabel
         else -> stringResource(R.string.read_aloud_player_engine_hint)
     }
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = AppDimens.playerTopBarTouchSize)
-            .clickable(enabled = playerState.hasBook, role = Role.Button) {
-                onAction(Command.VOICE)
-            },
-        contentAlignment = Alignment.Center,
+            .heightIn(min = AppDimens.bookInfoTouchTarget)
+            .semantics(mergeDescendants = true) {}
+            .clickable(
+                enabled = playerState.hasBook,
+                onClickLabel = stringResource(R.string.setting),
+                role = Role.Button,
+            ) { onAction(Command.VOICE) }
+            .padding(horizontal = AppDimens.playerVoiceEntryPadding, vertical = AppDimens.bookInfoSmallSpacing),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        PlayerGlassSurface(
-            modifier = Modifier.height(AppDimens.playerVoicePillHeight),
-            shape = RoundedCornerShape(AppDimens.playerDockCornerRadius),
-            containerAlpha = AppDimens.PLAYER_GLASS_ALPHA_LIGHT,
-            elevation = AppDimens.playerVoicePillElevation,
-        ) {
-            Row(
-                modifier = Modifier
-                    .widthIn(
-                        min = AppDimens.playerVoicePillMinWidth,
-                        max = AppDimens.playerVoicePillMaxWidth,
-                    )
-                    .height(AppDimens.playerVoicePillHeight)
-                    .padding(horizontal = AppDimens.manageActionSpacing),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
-            ) {
-                Icon(
-                    imageVector = if (playerState.multiVoice) Icons.Rounded.Person
-                    else Icons.Rounded.RecordVoiceOver,
-                    contentDescription = null,
-                    tint = ReadAloudPlayerColors.onSurfaceMuted,
-                    modifier = Modifier.size(AppDimens.playerQuickActionLabelSpacing * 3),
-                )
-                Text(
-                    text = label,
-                    modifier = Modifier
-                        .padding(start = AppDimens.playerQuickActionLabelSpacing)
-                        .widthIn(max = AppDimens.playerVoicePillMaxWidth - AppDimens.manageActionSpacing * 4),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = ReadAloudPlayerColors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        Image(
+            imageVector = Icons.Rounded.RecordVoiceOver,
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(MaterialTheme.colorScheme.onSurfaceVariant),
+            modifier = Modifier.size(AppDimens.playerDeskIconSize),
+        )
+        Column(Modifier.weight(1f).padding(horizontal = AppDimens.bookInfoSpacing),
+            verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
+            Text(stringResource(R.string.tts_single_voice_title),
+                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            modifier = Modifier.size(AppDimens.playerDeskIconSize),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }

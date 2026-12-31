@@ -2,198 +2,169 @@ package io.legado.app.ui.book.read.config
 
 import android.content.SharedPreferences
 import android.os.Bundle
-import android.view.LayoutInflater
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.LinearLayout
-import androidx.preference.ListPreference
-import androidx.preference.Preference
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import io.legado.app.R
-import io.legado.app.base.BasePrefDialogFragment
+import io.legado.app.constant.AppLog
 import io.legado.app.constant.EventBus
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
 import io.legado.app.data.entities.Book
+import io.legado.app.data.repository.ReadAloudPlayerRepository
+import io.legado.app.domain.gateway.ReadAloudSettingsGateway
 import io.legado.app.help.IntentHelp
-import io.legado.app.help.config.AppConfig
-import io.legado.app.lib.dialogs.SelectItem
-import io.legado.app.lib.prefs.SwitchPreference
-import io.legado.app.lib.prefs.fragment.PreferenceFragment
-import io.legado.app.lib.theme.backgroundColor
-import io.legado.app.lib.theme.primaryColor
-import io.legado.app.model.ReadAloud
-import io.legado.app.model.ReadBook
 import io.legado.app.service.BaseReadAloudService
-import io.legado.app.utils.GSON
-import io.legado.app.utils.StringUtils
-import io.legado.app.utils.fromJsonObject
+import io.legado.app.ui.widget.components.dialog.BaseComposeDialogFragment
+import io.legado.app.utils.defaultSharedPreferences
+import io.legado.app.utils.getPrefBoolean
+import io.legado.app.utils.getPrefInt
+import io.legado.app.utils.observeEvent
 import io.legado.app.utils.postEvent
-import io.legado.app.utils.setEdgeEffectColor
-import io.legado.app.utils.setLayout
-import io.legado.app.utils.showDialogFragment
-import io.legado.app.utils.toastOnUi
-import kotlinx.coroutines.Dispatchers
+import io.legado.app.utils.putPrefBoolean
+import io.legado.app.utils.putPrefInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
-class ReadAloudConfigDialog : BasePrefDialogFragment() {
-    private val readAloudPreferTag = "readAloudPreferTag"
+/** 单窗口分组设置；沿用旧首选项键值及服务刷新行为。 */
+class ReadAloudConfigDialog : BaseComposeDialogFragment(),
+    SharedPreferences.OnSharedPreferenceChangeListener {
+
+    override val rendersInOwnWindow = true
+    private var configState by mutableStateOf(ReadAloudConfigState())
+    private var targetBook: Book? = null
+    private var summaryJob: Job? = null
+    // 手动组装边界与播放器一致，Composable 不接触数据库。
+    private val gateway: ReadAloudSettingsGateway by lazy {
+        ReadAloudPlayerRepository(requireContext().applicationContext,
+            appDb.bookDao, appDb.bookChapterDao, appDb.httpTTSDao)
+    }
+    private val actions = ReadAloudConfigActions(
+        onToggle = { key, value -> requireContext().putPrefBoolean(key, value) },
+        onPreloadCount = { value ->
+            requireContext().putPrefInt(PreferKey.ttsCachePreloadChapterCount, value.coerceIn(1, 20))
+        },
+        onEntry = ::openEntry,
+        onClose = { dismiss() },
+    )
+
+    @Composable
+    override fun DialogContent() {
+        ReadAloudConfigScreen(state = configState, actions = actions)
+    }
+
+    override fun onFragmentCreated(view: View, savedInstanceState: Bundle?) {
+        childFragmentManager.setFragmentResultListener(TtsEnginePickerDialog.RESULT_KEY, viewLifecycleOwner) { _, _ ->
+            refreshEngineSummary()
+        }
+        refreshPreferences()
+        refreshEngineSummary()
+    }
 
     override fun onStart() {
         super.onStart()
-        dialog?.window?.run {
-            setBackgroundDrawableResource(R.color.transparent)
-            setLayout(0.9f, ViewGroup.LayoutParams.WRAP_CONTENT)
+        dialog?.window?.apply {
+            setGravity(Gravity.BOTTOM)
+            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
     }
 
-    override fun onCreateView(
-        inflater: LayoutInflater,
-        container: ViewGroup?,
-        savedInstanceState: Bundle?
-    ): View {
-        val view = LinearLayout(requireContext())
-        view.setBackgroundColor(requireContext().backgroundColor)
-        view.id = R.id.tag1
-        container?.addView(view)
-        return view
+    override fun onResume() {
+        super.onResume()
+        requireContext().defaultSharedPreferences.registerOnSharedPreferenceChangeListener(this)
+        refreshPreferences()
+        refreshEngineSummary()
     }
 
-    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-        super.onViewCreated(view, savedInstanceState)
-        var preferenceFragment = childFragmentManager.findFragmentByTag(readAloudPreferTag)
-        if (preferenceFragment == null) preferenceFragment = ReadAloudPreferenceFragment()
-        childFragmentManager.beginTransaction()
-            .replace(view.id, preferenceFragment, readAloudPreferTag)
-            .commit()
+    override fun onPause() {
+        requireContext().defaultSharedPreferences.unregisterOnSharedPreferenceChangeListener(this)
+        super.onPause()
     }
 
-    class ReadAloudPreferenceFragment : PreferenceFragment(),
-        SpeakEngineDialog.CallBack,
-        SharedPreferences.OnSharedPreferenceChangeListener {
+    private fun refreshPreferences() {
+        val context = requireContext()
+        configState = configState.copy(
+            booleans = ReadAloudConfigDefaults.mapValues { (key, default) -> context.getPrefBoolean(key, default) },
+            preloadCount = context.getPrefInt(PreferKey.ttsCachePreloadChapterCount, 3).coerceIn(1, 20),
+        )
+    }
 
-        private val speakEngineSummary: String
-            get() {
-                val ttsEngine = ReadAloud.ttsEngine
-                    ?: return getString(R.string.system_tts)
-                if (StringUtils.isNumeric(ttsEngine)) {
-                    return appDb.httpTTSDao.getName(ttsEngine.toLong())
-                        ?: getString(R.string.system_tts)
+    private fun refreshEngineSummary() {
+        if (view == null) return
+        summaryJob?.cancel()
+        targetBook = null
+        configState = configState.copy(engineLoading = true, engineLabel = getString(R.string.read_aloud_player_preparing))
+        val requestedUrl = readAloudSettingsBookUrl()
+        summaryJob = viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val book = currentReadAloudSettingsBook(gateway)
+                val label = gateway.loadEngineLabel(book?.bookUrl, book?.toReadAloudHint())
+                if (requestedUrl != readAloudSettingsBookUrl()) {
+                    refreshEngineSummary()
+                    return@launch
                 }
-                return GSON.fromJsonObject<SelectItem<String>>(ttsEngine).getOrNull()?.title
-                    ?: getString(R.string.system_tts)
-            }
-
-        override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
-            addPreferencesFromResource(R.xml.pref_config_aloud)
-            upSpeakEngineSummary()
-            findPreference<SwitchPreference>(PreferKey.pauseReadAloudWhilePhoneCalls)?.let {
-                it.isEnabled = AppConfig.ignoreAudioFocus
-            }
-        }
-
-        override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
-            super.onViewCreated(view, savedInstanceState)
-            listView.setEdgeEffectColor(primaryColor)
-        }
-
-        override fun onResume() {
-            super.onResume()
-            preferenceManager.sharedPreferences?.registerOnSharedPreferenceChangeListener(this)
-        }
-
-        override fun onPause() {
-            preferenceManager.sharedPreferences?.unregisterOnSharedPreferenceChangeListener(this)
-            super.onPause()
-        }
-
-        override fun onPreferenceTreeClick(preference: Preference): Boolean {
-            when (preference.key) {
-                PreferKey.ttsEngine -> showDialogFragment(SpeakEngineDialog())
-                "sysTtsConfig" -> IntentHelp.openTTSSetting()
-                "ttsCastConfig" -> openCastConfig()
-            }
-            return super.onPreferenceTreeClick(preference)
-        }
-
-        /**
-         * 打开分角色朗读配置。
-         *
-         * 配置按 `bookUrl` 存，因此必须先知道「哪本书」。优先用朗读服务当前在读的书
-         * （从朗读面板进来的常规路径），没有服务实例时回退到阅读页的 [ReadBook.book]
-         * （用户先点开一本书、从主界面进设置预先配置的场景）。
-         *
-         * 两者都没有就没法配置：`childFragmentManager` 在这里属于设置弹窗自己，
-         * 用 activity 的 `supportFragmentManager` 才能让配置弹窗盖在设置之上。
-         */
-        private fun openCastConfig() {
-            val activeUrl = BaseReadAloudService.activeBookUrl
-            // 正在朗读时以服务端为准：后台朗读 A 书、阅读页可能已经换到 B 书，
-            // 那时用户点「分角色朗读」想调的是正在出声的那本
-            val current = ReadBook.book
-            if (activeUrl != null && activeUrl != current?.bookUrl) {
-                lifecycleScope.launch {
-                    val loaded = withContext(Dispatchers.IO) { appDb.bookDao.getBook(activeUrl) }
-                    if (loaded == null) {
-                        requireContext().toastOnUi(R.string.tts_cast_no_book)
-                    } else {
-                        showCastDialog(loaded)
-                    }
-                }
-                return
-            }
-            if (current == null) {
-                requireContext().toastOnUi(R.string.tts_cast_no_book)
-                return
-            }
-            showCastDialog(current)
-        }
-
-        private fun showCastDialog(book: Book) {
-            TtsCastConfigDialog(book, book.durChapterIndex).show(
-                requireActivity().supportFragmentManager,
-                "ttsCastConfigDialog",
-            )
-        }
-
-        override fun onSharedPreferenceChanged(
-            sharedPreferences: SharedPreferences?,
-            key: String?
-        ) {
-            when (key) {
-                PreferKey.readAloudByPage, PreferKey.streamReadAloudAudio, PreferKey.readAloudFloatingUi -> {
-                    if (BaseReadAloudService.isRun) {
-                        postEvent(EventBus.MEDIA_BUTTON, false)
-                    }
-                }
-
-                PreferKey.ignoreAudioFocus -> {
-                    findPreference<SwitchPreference>(PreferKey.pauseReadAloudWhilePhoneCalls)?.let {
-                        it.isEnabled = AppConfig.ignoreAudioFocus
-                    }
-                }
+                targetBook = book
+                configState = configState.copy(engineLabel = label, engineLoading = false,
+                    bookName = book?.name.orEmpty(), hasBook = book != null)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                AppLog.put("AppTag.ReadAloudConfig: load engine summary failed", error)
+                configState = configState.copy(engineLoading = false,
+                    engineLabel = getString(R.string.read_aloud_player_load_failed), hasBook = false)
             }
         }
+    }
 
-        private fun upPreferenceSummary(preference: Preference?, value: String) {
-            when (preference) {
-                is ListPreference -> {
-                    val index = preference.findIndexOfValue(value)
-                    preference.summary = if (index >= 0) preference.entries[index] else null
-                }
-
-                else -> {
-                    preference?.summary = value
-                }
+    private fun openEntry(key: String) {
+        if (key == "sysTtsConfig") {
+            IntentHelp.openTTSSetting()
+            return
+        }
+        if (configState.engineLoading || childFragmentManager.isStateSaved) return
+        if (targetBook?.bookUrl != readAloudSettingsBookUrl()) {
+            refreshEngineSummary()
+            return
+        }
+        when (key) {
+            PreferKey.ttsEngine -> {
+                val book = targetBook
+                val picker = if (book == null) TtsEnginePickerDialog() else TtsEnginePickerDialog(book)
+                picker.show(childFragmentManager, "ttsEnginePickerDialog")
+            }
+            "ttsCastConfig" -> targetBook?.let { book ->
+                TtsEnginePickerDialog.show(childFragmentManager, book, ReadAloudDrawerPage.CAST,
+                    BaseReadAloudService.activeChapterIndex.takeIf { BaseReadAloudService.isActiveBook(book.bookUrl) }
+                        ?: book.durChapterIndex)
             }
         }
+    }
 
-        override fun upSpeakEngineSummary() {
-            upPreferenceSummary(
-                findPreference(PreferKey.ttsEngine),
-                speakEngineSummary
-            )
+    override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?) {
+        refreshPreferences()
+        when (key) {
+            PreferKey.readAloudByPage, PreferKey.streamReadAloudAudio, PreferKey.readAloudFloatingUi -> {
+                if (BaseReadAloudService.isRun) postEvent(EventBus.MEDIA_BUTTON, false)
+            }
+            PreferKey.ttsEngine -> refreshEngineSummary()
         }
+    }
+
+    override fun observeLiveBus() {
+        observeEvent<Int>(EventBus.ALOUD_STATE) {
+            if (targetBook?.bookUrl != readAloudSettingsBookUrl()) refreshEngineSummary()
+        }
+    }
+
+    override fun onDestroyView() {
+        summaryJob?.cancel()
+        summaryJob = null
+        super.onDestroyView()
     }
 }

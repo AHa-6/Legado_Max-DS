@@ -2,7 +2,7 @@ package io.legado.app.ui.book.read.config
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -43,6 +43,7 @@ import io.legado.app.ui.theme.AppDimens
 internal fun TtsEnginePickerVoicePanel(
     voices: List<TtsPickerVoice>,
     selectedVoiceId: String,
+    targetLabel: String,
     onSelect: (String) -> Unit,
     onBack: () -> Unit,
     previewStatus: VoicePreviewStatus? = null,
@@ -52,120 +53,116 @@ internal fun TtsEnginePickerVoicePanel(
     saving: Boolean = false,
     error: String? = null,
     onRetry: (() -> Unit)? = null,
+    notices: @Composable () -> Unit = {},
 ) {
     var draft by rememberSaveable(selectedVoiceId, voices.isEmpty(), stateSaver = TtsVoicePickerDraft.Saver) {
         mutableStateOf(TtsVoicePickerDraft(showManual = voices.isEmpty(), manual = selectedVoiceId))
     }
-    val filtered = remember(voices, draft.query, draft.gender, draft.chineseOnly) {
-        voices.filter { voice ->
-            (draft.gender.isBlank() || voice.gender.equals(draft.gender, true)) &&
-                (!draft.chineseOnly || voice.language?.startsWith("zh", true) == true) &&
-                (draft.query.isBlank() || listOf(
-                voice.name, voice.id, voice.language.orEmpty(),
-                voice.gender.orEmpty(), voice.tags.joinToString(" "),
-            ).any { it.contains(draft.query.trim(), true) })
-        }
+    val filtered = remember(voices, draft.query, draft.gender, draft.chineseOnly, draft.language) {
+        voices.filter(draft::matches)
     }
-    Column(
-        Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(AppDimens.cardSpacing),
+    val currentVoiceLabel = voices.firstOrNull { it.id == selectedVoiceId }?.name
+        ?: selectedVoiceId.ifBlank { stringResource(R.string.tts_cast_voice_engine_default) }
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
     ) {
-        Row {
-            Text(
-                stringResource(R.string.tts_picker_voice_title),
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleMedium,
-            )
-            TextButton(onClick = onBack, enabled = !saving) { Text(stringResource(R.string.cancel)) }
-        }
-        if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
-        error?.let {
-            Text(it, color = MaterialTheme.colorScheme.error)
-            if (onRetry != null) TextButton(onClick = onRetry, enabled = !saving,
-                modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget)) {
-                Text(stringResource(R.string.retry))
-            }
-        }
-        OutlinedTextField(
-            enabled = !saving,
-            value = draft.query,
-            onValueChange = { draft = draft.copy(query = it) },
-            singleLine = true,
-            label = { Text(stringResource(R.string.tts_picker_voice_search)) },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
-            FilterChip(enabled = !saving, selected = draft.gender.isBlank(), onClick = { draft = draft.copy(gender = "") },
-                label = { Text(stringResource(R.string.tts_voice_all)) })
-            FilterChip(enabled = !saving, selected = draft.gender == "Male", onClick = { draft = draft.copy(gender = "Male") },
-                label = { Text(stringResource(R.string.tts_cast_kind_male)) })
-            FilterChip(enabled = !saving, selected = draft.gender == "Female", onClick = { draft = draft.copy(gender = "Female") },
-                label = { Text(stringResource(R.string.tts_cast_kind_female)) })
-            FilterChip(enabled = !saving, selected = draft.chineseOnly, onClick = { draft = draft.copy(chineseOnly = !draft.chineseOnly) },
-                label = { Text(stringResource(R.string.tts_voice_chinese)) })
-        }
-        if (onPreviewText != null || onPreview != null) Text(stringResource(R.string.tts_preview_pauses_reading),
-            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        previewStatus?.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodySmall) }
-        TextButton(
-            onClick = { if (!saving) onSelect("") },
-            enabled = !saving,
-            modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget),
-        ) {
-            Text(stringResource(R.string.tts_picker_voice_inherit))
-        }
-        LazyColumn(
-            Modifier.weight(1f, fill = false),
-            verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing),
-        ) {
-            items(filtered, key = { it.id }) { voice ->
-                val key = previewKeyOf?.invoke(voice)
-                TtsEnginePickerCard(
-                    title = voice.name,
-                    detail = listOf(voice.language.orEmpty(), voice.gender.orEmpty(), voice.style.orEmpty(), voice.tags.joinToString(" · "))
-                        .filter { it.isNotBlank() }.joinToString(" · "),
-                    selected = selectedVoiceId == voice.id,
-                    onClick = { if (!saving) onSelect(voice.id) },
+        item(key = 0) {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
+                notices()
+                TtsPickerSearchHeader(
+                    query = draft.query,
+                    onQueryChange = { draft = draft.copy(query = it) },
+                    hint = stringResource(R.string.tts_picker_voice_search),
                     enabled = !saving,
-                    previewState = when {
-                        key == null || previewStatus?.key != key -> VoicePreviewState.IDLE
-                        else -> previewStatus.state
-                    },
-                    onPreview = if (onPreviewText != null) { { onPreviewText(voice, draft.sample) } }
-                    else onPreview?.let { preview -> { preview(voice) } },
-                )
-            }
-            if (filtered.isEmpty()) {
-                item {
-                    Text(
-                        stringResource(R.string.tts_picker_voice_empty),
-                        style = MaterialTheme.typography.bodySmall,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(R.string.tts_picker_voice_title), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(R.string.tts_picker_voice_count, filtered.size),
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    TextButton(onClick = onBack, enabled = !saving) { Text(stringResource(R.string.cancel)) }
+                }
+                val voiceSummary = stringResource(R.string.tts_picker_current_voice, currentVoiceLabel)
+                Text(if (targetLabel.isBlank()) voiceSummary else "$targetLabel · $voiceSummary",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+                error?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error)
+                    if (onRetry != null) TextButton(onClick = onRetry, enabled = !saving,
+                        modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget)) {
+                        Text(stringResource(R.string.retry))
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
+                    FilterChip(enabled = !saving, selected = draft.gender.isBlank(), onClick = { draft = draft.copy(gender = "") },
+                        label = { Text(stringResource(R.string.tts_voice_all)) })
+                    FilterChip(enabled = !saving, selected = draft.gender == "Male", onClick = { draft = draft.copy(gender = "Male") },
+                        label = { Text(stringResource(R.string.tts_cast_kind_male)) })
+                    FilterChip(enabled = !saving, selected = draft.gender == "Female", onClick = { draft = draft.copy(gender = "Female") },
+                        label = { Text(stringResource(R.string.tts_cast_kind_female)) })
+                    FilterChip(enabled = !saving, selected = draft.chineseOnly, onClick = { draft = draft.copy(chineseOnly = !draft.chineseOnly) },
+                        label = { Text(stringResource(R.string.tts_voice_chinese)) })
+                }
+                if (onPreviewText != null || onPreview != null) Text(stringResource(R.string.tts_preview_pauses_reading),
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                previewStatus?.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall) }
+                FlowRow(Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { if (!saving) onSelect("") }, enabled = !saving) {
+                        Text(stringResource(R.string.tts_picker_voice_inherit))
+                    }
+                    TextButton(onClick = { draft = draft.copy(showManual = !draft.showManual) }, enabled = !saving) {
+                        Text(stringResource(R.string.tts_picker_voice_manual))
+                    }
+                }
+                if (draft.showManual) {
+                    if (onPreviewText != null) OutlinedTextField(draft.sample, { draft = draft.copy(sample = it) }, singleLine = true,
+                        enabled = !saving, label = { Text(stringResource(R.string.tts_voice_sample)) }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        enabled = !saving,
+                        value = draft.manual,
+                        onValueChange = { draft = draft.copy(manual = it) },
+                        singleLine = true,
+                        label = { Text(stringResource(R.string.tts_picker_voice_manual)) },
+                        modifier = Modifier.fillMaxWidth(),
                     )
+                    Button(
+                        onClick = { if (!saving) onSelect(draft.manual.trim()) },
+                        enabled = !saving && draft.manual.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(stringResource(R.string.tts_picker_voice_use))
+                    }
                 }
             }
         }
-        TextButton(onClick = { draft = draft.copy(showManual = !draft.showManual) }, enabled = !saving) {
-            Text(stringResource(R.string.tts_picker_voice_manual))
+        items(filtered, key = { it.id }) { voice ->
+            val key = previewKeyOf?.invoke(voice)
+            TtsEnginePickerCard(
+                title = voice.name,
+                detail = listOf(voice.language.orEmpty(), voice.gender.orEmpty(), voice.style.orEmpty(), voice.tags.joinToString(" · "))
+                    .filter { it.isNotBlank() }.joinToString(" · "),
+                selected = selectedVoiceId == voice.id,
+                onClick = { if (!saving) onSelect(voice.id) },
+                enabled = !saving,
+                previewState = when {
+                    key == null || previewStatus?.key != key -> VoicePreviewState.IDLE
+                    else -> previewStatus.state
+                },
+                onPreview = if (onPreviewText != null) { { onPreviewText(voice, draft.sample) } }
+                else onPreview?.let { preview -> { preview(voice) } },
+            )
         }
-        if (draft.showManual) {
-        if (onPreviewText != null) OutlinedTextField(draft.sample, { draft = draft.copy(sample = it) }, singleLine = true,
-            enabled = !saving, label = { Text(stringResource(R.string.tts_voice_sample)) }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(
-            enabled = !saving,
-            value = draft.manual,
-            onValueChange = { draft = draft.copy(manual = it) },
-            singleLine = true,
-            label = { Text(stringResource(R.string.tts_picker_voice_manual)) },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Button(
-            onClick = { if (!saving) onSelect(draft.manual.trim()) },
-            enabled = !saving && draft.manual.isNotBlank(),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.tts_picker_voice_use))
-        }
+        if (filtered.isEmpty()) {
+            item(key = 1) {
+                if (draft.hasFilters && voices.isNotEmpty()) {
+                    Text(stringResource(R.string.query_no_result), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { draft = draft.clearFilters() }, enabled = !saving) {
+                        Text(stringResource(R.string.tts_cast_role_clear_filters))
+                    }
+                } else Text(stringResource(R.string.tts_picker_voice_empty), style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }

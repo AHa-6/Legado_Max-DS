@@ -1,10 +1,12 @@
 package io.legado.app.help.ai
 
+import androidx.core.content.edit
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.entities.ai.AiModelConfig
 import io.legado.app.data.entities.ai.AiModelRef
 import io.legado.app.data.entities.ai.AiProviderConfig
 import io.legado.app.utils.GSON
+import io.legado.app.utils.defaultSharedPreferences
 import io.legado.app.utils.fromJsonObject
 import io.legado.app.utils.getPrefString
 import io.legado.app.utils.putPrefString
@@ -37,8 +39,22 @@ object AiConfigStore {
     }
 
     private fun persist(list: List<AiProviderConfig>) {
+        val ref = castingModel()
+        val old = provider(ref.providerId)
+        val next = list.firstOrNull { it.id == ref.providerId }
+        val changed = castRecipient(ref, old) != castRecipient(ref, next) || old?.apiKey != next?.apiKey
+        val json = GSON.toJson(list)
         cachedProviders = list.toMutableList()
-        appCtx.putPrefString(PreferKey.aiProviders, GSON.toJson(list))
+        writeWithCastVersion(PreferKey.aiProviders, json, changed)
+    }
+
+    /** 与目标变更一次写入：即使切回原服务也不能恢复旧授权，不遍历或改写书库。 */
+    private fun writeWithCastVersion(key: String, json: String, changed: Boolean) {
+        appCtx.defaultSharedPreferences.edit {
+            putString(key, json)
+            if (changed) putString(PreferKey.ttsCastAiRecipientVersion, UUID.randomUUID().toString())
+        }
+        if (changed) castAiPermissions.cancelAll()
     }
 
     /** 全部供应商（按用户排序）。 */
@@ -181,8 +197,10 @@ object AiConfigStore {
     @Synchronized
     fun castingModel(): AiModelRef = readRef(PreferKey.aiCastingModel)
 
+    /** 不允许沿用上一个接收方的书级授权，其他 AI 功能的绑定不受影响。 */
     @Synchronized
-    fun setCastingModel(ref: AiModelRef) = writeRef(PreferKey.aiCastingModel, ref)
+    fun setCastingModel(ref: AiModelRef) =
+        writeWithCastVersion(PreferKey.aiCastingModel, GSON.toJson(ref), ref != castingModel())
 
     private fun readRef(key: String): AiModelRef {
         val json = appCtx.getPrefString(key)

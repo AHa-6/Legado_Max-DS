@@ -4,6 +4,7 @@ import io.legado.app.domain.gateway.ReadAloudBookHint
 import io.legado.app.domain.gateway.ReadAloudPlayerGateway
 import io.legado.app.domain.model.ReadAloudParagraph
 import io.legado.app.domain.model.ReadAloudPlayerSnapshot
+import io.legado.app.domain.model.ReadAloudTextChapter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -34,6 +35,16 @@ internal suspend fun readAloudPlayerSession(
     gateway.loadSession(bookUrl, fallback)
 }
 
+internal suspend fun readAloudPlayerTextChapter(
+    gateway: ReadAloudPlayerGateway,
+    bookUrl: String,
+    chapterIndex: Int,
+    fallback: ReadAloudBookHint? = null,
+): ReadAloudTextChapter? = withContext(Dispatchers.IO) {
+    currentCoroutineContext().ensureActive()
+    gateway.loadTextChapter(bookUrl, chapterIndex, fallback)
+}
+
 internal suspend fun readAloudPlayerParagraphs(
     gateway: ReadAloudPlayerGateway,
     bookUrl: String,
@@ -44,4 +55,4 @@ internal suspend fun readAloudPlayerParagraphs(
     gateway.loadParagraphs(bookUrl, chapterIndex, fallback).map { it.toUi() }
 }
 
-private fun ReadAloudParagraph.toUi() = ReadAloudPlayerParagraph(id = index, text = text)
+private fun ReadAloudParagraph.toUi() = ReadAloudPlayerParagraph(id = index, text = text, chapterPosition = chapterPosition)

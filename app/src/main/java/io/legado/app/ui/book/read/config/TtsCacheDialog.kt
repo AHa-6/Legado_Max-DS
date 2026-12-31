@@ -47,16 +47,31 @@ class TtsCacheDialog(
 
     @Composable
     override fun DialogContent() {
-        // DAO 查询是同步的，别在组合里跑；总数只影响输入框上限，先给 1 再异步填
-        var total by remember { mutableStateOf(1) }
+        // 共用表单只在首次组合时初始化起止章，不能用占位章数提前创建表单。
+        var total by remember(book.bookUrl) { mutableStateOf<Int?>(null) }
         LaunchedEffect(book.bookUrl) {
             total = withContext(Dispatchers.IO) {
                 appDb.bookChapterDao.getChapterCount(book.bookUrl)
-            }.coerceAtLeast(1)
+            }
+        }
+        val chapterCount = total
+        if (chapterCount == null || chapterCount <= 0) {
+            AppAdaptiveDialog(
+                title = stringResource(R.string.offline_cache),
+                description = book.name,
+                onDismiss = { dismiss() },
+                buttons = {
+                    TextButton(onClick = { dismiss() }) { Text(stringResource(R.string.cancel)) }
+                },
+            ) {
+                if (chapterCount == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else Text(stringResource(R.string.no_chapter))
+            }
+            return
         }
         AppCacheRangeContent(
             bookName = book.name,
-            totalChapterNum = total,
+            totalChapterNum = chapterCount,
             defaultStart = defaultStartChapter,
             onDismiss = { dismiss() },
             onConfirm = { start, end ->

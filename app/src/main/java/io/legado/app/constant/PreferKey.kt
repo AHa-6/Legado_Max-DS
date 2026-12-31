@@ -467,6 +467,10 @@ object PreferKey {
     /** 分角色配置的键前缀，后接 bookUrl 哈希；一书记一段 */
     const val ttsCastPrefix = "ttsCast_"
 
+    /** 与角色、配音独立；后接完整书籍标识的指纹。 */
+    const val ttsCastAiPermissionPrefix = "ttsCastAiPermission_v1_"
+    const val ttsCastAiRecipientVersion = "ttsCastAiRecipientVersion"
+
     /** 多角色朗读全局开关（未按书设置时的默认值） */
     const val ttsCastEnabled = "ttsCastEnabled"
 

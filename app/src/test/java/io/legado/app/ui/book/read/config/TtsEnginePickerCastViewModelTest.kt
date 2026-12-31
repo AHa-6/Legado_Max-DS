@@ -4,12 +4,16 @@ import app.cash.turbine.test
 import androidx.lifecycle.ViewModelStore
 import io.legado.app.MainDispatcherRule
 import io.legado.app.domain.gateway.TtsPickerCastGateway
+import io.legado.app.domain.model.TtsCastAiPermission
+import io.legado.app.domain.model.TtsCastAiMode
 import io.legado.app.domain.model.TtsPickerAnalysis
 import io.legado.app.domain.model.TtsPickerAnalysisResult
 import io.legado.app.domain.model.TtsPickerCast
 import io.legado.app.domain.model.TtsPickerCastChange
 import io.legado.app.domain.model.TtsPickerCastSnapshot
 import io.legado.app.domain.model.TtsPickerEngineKind
+import io.legado.app.domain.model.TtsPickerLocalAnalysis
+import io.legado.app.domain.model.TtsPickerLocalAnalysisResult
 import io.legado.app.domain.model.TtsPickerSpeaker
 import io.legado.app.domain.model.TtsPickerVoice
 import java.io.IOException
@@ -62,6 +66,93 @@ class TtsEnginePickerCastViewModelTest {
             assertEquals(true, saved.cast.enabled)
             assertFalse(saved.busy)
             vm.engineChanges.test { assertEquals(Unit, awaitItem()) }
+        }
+    }
+
+    @Test
+    fun `配置模型不代表本书授权且不妨碍本地识别`() = runTest(main.dispatcher) {
+        val gateway = FakeCastGateway().apply { permission = TtsCastAiPermission(targetId = "target") }
+        val vm = create(gateway)
+        vm.state.test {
+            vm.bind("book-a", 3)
+            runCurrent()
+            vm.analyze(true)
+            runCurrent()
+            vm.analyzeLocal()
+            runCurrent()
+            assertEquals(null, gateway.analyzedTarget)
+            assertEquals(listOf("book-a" to 3), gateway.localTargets)
+            val shown = expectMostRecentItem().aiPermission
+            vm.setAiMode("other", TtsCastAiMode.MANUAL, shown)
+            vm.setAiMode("book-a", TtsCastAiMode.MANUAL, shown)
+            runCurrent()
+            val pending = expectMostRecentItem().aiConfirmation
+            assertNotNull(pending)
+            assertTrue(gateway.permissions.isEmpty())
+            vm.confirmAiMode(pending)
+            runCurrent()
+            assertEquals(TtsCastAiMode.MANUAL, expectMostRecentItem().aiPermission.mode)
+            assertEquals(listOf("book-a" to TtsCastAiMode.MANUAL), gateway.permissions)
+            assertTrue(gateway.changes.isEmpty())
+            assertEquals(null, gateway.analyzedTarget)
+            vm.analyze(false)
+            runCurrent()
+            assertEquals("book-a" to 3, gateway.analyzedTarget)
+            assertEquals(TtsCastAiMode.MANUAL, gateway.permission.mode)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `从手动扩大到自动必须重新确认且取消或换书后旧确认失效`() = runTest(main.dispatcher) {
+        val gateway = FakeCastGateway()
+        val vm = create(gateway)
+        vm.state.test {
+            vm.bind("book-a", 3)
+            runCurrent()
+            vm.setAiMode("book-a", TtsCastAiMode.AUTO, expectMostRecentItem().aiPermission)
+            runCurrent()
+            val pending = requireNotNull(expectMostRecentItem().aiConfirmation)
+            assertTrue(gateway.permissions.isEmpty())
+            vm.confirmAiMode(null)
+            vm.confirmAiMode(pending)
+            runCurrent()
+            assertEquals(null, expectMostRecentItem().aiConfirmation)
+            vm.setAiMode("book-a", TtsCastAiMode.AUTO, gateway.permission)
+            runCurrent()
+            val old = requireNotNull(expectMostRecentItem().aiConfirmation)
+            vm.bind("book-b", 3)
+            runCurrent()
+            vm.confirmAiMode(old)
+            runCurrent()
+            assertTrue(gateway.permissions.isEmpty())
+            assertEquals(null, expectMostRecentItem().aiConfirmation)
+        }
+    }
+
+    @Test
+    fun `手动分析中可关闭本书AI且迟到结果不再配声或开启多人`() = runTest(main.dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val gateway = voicedGateway(TtsPickerAnalysisResult(1, 1)).apply { analyzeGate = gate }
+        val vm = create(gateway)
+        vm.state.test {
+            vm.bind("book-a", 3)
+            runCurrent()
+            vm.analyze(true)
+            runCurrent()
+            val running = expectMostRecentItem()
+            assertTrue(running.analyzing)
+            vm.setAiMode("book-a", TtsCastAiMode.OFF, running.aiPermission)
+            runCurrent()
+            gate.complete(Unit)
+            advanceUntilIdle()
+            val off = expectMostRecentItem()
+            assertEquals(TtsCastAiMode.OFF, off.aiPermission.mode)
+            assertFalse(off.analyzing || off.busy || off.cast.enabled)
+            assertEquals(null, off.result)
+            assertEquals(listOf("book-a" to TtsCastAiMode.OFF), gateway.permissions)
+            assertTrue(gateway.changes.isEmpty())
+            vm.castChanges.test { expectNoEvents() }
         }
     }
 
@@ -139,8 +230,29 @@ class TtsEnginePickerCastViewModelTest {
     }
 
     @Test
+    fun `全部未定或没有对白时不因已有名册补声开多人`() = runTest(main.dispatcher) {
+        for (unassigned in listOf(0, 2)) {
+            val result = TtsPickerAnalysisResult(0, 0, unknownLines = unassigned)
+            val gateway = voicedGateway(result)
+            val vm = create(gateway)
+            vm.state.test {
+                vm.bind("book-a", 5)
+                runCurrent()
+                vm.analyze(false)
+                runCurrent()
+                val state = expectMostRecentItem()
+                assertFalse(state.cast.enabled)
+                assertTrue(gateway.changes.isEmpty())
+                assertEquals(if (unassigned == 0) TtsEnginePickerCastFeedback.NOTHING
+                    else TtsEnginePickerCastFeedback.ANALYZED, state.feedback)
+                vm.castChanges.test { expectNoEvents() }
+            }
+        }
+    }
+
+    @Test
     fun `完整缓存可启用多人且只发送一次真实模式变更`() = runTest(main.dispatcher) {
-        val gateway = voicedGateway(TtsPickerAnalysisResult(0, 0, complete = true))
+        val gateway = voicedGateway(TtsPickerAnalysisResult(0, 0, complete = true, assignedLines = 1, fromCache = true))
         val vm = create(gateway)
         vm.state.test {
             vm.bind("book-a", 5)
@@ -261,6 +373,115 @@ class TtsEnginePickerCastViewModelTest {
         }
     }
 
+    @Test
+    fun `未配置模型仍可本地识别且不调用AI或自动分配音色`() = runTest(main.dispatcher) {
+        val gateway = FakeCastGateway().apply { modelConfigured = false }
+        val vm = create(gateway)
+        vm.state.test {
+            vm.bind("book-a", 3)
+            runCurrent()
+            vm.analyzeLocal()
+            runCurrent()
+            val state = expectMostRecentItem()
+            assertEquals(listOf("book-a" to 3), gateway.localTargets)
+            assertEquals(null, gateway.analyzedTarget)
+            assertEquals(TtsEnginePickerLocalCastFeedback.ANALYZED, state.localFeedback)
+            assertEquals(1, state.localResult?.addedSpeakers)
+            assertEquals(listOf("Alice"), state.cast.speakers.map { it.name })
+            assertFalse(state.cast.enabled)
+            assertFalse(state.localAnalyzing)
+            assertFalse(state.analyzing)
+            assertEquals(null, state.result)
+            assertTrue(gateway.changes.isEmpty())
+            vm.castChanges.test { expectNoEvents() }
+        }
+    }
+
+    @Test
+    fun `本地识别使用独立忙态且拦截重复识别和并发AI`() = runTest(main.dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val gateway = FakeCastGateway().apply { localGate = gate }
+        val vm = create(gateway)
+        vm.state.test {
+            vm.bind("book-a", 3)
+            runCurrent()
+            vm.analyzeLocal()
+            runCurrent()
+            val running = expectMostRecentItem()
+            assertTrue(running.localAnalyzing)
+            assertFalse(running.analyzing)
+            assertFalse(running.busy)
+            vm.analyzeLocal()
+            vm.analyze(false)
+            runCurrent()
+            assertEquals(1, gateway.localTargets.size)
+            assertEquals(null, gateway.analyzedTarget)
+            gate.complete(Unit)
+            runCurrent()
+            assertFalse(expectMostRecentItem().localAnalyzing)
+            vm.analyze(false)
+            runCurrent()
+            val analyzed = expectMostRecentItem()
+            assertNotNull(analyzed.result)
+            assertNotNull(analyzed.localResult)
+            assertEquals("book-a" to 3, gateway.analyzedTarget)
+        }
+    }
+
+    @Test
+    fun `同书换章立即取消本地识别并拒绝迟到结果`() = runTest(main.dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val gateway = FakeCastGateway().apply { localGate = gate }
+        val vm = create(gateway)
+        vm.state.test {
+            vm.bind("book-a", 3)
+            runCurrent()
+            vm.analyzeLocal()
+            runCurrent()
+            vm.bind("book-a", 4)
+            runCurrent()
+            gate.complete(Unit)
+            runCurrent()
+            val state = expectMostRecentItem()
+            assertFalse(state.localAnalyzing)
+            assertEquals(TtsEnginePickerLocalCastFeedback.NONE, state.localFeedback)
+            assertEquals(null, state.localResult)
+            assertTrue(state.cast.speakers.isEmpty())
+            gateway.localGate = null
+            vm.analyzeLocal()
+            runCurrent()
+            assertEquals(listOf("book-a" to 3, "book-a" to 4), gateway.localTargets)
+        }
+    }
+
+    @Test
+    fun `本地失败保留AI结果且可独立重试`() = runTest(main.dispatcher) {
+        val gateway = FakeCastGateway().apply { localFailures = 1 }
+        val vm = create(gateway)
+        vm.state.test {
+            vm.bind("book-a", 3)
+            runCurrent()
+            vm.analyze(false)
+            runCurrent()
+            val aiResult = expectMostRecentItem().result
+            vm.analyzeLocal()
+            runCurrent()
+            val failed = expectMostRecentItem()
+            assertEquals(TtsEnginePickerLocalCastFeedback.FAILED, failed.localFeedback)
+            assertNotNull(failed.localError)
+            assertEquals(null, failed.error)
+            assertEquals(aiResult, failed.result)
+            assertEquals(TtsEnginePickerCastFeedback.ANALYZED, failed.feedback)
+            assertFalse(failed.localAnalyzing)
+            vm.analyzeLocal()
+            runCurrent()
+            val retried = expectMostRecentItem()
+            assertEquals(TtsEnginePickerLocalCastFeedback.ANALYZED, retried.localFeedback)
+            assertEquals(null, retried.localError)
+            assertEquals(aiResult, retried.result)
+        }
+    }
+
     private fun voicedGateway(result: TtsPickerAnalysisResult?) = FakeCastGateway().apply {
         kind = TtsPickerEngineKind.BUILTIN
         voices = listOf(TtsPickerVoice("voice", "Voice"))
@@ -271,6 +492,12 @@ class TtsEnginePickerCastViewModelTest {
     // 与真 Gateway 同步：按 URL 访问配置、写返回最新配置，分析可延迟；不复制分配算法。
     private class FakeCastGateway : TtsPickerCastGateway {
         var changeFailures = 0
+        val permissions = mutableListOf<Pair<String, TtsCastAiMode>>()
+        var permission = TtsCastAiPermission(TtsCastAiMode.MANUAL, "target", "grant")
+        var modelConfigured = true
+        var localFailures = 0
+        var localGate: CompletableDeferred<Unit>? = null
+        val localTargets = mutableListOf<Pair<String, Int>>()
         var changeGate: CompletableDeferred<Unit>? = null
         var analyzeGate: CompletableDeferred<Unit>? = null
         var analyzedTarget: Pair<String, Int>? = null
@@ -281,10 +508,22 @@ class TtsEnginePickerCastViewModelTest {
         val changes = mutableListOf<TtsPickerCastChange>()
 
         override fun observeCast(bookUrl: String): Flow<TtsPickerCastSnapshot> =
-            flowOf(TtsPickerCastSnapshot(cast = cast, kind = kind, voices = voices, modelConfigured = true,
+            flowOf(TtsPickerCastSnapshot(cast = cast, kind = kind, voices = voices, modelConfigured = modelConfigured,
+                aiPermission = permission,
                 engineKey = if (kind == TtsPickerEngineKind.BUILTIN) "builtin" else "system"))
 
-        override suspend fun changeCast(bookUrl: String, change: TtsPickerCastChange): TtsPickerCast {
+        override suspend fun setCastAiMode(
+            bookUrl: String, mode: TtsCastAiMode, shown: TtsCastAiPermission,
+        ): TtsCastAiPermission {
+            permissions += bookUrl to mode
+            permission = shown.copy(mode = mode, grantId = if (mode == TtsCastAiMode.OFF) "" else "new")
+            return permission
+        }
+
+        override suspend fun changeCast(
+            bookUrl: String, change: TtsPickerCastChange, permission: TtsCastAiPermission?,
+        ): TtsPickerCast {
+            if (permission != null) assertEquals(this.permission, permission)
             changes += change
             changeGate?.let { withContext(NonCancellable) { it.await() } }
             if (changeFailures-- > 0) throw IOException("cast write failed")
@@ -298,7 +537,19 @@ class TtsEnginePickerCastViewModelTest {
             return cast
         }
 
-        override suspend fun analyzeChapter(bookUrl: String, chapterIndex: Int, force: Boolean): TtsPickerAnalysis? {
+        override suspend fun discoverLocalChapter(bookUrl: String, chapterIndex: Int): TtsPickerLocalAnalysis {
+            localTargets += bookUrl to chapterIndex
+            localGate?.let { withContext(NonCancellable) { it.await() } }
+            if (localFailures-- > 0) throw IOException("local discovery failed")
+            return TtsPickerLocalAnalysis(
+                cast.copy(speakers = listOf(TtsPickerSpeaker("Alice"))),
+                TtsPickerLocalAnalysisResult(1, 1, 2, 1),
+            )
+        }
+
+        override suspend fun analyzeChapter(
+            bookUrl: String, chapterIndex: Int, force: Boolean, permission: TtsCastAiPermission,
+        ): TtsPickerAnalysis? {
             analyzedTarget = bookUrl to chapterIndex
             analyzeGate?.let { withContext(NonCancellable) { it.await() } }
             analysis?.let { cast = it.cast }

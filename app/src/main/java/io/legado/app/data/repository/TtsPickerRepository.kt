@@ -6,9 +6,12 @@ import io.legado.app.data.dao.BookChapterDao
 import io.legado.app.data.dao.BookDao
 import io.legado.app.data.dao.HttpTTSDao
 import io.legado.app.data.entities.Book
+import io.legado.app.data.entities.ai.TtsCastSpeaker
 import io.legado.app.data.entities.ai.TtsSpeakerKind
 import io.legado.app.domain.gateway.TtsPickerCastGateway
 import io.legado.app.domain.gateway.TtsPickerGateway
+import io.legado.app.domain.model.TtsCastAiMode
+import io.legado.app.domain.model.TtsCastAiPermission
 import io.legado.app.domain.model.TtsPickerAnalysis
 import io.legado.app.domain.model.TtsPickerAnalysisResult
 import io.legado.app.domain.model.TtsPickerCast
@@ -17,7 +20,11 @@ import io.legado.app.domain.model.TtsPickerCastSnapshot
 import io.legado.app.domain.model.TtsPickerEngine
 import io.legado.app.domain.model.TtsPickerEngineKind
 import io.legado.app.domain.model.TtsPickerEngineSnapshot
+import io.legado.app.domain.model.TtsPickerLocalAnalysis
+import io.legado.app.domain.model.TtsPickerLocalAnalysisResult
 import io.legado.app.domain.model.TtsPickerSpeaker
+import io.legado.app.domain.model.TtsPickerSpeakerMergeProfile
+import io.legado.app.domain.model.TtsPickerSpeakerMergeUndo
 import io.legado.app.domain.model.TtsPickerSpeakerKind
 import io.legado.app.domain.model.TtsPickerVoice
 import io.legado.app.domain.model.TtsPickerVoiceUndo
@@ -27,9 +34,12 @@ import io.legado.app.domain.model.TtsPickerEngineDecision
 import io.legado.app.domain.model.TtsPickerVoiceAllocator
 import io.legado.app.domain.model.immutableStrings
 import io.legado.app.help.ai.AiConfigStore
+import io.legado.app.help.ai.castAiPermissions
 import io.legado.app.help.ai.TtsCastAnalyzer
+import io.legado.app.help.ai.TtsCastSpeakerMergeUndo
 import io.legado.app.help.ai.TtsCastStore
 import io.legado.app.help.ai.TtsCastVoiceSnapshot
+import io.legado.app.help.ai.TtsLocalCastAnalyzer
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.tts.TtsCacheParams
 import io.legado.app.help.tts.TtsChapterUnits
@@ -40,6 +50,7 @@ import io.legado.app.help.tts.TtsVoiceCatalogueResolver
 import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.model.ReadBook
 import io.legado.app.utils.GSON
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -49,6 +60,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import splitties.init.appCtx
 import kotlin.coroutines.CoroutineContext
 
@@ -145,7 +157,6 @@ class TtsPickerRepository(
     }.flowOn(Dispatchers.IO)
 
     override fun observeCast(bookUrl: String): Flow<TtsPickerCastSnapshot> = flow {
-        val ref = AiConfigStore.castingModel()
         // 冷流重新订阅即刷新当前引擎；不依赖只观察 HTTP 表的热通知。
         TtsEngineStore.engineForKey(selectedKey(bookFor(bookUrl)))?.let {
             TtsEngineStore.invalidateVoiceCatalogue(it.id)
@@ -155,12 +166,25 @@ class TtsPickerRepository(
         val voices = catalogue.map { it.toPickerVoice() }
         val defaultId = TtsCacheParams.resolveBookVoice(state.stored.config, state.engineKey,
             catalogue, TtsVoiceCatalogueResolver.defaultVoice(catalogue, state.selectedVoiceId))?.id.orEmpty()
+        // 展示与授权来自同一快照，不显示服务路径、查询参数、自定义头或凭据。
+        val (permission, recipient) = synchronized(AiConfigStore) {
+            val permission = castAiPermissions.snapshot(bookUrl)
+            val ref = AiConfigStore.castingModel()
+            val provider = AiConfigStore.provider(ref.providerId)
+            val endpoint = provider?.baseUrl?.trim()?.toHttpUrlOrNull()
+            val model = provider?.model(ref.modelId)
+            val label = if (permission.targetId.isNotBlank() && endpoint != null && model != null) {
+                "${endpoint.scheme}://${endpoint.host}:${endpoint.port} · ${model.modelId}"
+            } else ""
+            permission to label
+        }
         emit(TtsPickerCastSnapshot(
             cast = state.stored.toPickerCast(state.engineKey),
             kind = state.kind.toPickerKind(),
             voices = voices,
-            modelConfigured = AiConfigStore.isConfigured(ref),
-            modelName = ref.modelId,
+            modelConfigured = recipient.isNotBlank(),
+            modelName = recipient,
+            aiPermission = permission,
             engineKey = state.engineKey,
             singleVoiceId = state.stored.config.singleVoiceId(state.engineKey),
             effectiveSingleVoiceId = defaultId,
@@ -206,13 +230,47 @@ class TtsPickerRepository(
             persistEngine(bookUrl, if (builtin) TtsEngineStore.BOOK_ENGINE_SELECTION else selection, builtin, global)
         }
 
-    override suspend fun changeCast(bookUrl: String, change: TtsPickerCastChange): TtsPickerCast =
+    override suspend fun setCastAiMode(
+        bookUrl: String, mode: TtsCastAiMode, shown: TtsCastAiPermission,
+    ): TtsCastAiPermission = withContext(Dispatchers.IO) {
+        val context = currentCoroutineContext()
+        synchronized(AiConfigStore) {
+            context.ensureActive()
+            castAiPermissions.select(bookUrl, mode, shown)
+        }
+    }
+
+    /** 只有 AI 结果触发的写入要求原授权，取消后不再补声或开启多人。目录解析在锁外。 */
+    private suspend fun <T> applyCastChange(
+        bookUrl: String, permission: TtsCastAiPermission?, write: () -> T,
+    ): T {
+        val context = currentCoroutineContext()
+        if (permission == null) {
+            context.ensureActive()
+            return write()
+        }
+        return synchronized(AiConfigStore) {
+            context.ensureActive()
+            if (!castAiPermissions.isCurrent(bookUrl, permission)) throw CancellationException("Cast permission changed")
+            write()
+        }
+    }
+
+    override suspend fun changeCast(
+        bookUrl: String, change: TtsPickerCastChange, permission: TtsCastAiPermission?,
+    ): TtsPickerCast =
         withContext(Dispatchers.IO) {
             currentCoroutineContext().ensureActive()
             when (change) {
                 is TtsPickerCastChange.EditSpeaker -> TtsCastStore.editSpeaker(bookUrl,
                     change.oldName, change.name, change.aliases)
-                is TtsPickerCastChange.Enabled -> TtsCastStore.setEnabled(bookUrl, change.value)
+                is TtsPickerCastChange.MergeSpeaker -> return@withContext mergeSpeaker(
+                    bookUrl, change.sourceName, change.targetName)
+                is TtsPickerCastChange.UndoSpeakerMerge -> return@withContext undoSpeakerMerge(
+                    bookUrl, change.receipt)
+                is TtsPickerCastChange.Enabled -> applyCastChange(bookUrl, permission) {
+                    TtsCastStore.setEnabled(bookUrl, change.value)
+                }
                 is TtsPickerCastChange.SpeakerVoice -> return@withContext changeVoice(
                     bookUrl, change.name, null, change.voiceId)
                 is TtsPickerCastChange.FallbackVoice -> return@withContext changeVoice(
@@ -222,10 +280,65 @@ class TtsPickerRepository(
                 is TtsPickerCastChange.SpeakerKind -> TtsCastStore.setSpeakerKind(bookUrl, change.name, change.kind.toStoreKind())
                 is TtsPickerCastChange.RemoveSpeaker -> TtsCastStore.removeSpeaker(bookUrl, change.name)
                 TtsPickerCastChange.Clear -> TtsCastStore.clear(bookUrl)
-                TtsPickerCastChange.AssignVoices -> assignMissingVoices(bookUrl)
+                TtsPickerCastChange.AssignVoices -> assignMissingVoices(bookUrl, permission)
             }
-            currentCast(bookUrl)
+            val result = currentCast(bookUrl)
+            if (permission != null && !castAiPermissions.isCurrent(bookUrl, permission)) {
+                throw CancellationException("Cast permission changed")
+            }
+            result
         }
+
+    private fun mergeSpeaker(bookUrl: String, sourceName: String, targetName: String): TtsPickerCast {
+        val changed = TtsCastStore.mergeSpeakerWithUndo(bookUrl, sourceName, targetName)
+        return TtsCastVoiceSnapshot(changed.config, changed.undo.expectedRevision)
+            .toPickerCast(selectedKey(bookFor(bookUrl)))
+            .copy(speakerMergeUndo = changed.undo.toPickerUndo(bookUrl))
+    }
+
+    private fun undoSpeakerMerge(bookUrl: String, receipt: TtsPickerSpeakerMergeUndo): TtsPickerCast {
+        require(receipt.bookUrl == bookUrl) { "撤销记录不属于当前书籍" }
+        val restored = TtsCastStore.restoreSpeakerMergeIfCurrent(bookUrl, receipt.toStoreUndo())
+        checkNotNull(restored) { "角色配置已更新，无法撤销这次合并" }
+        return currentCast(bookUrl)
+    }
+
+    private fun TtsCastSpeakerMergeUndo.toPickerUndo(bookUrl: String) = TtsPickerSpeakerMergeUndo(
+        bookUrl = bookUrl,
+        expectedRevision = expectedRevision,
+        source = source.toPickerMergeProfile(),
+        targetBefore = targetBefore.toPickerMergeProfile(),
+        mergedTarget = mergedTarget.toPickerMergeProfile(),
+        sourceIndex = sourceIndex,
+        targetIndex = targetIndex,
+    )
+
+    private fun TtsPickerSpeakerMergeUndo.toStoreUndo() = TtsCastSpeakerMergeUndo(
+        expectedRevision = expectedRevision,
+        source = source.toStoreSpeaker(),
+        targetBefore = targetBefore.toStoreSpeaker(),
+        mergedTarget = mergedTarget.toStoreSpeaker(),
+        sourceIndex = sourceIndex,
+        targetIndex = targetIndex,
+    )
+
+    private fun TtsCastSpeaker.toPickerMergeProfile() = TtsPickerSpeakerMergeProfile(
+        name = name,
+        aliases = immutableStrings(aliases),
+        kind = kind.toPickerKind(),
+        voiceId = voiceId,
+        occurrenceCount = occurrenceCount,
+        kindManuallySet = kindManuallySet,
+    )
+
+    private fun TtsPickerSpeakerMergeProfile.toStoreSpeaker() = TtsCastSpeaker(
+        name = name,
+        aliases = aliases.toList(),
+        kind = kind.toStoreKind(),
+        voiceId = voiceId,
+        occurrenceCount = occurrenceCount,
+        kindManuallySet = kindManuallySet,
+    )
 
     private fun currentCast(bookUrl: String): TtsPickerCast = synchronized(TtsCastStore) {
         TtsCastStore.voiceSnapshot(bookUrl).toPickerCast(selectedKey(bookFor(bookUrl)))
@@ -297,8 +410,43 @@ class TtsPickerRepository(
         }
     }
 
-    override suspend fun analyzeChapter(bookUrl: String, chapterIndex: Int, force: Boolean): TtsPickerAnalysis? =
+    override suspend fun discoverLocalChapter(bookUrl: String, chapterIndex: Int): TtsPickerLocalAnalysis? =
         withContext(Dispatchers.IO) {
+            val book = bookFor(bookUrl) ?: return@withContext null
+            val chapter = chapterDao.getChapter(bookUrl, chapterIndex) ?: return@withContext null
+            val units = when (val result = TtsChapterUnits.of(book, chapter, CoroutineScope(coroutineContext))) {
+                is TtsChapterUnits.Result.Ok -> result.units
+                TtsChapterUnits.Result.ContentUnavailable,
+                TtsChapterUnits.Result.LayoutFailed -> return@withContext null
+            }
+            val config = TtsCastStore.get(bookUrl)
+            val discovery = withContext(Dispatchers.Default) {
+                TtsLocalCastAnalyzer.analyzeChapter(units, config)
+            }
+            // 在落盘前核对取消；合并始终基于 Store 最新名册，保留并发人工修改。
+            val context = currentCoroutineContext()
+            synchronized(TtsCastStore) {
+                context.ensureActive()
+                val previous = TtsCastStore.get(bookUrl)
+                val merged = TtsCastStore.mergeLocalSpeakers(bookUrl, discovery.speakers)
+                TtsPickerLocalAnalysis(
+                    cast = currentCast(bookUrl),
+                    result = TtsPickerLocalAnalysisResult(
+                        recognizedSpeakers = discovery.speakers.size,
+                        addedSpeakers = merged.speakers.size - previous.speakers.size,
+                        dialogueCount = discovery.dialogueCount,
+                        attributedDialogueCount = discovery.attributedDialogueCount,
+                    ),
+                )
+            }
+        }
+
+    override suspend fun analyzeChapter(
+        bookUrl: String, chapterIndex: Int, force: Boolean, permission: TtsCastAiPermission,
+    ): TtsPickerAnalysis? =
+        withContext(Dispatchers.IO) {
+            if (!castAiPermissions.isCurrent(bookUrl, permission)) return@withContext null
+            val ref = AiConfigStore.castingModel()
             val book = bookFor(bookUrl) ?: return@withContext null
             val chapter = chapterDao.getChapter(bookUrl, chapterIndex) ?: return@withContext null
             val units = when (val result = TtsChapterUnits.of(book, chapter, CoroutineScope(coroutineContext))) {
@@ -309,14 +457,26 @@ class TtsPickerRepository(
             if (units.isEmpty()) return@withContext null
             currentCoroutineContext().ensureActive()
             val result = TtsCastAnalyzer.analyzeChapter(
-                bookUrl, units, chapterIndex, chapter.title, AiConfigStore.castingModel(), force,
-                sourceIdentity = book.origin,
+                bookUrl, units, chapterIndex, chapter.title, ref, permission,
+                automatic = false, force = force, sourceIdentity = book.origin,
             )
             currentCoroutineContext().ensureActive()
+            if (!castAiPermissions.isCurrent(bookUrl, permission)) return@withContext null
             TtsPickerAnalysis(
                 cast = currentCast(bookUrl),
-                result = result?.let { TtsPickerAnalysisResult(it.addedSpeakers, it.resolvedLines, it.failedChunks,
-                    it.complete, it.remainingLines, it.superseded) },
+                result = result?.let {
+                    TtsPickerAnalysisResult(
+                        addedSpeakers = it.addedSpeakers,
+                        resolvedLines = it.resolvedLines,
+                        failedChunks = it.failedChunks,
+                        complete = it.complete,
+                        remainingLines = it.remainingLines,
+                        superseded = it.superseded,
+                        assignedLines = it.assignedLines,
+                        unknownLines = it.unknownLines,
+                        fromCache = it.fromCache,
+                    )
+                },
             )
         }
 
@@ -441,7 +601,7 @@ class TtsPickerRepository(
     }
 
     /** 只补未分配的音色；中文优先、性别匹配、尽量不重复，保留用户已选音色。 */
-    private suspend fun assignMissingVoices(bookUrl: String) {
+    private suspend fun assignMissingVoices(bookUrl: String, permission: TtsCastAiPermission?) {
         val preferred = TtsPickerVoiceAllocator.preferred(
             voicesForBook(bookUrl),
         )
@@ -456,14 +616,18 @@ class TtsPickerRepository(
             currentCoroutineContext().ensureActive()
             if (current.fallbackVoice(kind).isBlank()) {
                 nextVoice(kind)?.let { voice ->
-                    current = TtsCastStore.setFallbackVoice(bookUrl, kind, voice)
+                    current = applyCastChange(bookUrl, permission) {
+                        TtsCastStore.setFallbackVoice(bookUrl, kind, voice)
+                    }
                 }
             }
         }
         current.speakers.filter { it.usesFallbackVoice }.forEach { speaker ->
             currentCoroutineContext().ensureActive()
             nextVoice(speaker.kind)?.let { voice ->
-                TtsCastStore.setSpeakerVoice(bookUrl, speaker.name, voice)
+                applyCastChange(bookUrl, permission) {
+                    TtsCastStore.setSpeakerVoice(bookUrl, speaker.name, voice)
+                }
             }
         }
     }
@@ -509,7 +673,15 @@ class TtsPickerRepository(
 
     private fun TtsCastVoiceSnapshot.toPickerCast(engineKey: String, voiceUndo: TtsPickerVoiceUndo? = null) = TtsPickerCast(
         enabled = config.enabled,
-        speakers = config.speakers.map { TtsPickerSpeaker(it.name, immutableStrings(it.aliases), it.kind.toPickerKind(), it.voiceId) },
+        speakers = config.speakers.map {
+            TtsPickerSpeaker(
+                name = it.name,
+                aliases = immutableStrings(it.aliases),
+                kind = it.kind.toPickerKind(),
+                voiceId = it.voiceId,
+                kindManuallySet = it.kindManuallySet,
+            )
+        },
         narratorVoiceId = config.narratorVoiceId,
         maleVoiceId = config.maleVoiceId,
         femaleVoiceId = config.femaleVoiceId,

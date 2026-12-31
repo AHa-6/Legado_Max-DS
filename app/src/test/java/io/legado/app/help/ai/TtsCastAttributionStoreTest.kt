@@ -41,6 +41,13 @@ class TtsCastAttributionStoreTest {
         assertNull(cache.read(identity()))
     }
 
+    @Test fun `落盘前权限失效不写归属或索引`() = runTest {
+        val memory = Memory()
+        val cache = TtsCastAttributionCache(memory)
+        assertFalse(cache.write(TtsCastChapterAttribution(identity())) { false })
+        assertTrue(memory.values.isEmpty())
+    }
+
     @Test fun `同章新正文替换旧条目且不影响别章`() = runTest {
         val memory = Memory()
         val cache = TtsCastAttributionCache(memory)

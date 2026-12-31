@@ -5,35 +5,55 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import io.legado.app.R
 import io.legado.app.ui.theme.AppDimens
+import io.legado.app.ui.theme.composeActionShape
 import io.legado.app.ui.theme.composePanelShape
 import io.legado.app.ui.theme.pageCardContainerColor
 
 /**
- * 引擎 / 音色选择卡（NG 的整卡选择、单一语义节点）。
+ * 音色选择卡；角色展开与导航项不使用单选语义。
  *
  * [onPreview] 不为空时右侧多一个试听按钮：这是第 6 项要求的核心交互——
  * 从「看名字猜音色」变成「点一下听」。按钮与整卡选择是两个独立语义节点，
@@ -64,13 +84,13 @@ internal fun TtsEnginePickerCard(
     ) {
         Row(
             modifier = Modifier
-                .heightIn(min = AppDimens.panelRowMinHeight)
+                .heightIn(min = AppDimens.bookInfoTouchTarget)
                 .padding(
                     start = AppDimens.panelRowHorizontalPadding,
                     end = if (onPreview != null) AppDimens.manageActionSpacing
                     else AppDimens.panelRowHorizontalPadding,
-                    top = AppDimens.panelRowVerticalPadding,
-                    bottom = AppDimens.panelRowVerticalPadding,
+                    top = AppDimens.bookInfoSmallSpacing,
+                    bottom = AppDimens.bookInfoSmallSpacing,
                 ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(AppDimens.cardSpacing),
@@ -79,7 +99,6 @@ internal fun TtsEnginePickerCard(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = AppDimens.bookInfoTouchTarget)
-                    .wrapContentHeight()
                     .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
                     .semantics(mergeDescendants = true) {},
                 verticalAlignment = Alignment.CenterVertically,
@@ -99,6 +118,8 @@ internal fun TtsEnginePickerCard(
                             detail,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -119,7 +140,7 @@ internal fun TtsEnginePickerCard(
  * 尤其音色列表一屏十几行，小热区会频繁点错相邻行。
  */
 @Composable
-private fun VoicePreviewButton(
+internal fun VoicePreviewButton(
     state: VoicePreviewState,
     onClick: () -> Unit,
     enabled: Boolean,
@@ -136,7 +157,7 @@ private fun VoicePreviewButton(
         IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(AppDimens.bookInfoTouchTarget)) {
             when (state) {
                 VoicePreviewState.LOADING -> CircularProgressIndicator(
-                    modifier = Modifier.size(AppDimens.panelRowIconSize),
+                    modifier = Modifier.size(AppDimens.panelRowIconSize).semantics { contentDescription = description },
                     strokeWidth = AppDimens.shelfLoadingStrokeWidth,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -154,6 +175,64 @@ private fun VoicePreviewButton(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(AppDimens.panelRowIconSize),
                 )
+            }
+        }
+    }
+}
+
+/** 搜索在原标题行内展开。仅主动点开时聚焦；滚动、切页后重新组合不能再弹键盘。 */
+@Composable
+internal fun TtsPickerSearchHeader(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    hint: String,
+    enabled: Boolean = true,
+    title: @Composable RowScope.() -> Unit,
+) {
+    var expanded by rememberSaveable { mutableStateOf(query.isNotEmpty()) }
+    var focusOnOpen by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (!enabled || (!expanded && query.isEmpty())) {
+            title()
+            IconButton(
+                enabled = enabled,
+                modifier = Modifier.size(AppDimens.bookInfoTouchTarget),
+                onClick = { expanded = true; focusOnOpen = true },
+            ) { Icon(Icons.Default.Search, contentDescription = stringResource(R.string.search)) }
+        } else {
+            val requester = remember { FocusRequester() }
+            val keyboard = LocalSoftwareKeyboardController.current
+            val focus = LocalFocusManager.current
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                enabled = enabled,
+                modifier = Modifier.weight(1f).focusRequester(requester),
+                singleLine = true,
+                shape = composeActionShape(),
+                label = { Text(hint, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { keyboard?.hide(); focus.clearFocus() }),
+                trailingIcon = {
+                    if (query.isNotEmpty()) IconButton(
+                        enabled = enabled,
+                        onClick = { onQueryChange(""); requester.requestFocus(); keyboard?.show() },
+                        modifier = Modifier.size(AppDimens.bookInfoTouchTarget),
+                    ) { Icon(Icons.Default.Clear, contentDescription = stringResource(R.string.bcs_clear_search)) }
+                },
+            )
+            TextButton(
+                onClick = {
+                    keyboard?.hide()
+                    focus.clearFocus()
+                    onQueryChange("")
+                    expanded = false
+                },
+                enabled = enabled,
+            ) { Text(stringResource(R.string.cancel)) }
+            if (focusOnOpen) LaunchedEffect(Unit) {
+                requester.requestFocus()
+                focusOnOpen = false
             }
         }
     }

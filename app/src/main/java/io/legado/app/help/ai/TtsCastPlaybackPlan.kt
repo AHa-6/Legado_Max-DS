@@ -170,6 +170,8 @@ object TtsCastPlaybackPlanner {
         startOffset: Int = 0,
         attribution: TtsCastChapterAttribution? = null,
         identity: TtsCastChapterIdentity? = null,
+        manualAttribution: TtsCastManualChapterAttribution? = null,
+        manualIdentity: TtsCastManualChapterIdentity? = null,
         speakFilter: (String) -> String,
     ): TtsCastPlayPlan {
         if (paragraphs.isEmpty() || !config.enabled) return TtsCastPlayPlan.EMPTY
@@ -180,6 +182,8 @@ object TtsCastPlaybackPlanner {
             startOffset = startOffset,
             attribution = attribution,
             identity = identity,
+            manualAttribution = manualAttribution,
+            manualIdentity = manualIdentity,
             speakFilter = speakFilter,
         )
         if (units.isEmpty()) return TtsCastPlayPlan.EMPTY
