@@ -45,36 +45,43 @@ internal val BookInfoHeaderTotalHeight: Dp =
 internal val BookInfoCoverTopMargin: Dp = 3.dp
 internal val BookInfoCoverWidth: Dp = 110.dp
 
+/** 按封面宽度同步扩缩头部，避免大封面溢出固定弧形区域；默认高度仍为 176dp。 */
+internal fun bookInfoHeaderHeight(spec: BookInfoLayoutSpec): Dp =
+    BookInfoHeaderTopMargin + (BookInfoArcTopMargin + BookInfoArcHeight) *
+        (spec.coverWidth / BookInfoCoverWidth)
+
 /**
  * 头部封面区：透明底（露出模糊封面底图）+ 弧形背景 + 居中封面卡片。
  *
  * 弧形与原 ArcView（directionTop、arcHeight 36dp）同曲线：矩形 + quadTo 上弧；
  * 封面经 AndroidView 复用 CoverImageView（图集/HTML 模板/网络图/竖排文字兜底与
  * 墨水屏滤镜都在该控件内），卡片复用 CardView 保持圆角与阴影一致。
- * 头部不在详情页模板定制范围内（封面尺寸固定），内部使用默认竖屏规格。
+ * 经典副本可调封面宽度，弧形和头部总高度跟随同一比例；原默认尺寸不变。
  */
 @Composable
-fun BookInfoHeaderSection(
+internal fun BookInfoHeaderSection(
+    spec: BookInfoLayoutSpec,
     state: BookInfoUiState,
     onCoverClick: () -> Unit,
     onCoverLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val scale = spec.coverWidth / BookInfoCoverWidth
     Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(top = BookInfoHeaderTopMargin)
-            .height(BookInfoArcTopMargin + BookInfoArcHeight),
+            .height((BookInfoArcTopMargin + BookInfoArcHeight) * scale),
     ) {
         val backgroundColor = MaterialTheme.colorScheme.background
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = BookInfoArcTopMargin)
+                .padding(top = BookInfoArcTopMargin * scale)
                 .fillMaxWidth()
-                .height(BookInfoArcHeight)
+                .height(BookInfoArcHeight * scale)
                 .drawBehind {
-                    val curve = BookInfoArcCurveHeight.toPx()
+                    val curve = BookInfoArcCurveHeight.toPx() * scale
                     drawRect(
                         color = backgroundColor,
                         topLeft = Offset(0f, curve),
@@ -94,7 +101,7 @@ fun BookInfoHeaderSection(
                 .padding(BookInfoCoverTopMargin),
         ) {
             BookInfoCoverCard(
-                spec = defaultPortraitSpec(),
+                spec = spec,
                 state = state,
                 onCoverClick = onCoverClick,
                 onCoverLongClick = onCoverLongClick,
@@ -140,8 +147,14 @@ internal fun BookInfoCoverCard(
                 coverView = cover
             }
         },
+        update = { card ->
+            val cover = card.getChildAt(0) as CoverImageView
+            if (cover.layoutParams.width != coverWidthPx) {
+                cover.layoutParams = FrameLayout.LayoutParams(coverWidthPx, FrameLayout.LayoutParams.WRAP_CONTENT)
+            }
+        },
     )
-    LaunchedEffect(coverView, state.bookUrl, state.coverPath, state.name, state.author, state.origin) {
+    LaunchedEffect(coverView, coverWidthPx, state.bookUrl, state.coverPath, state.name, state.author, state.origin) {
         if (state.name.isNotBlank()) {
             coverView?.load(
                 path = state.coverPath,

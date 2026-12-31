@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +39,7 @@ import io.legado.app.ui.theme.AppDimens
 data class DetailPageEditCallbacks(
     val onDraftChange: ((DetailPageTemplate) -> DetailPageTemplate) -> Unit,
     val onSave: () -> Unit,
+    val onPreview: () -> Unit,
     val onDismiss: () -> Unit,
 )
 
@@ -78,7 +80,7 @@ internal fun sectionLabelRes(key: DetailSectionKey): Int = when (key) {
     DetailSectionKey.PROGRESS -> R.string.detail_section_progress
 }
 
-private enum class FontPicker { NAME, INFO, INTRO, COVER }
+private enum class FontPicker { NAME, INFO, INTRO, COVER, SIDE, SECTION, INTRO_GAP }
 
 /**
  * 详情页模板编辑弹窗。
@@ -94,6 +96,7 @@ private enum class FontPicker { NAME, INFO, INTRO, COVER }
 fun DetailPageEditDialog(
     template: DetailPageTemplate,
     isEdit: Boolean,
+    busy: Boolean,
     callbacks: DetailPageEditCallbacks,
 ) {
     var fontPicker by remember { mutableStateOf<FontPicker?>(null) }
@@ -102,10 +105,14 @@ fun DetailPageEditDialog(
         title = stringResource(if (isEdit) R.string.edit else R.string.detail_template_new),
         onDismissRequest = callbacks.onDismiss,
         onConfirm = callbacks.onSave,
-        confirmEnabled = template.name.isNotBlank(),
+        confirmEnabled = template.name.isNotBlank() && !busy,
     ) {
+        TextButton(onClick = callbacks.onPreview, enabled = !busy) {
+            Text(stringResource(R.string.detail_template_preview))
+        }
         OutlinedTextField(
             value = template.name,
+            enabled = !busy,
             onValueChange = { value -> callbacks.onDraftChange { it.copy(name = value) } },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
@@ -128,12 +135,29 @@ fun DetailPageEditDialog(
             onClick = { fontPicker = FontPicker.INTRO },
         )
 
+        ConfigDialogRow(
+            title = stringResource(R.string.detail_cover_width),
+            value = stringResource(R.string.detail_cover_width_value,
+                if (template.type == DetailTemplateType.MD3) template.coverWidth else template.classicCoverWidth ?: 110),
+            onClick = { if (!busy) fontPicker = FontPicker.COVER },
+        )
+        ConfigDialogRow(
+            title = stringResource(R.string.detail_layout_horizontal_padding),
+            value = template.horizontalPadding?.let { stringResource(R.string.detail_layout_spacing_value, it) }
+                ?: stringResource(R.string.detail_layout_follow_default),
+            onClick = { if (!busy) fontPicker = FontPicker.SIDE },
+        )
+        ConfigDialogRow(
+            title = stringResource(R.string.detail_layout_section_spacing),
+            value = stringResource(R.string.detail_layout_spacing_value, template.sectionSpacing),
+            onClick = { if (!busy) fontPicker = FontPicker.SECTION },
+        )
+        ConfigDialogRow(
+            title = stringResource(R.string.detail_layout_intro_spacing),
+            value = stringResource(R.string.detail_layout_spacing_value, template.introLineSpacing),
+            onClick = { if (!busy) fontPicker = FontPicker.INTRO_GAP },
+        )
         if (template.type == DetailTemplateType.MD3) {
-            ConfigDialogRow(
-                title = stringResource(R.string.detail_cover_width),
-                value = stringResource(R.string.detail_cover_width_value, template.coverWidth),
-                onClick = { fontPicker = FontPicker.COVER },
-            )
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.detail_tint_cover), Modifier.weight(1f))
                 Switch(checked = template.tintCover, onCheckedChange = { checked ->
@@ -202,11 +226,51 @@ fun DetailPageEditDialog(
             val format = stringResource(R.string.detail_cover_width_value)
             ConfigSliderDialog(
                 title = stringResource(R.string.detail_cover_width),
-                value = template.coverWidth,
+                value = if (template.type == DetailTemplateType.MD3) template.coverWidth else template.classicCoverWidth ?: 110,
                 range = 72..160,
                 valueText = { String.format(Locale.ROOT, format, it) },
                 onConfirm = { width ->
-                    callbacks.onDraftChange { it.copy(coverWidth = width) }
+                    callbacks.onDraftChange {
+                        if (it.type == DetailTemplateType.MD3) it.copy(coverWidth = width)
+                        else it.copy(classicCoverWidth = width.takeUnless { value -> value == 110 })
+                    }
+                    fontPicker = null
+                },
+                onDismissRequest = { fontPicker = null },
+            )
+        }
+        FontPicker.SIDE, FontPicker.SECTION, FontPicker.INTRO_GAP -> {
+            val picker = fontPicker
+            val title = stringResource(when (picker) {
+                FontPicker.SIDE -> R.string.detail_layout_horizontal_padding
+                FontPicker.SECTION -> R.string.detail_layout_section_spacing
+                else -> R.string.detail_layout_intro_spacing
+            })
+            val current = when (picker) {
+                FontPicker.SIDE -> template.horizontalPadding ?: -1
+                FontPicker.SECTION -> template.sectionSpacing
+                else -> template.introLineSpacing
+            }
+            val range = when (picker) {
+                FontPicker.SIDE -> -1..48
+                FontPicker.SECTION -> 0..32
+                else -> 0..24
+            }
+            val format = stringResource(R.string.detail_layout_spacing_value)
+            val default = stringResource(R.string.detail_layout_follow_default)
+            ConfigSliderDialog(
+                title = title,
+                value = current,
+                range = range,
+                valueText = { if (it < 0) default else String.format(Locale.ROOT, format, it) },
+                onConfirm = { value ->
+                    callbacks.onDraftChange {
+                        when (picker) {
+                            FontPicker.SIDE -> it.copy(horizontalPadding = value.takeIf { side -> side >= 0 })
+                            FontPicker.SECTION -> it.copy(sectionSpacing = value)
+                            else -> it.copy(introLineSpacing = value)
+                        }
+                    }
                     fontPicker = null
                 },
                 onDismissRequest = { fontPicker = null },

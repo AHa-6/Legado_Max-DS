@@ -64,6 +64,7 @@ import io.legado.app.help.book.BookTagHelper
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.DetailPageTemplate
+import io.legado.app.help.config.DetailTemplatePreview
 import io.legado.app.help.config.DetailPageTemplateConfig
 import io.legado.app.help.config.DetailSectionKey
 import io.legado.app.help.config.DetailTemplateType
@@ -177,6 +178,7 @@ class BookInfoActivity :
 
     companion object {
         const val EXTRA_PREVIEW_TEMPLATE_ID = "previewDetailTemplateId"
+        const val EXTRA_PREVIEW_DRAFT_KEY = "previewDetailDraftKey"
 
         /**
          * 详情页堆叠深度上限：内部跳转（作者其他作品、底部弹窗查看详情）超过该层数时，
@@ -334,7 +336,8 @@ class BookInfoActivity :
     private val composeState = BookInfoComposeState()
 
     private val previewId by lazy { intent.getStringExtra(EXTRA_PREVIEW_TEMPLATE_ID) }
-    private val isPreview get() = previewId != null
+    private val previewKey by lazy { intent.getStringExtra(EXTRA_PREVIEW_DRAFT_KEY) }
+    private val isPreview get() = previewId != null || previewKey != null
     private var templateJob: Job? = null
     private var appliedTemplate: DetailPageTemplate? = null
     private var menuRequested by mutableStateOf(false)
@@ -408,9 +411,13 @@ class BookInfoActivity :
         templateJob = lifecycleScope.launch {
             val selected = withContext(IO) {
                 val id = previewId
-                if (id == null) DetailPageTemplateConfig.activeTemplate()
-                else DetailPageTemplateConfig.getTemplateById(id)
+                when {
+                    previewKey != null -> DetailTemplatePreview.get(requireNotNull(previewKey))
+                    id != null -> DetailPageTemplateConfig.getTemplateById(id)
+                    else -> DetailPageTemplateConfig.activeTemplate()
+                }
             }
+            if (selected == null && previewKey != null) toastOnUi(R.string.detail_draft_preview_missing)
             displayTemplate(selected ?: classicTemplate(getString(R.string.detail_template_max)))
         }
     }
@@ -500,6 +507,11 @@ class BookInfoActivity :
         introWebJob?.cancel()
         glideImageGetter?.clear()
         glideImageGetter = null
+        // 作者作品的边距不能依赖简介是否显示。
+        if (template.type != DetailTemplateType.HTML) {
+            val side = (template.horizontalPadding ?: 8).dpToPx()
+            authorWorksView.setPadding(side, authorWorksView.paddingTop, side, authorWorksView.paddingBottom)
+        }
         if (template.type == DetailTemplateType.HTML || !template.isSectionVisible(DetailSectionKey.INTRO)) {
             destroyWeb()
             return
@@ -510,7 +522,20 @@ class BookInfoActivity :
         } else {
             showBookIntro(book)
         }
-        if (initIntroView) introTextView.textSize = template.introFontSize.toFloat()
+        if (initIntroView) {
+            introTextView.textSize = template.introFontSize.toFloat()
+            val rawIntro = book.getDisplayIntro().orEmpty()
+            val plainIntro = isPreview || (!rawIntro.startsWith("<usehtml>") &&
+                !rawIntro.startsWith("<md>") && !rawIntro.startsWith("<useweb>"))
+            // view_book_intro 的原行距为 0 / 1；切到富文本时恢复，不覆盖网页内部样式。
+            introTextView.setLineSpacing(
+                if (plainIntro) template.introLineSpacing.dpToPx().toFloat() else 0f, 1f,
+            )
+            introTextView.setPaddingRelative(
+                if (template.horizontalPadding == null) 8.dpToPx() else 0,
+                introTextView.paddingTop, 0, introTextView.paddingBottom,
+            )
+        }
     }
 
     /**
@@ -633,7 +658,7 @@ class BookInfoActivity :
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (isPreview || intent.hasExtra(EXTRA_PREVIEW_TEMPLATE_ID)) return
+        if (isPreview || intent.hasExtra(EXTRA_PREVIEW_TEMPLATE_ID) || intent.hasExtra(EXTRA_PREVIEW_DRAFT_KEY)) return
         setIntent(intent)
         viewModel.initData(intent)
     }
@@ -2027,6 +2052,7 @@ class BookInfoActivity :
     override fun onDestroy() {
         unregister(this)
         templateJob?.cancel()
+        if (isFinishing) previewKey?.let(DetailTemplatePreview::remove)
         introWebJob?.cancel()
         readRecordJob?.cancel()
         destroyWeb()

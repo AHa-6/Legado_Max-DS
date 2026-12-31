@@ -23,6 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -56,7 +57,8 @@ fun BookInfoActions(
     if (buttons.isEmpty()) return
     Row(
         modifier = modifier.fillMaxWidth().padding(
-            horizontal = AppDimens.screenPadding, vertical = AppDimens.bookInfoSectionSpacing),
+            horizontal = template.horizontalPadding?.dp ?: AppDimens.screenPadding,
+            vertical = AppDimens.bookInfoSectionSpacing),
         horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSectionSpacing),
     ) {
         buttons.forEach { button ->

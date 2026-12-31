@@ -25,6 +25,7 @@ import io.legado.app.help.config.DetailPageTemplate
 import io.legado.app.help.config.DetailSectionKey
 import io.legado.app.help.config.visibleKeys
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.dp
 import io.legado.app.help.config.isSectionVisible
 import io.legado.app.ui.theme.AppDimens
 import io.legado.app.utils.formatReadDuration
@@ -40,7 +41,8 @@ fun BookInfoSummary(
 ) {
     Column(
         modifier = modifier.fillMaxWidth().padding(
-            start = AppDimens.screenPadding, end = AppDimens.screenPadding,
+            start = template.horizontalPadding?.dp ?: AppDimens.screenPadding,
+            end = template.horizontalPadding?.dp ?: AppDimens.screenPadding,
             top = AppDimens.bookInfoSectionSpacing, bottom = AppDimens.screenPadding),
         verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
     ) {

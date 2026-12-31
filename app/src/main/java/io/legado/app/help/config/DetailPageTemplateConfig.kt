@@ -57,6 +57,11 @@ data class DetailPageTemplate(
     val introFontSize: Int = 14,
     val coverWidth: Int = 112,
     val tintCover: Boolean = true,
+    // null 保留原布局的尺寸；经典不复用 MD3 的 112dp 默认值。
+    val classicCoverWidth: Int? = null,
+    val horizontalPadding: Int? = null,
+    val sectionSpacing: Int = 0,
+    val introLineSpacing: Int = 0,
     val html: String = "",
     val assetPath: String = "",
 ) {
@@ -111,6 +116,10 @@ fun DetailPageTemplate.normalized(): DetailPageTemplate {
         infoFontSize = infoFontSize.coerceIn(11, 30),
         introFontSize = introFontSize.coerceIn(11, 30),
         coverWidth = coverWidth.coerceIn(72, 160),
+        classicCoverWidth = classicCoverWidth?.coerceIn(72, 160)?.takeUnless { it == 110 },
+        horizontalPadding = horizontalPadding?.coerceIn(0, 48),
+        sectionSpacing = sectionSpacing.coerceIn(0, 32),
+        introLineSpacing = introLineSpacing.coerceIn(0, 24),
     )
 }
 
@@ -122,6 +131,12 @@ fun DetailPageTemplate.normalized(): DetailPageTemplate {
  */
 fun DetailPageTemplate.isHtmlContentBlank(): Boolean =
     type == DetailTemplateType.HTML && html.isBlank() && assetPath.isBlank()
+
+/** 编辑起点已变化；异常不携带模板名或 HTML。 */
+internal class DetailTemplateEditConflict : IllegalStateException("Detail template changed")
+
+/** 名称冲突单独通知界面，不把模板内容带进异常。 */
+internal class DetailTemplateNameTaken : IllegalArgumentException("Detail template name taken")
 
 /**
  * 详情页模板配置管理类。
@@ -174,6 +189,56 @@ object DetailPageTemplateConfig {
                 activeId = if (removed.any { it.id == activeId }) BUILTIN_DEFAULT_ID else activeId,
                 deletedBuiltinHtmlIds = deletedBuiltinHtmlIds + removed.filter { it.builtin }.map { it.id },
             )
+        }
+
+        /** 原子比较编辑起点；同一固定 id 的相同保存可安全重试，不会重复新建。 */
+        fun withEdited(template: DetailPageTemplate, expected: DetailPageTemplate?): Loaded {
+            val saved = template.normalized().copy(name = template.name.trim())
+            require(saved.id.startsWith("u") && !saved.builtin && saved.assetPath.isEmpty())
+            require(saved.name.isNotBlank() && !saved.isHtmlContentBlank())
+            require(expected == null || expected.id == saved.id)
+            val current = templates.firstOrNull { it.id == saved.id }
+            if (current == saved) return this
+            if (current != expected || current?.builtin == true ||
+                expected != null && expected.type != saved.type
+            ) throw DetailTemplateEditConflict()
+            if (templates.any { it.id != saved.id && it.name == saved.name }) {
+                throw DetailTemplateNameTaken()
+            }
+            val updated = templates.toMutableList()
+            val index = updated.indexOfFirst { it.id == saved.id }
+            if (index < 0) updated.add(saved) else updated[index] = saved
+            return copy(templates = updated)
+        }
+
+        /** 只恢复当前版本实际携带、明确选中且已有删除记录的内置 HTML。 */
+        fun withRestoredBuiltins(ids: Set<String>, available: List<DetailPageTemplate>): Loaded {
+            val restoring = available.filter {
+                it.builtin && it.type == DetailTemplateType.HTML &&
+                    it.id in ids && it.id in deletedBuiltinHtmlIds
+            }
+            if (restoring.isEmpty()) return this
+            val restoredIds = restoring.mapTo(hashSetOf()) { it.id }
+            val presentIds = templates.mapTo(hashSetOf()) { it.id } + restoredIds
+            val availableIds = available.mapTo(hashSetOf()) { it.id }
+            return copy(
+                templates = available.filter { it.id in presentIds } +
+                    templates.filter { it.id !in availableIds },
+                deletedBuiltinHtmlIds = deletedBuiltinHtmlIds - restoredIds,
+            )
+        }
+
+        /** 单模板导入始终追加用户副本，不改变激活项、删除记录或已有模板。 */
+        fun withImported(template: DetailPageTemplate, id: String): Loaded {
+            require(id.startsWith("u") && templates.none { it.id == id })
+            require(!template.builtin && template.assetPath.isEmpty())
+            require(template.name.isNotBlank() && !template.isHtmlContentBlank())
+            val baseName = template.name.trim()
+            val names = templates.mapTo(hashSetOf()) { it.name }
+            var name = baseName
+            var suffix = 0
+            while (name in names) name = "${baseName}_${++suffix}"
+            return copy(templates = templates + template.normalized().copy(id = id, name = name))
         }
 
         /**
@@ -333,6 +398,41 @@ object DetailPageTemplateConfig {
         if (notify) notifyChanged()
     }
 
+    /** 编辑器专用保存：锁内重读真实配置后检查起点，不能用旧缓存覆盖恢复/其他编辑。 */
+    internal fun saveEdited(template: DetailPageTemplate, expected: DetailPageTemplate?) {
+        val notify = synchronized(lock) {
+            val state = storedForBackup() ?: Loaded(builtinTemplates(), BUILTIN_DEFAULT_ID)
+            val next = state.withEdited(template, expected)
+            if (next == state) {
+                cache = state
+                return
+            }
+            persist(next)
+            state.activeId == template.id
+        }
+        if (notify) notifyChanged()
+    }
+
+    /** 只读列出可恢复的风格，不创建缺失资源的占位模板。调用方在 IO 线程执行。 */
+    internal fun deletedBuiltinHtmlTemplates(): List<DetailPageTemplate> = synchronized(lock) {
+        val state = storedForBackup() ?: return emptyList()
+        availableBuiltins().filter { it.type == DetailTemplateType.HTML && it.id in state.deletedBuiltinHtmlIds }
+    }
+
+    /** 恢复单项不切换激活模板，不清空其他删除记录和用户模板。 */
+    internal fun restoreBuiltinHtml(id: String) = synchronized(lock) {
+        val state = storedForBackup() ?: return@synchronized
+        val next = state.withRestoredBuiltins(setOf(id), availableBuiltins())
+        if (next != state) persist(next)
+    }
+
+    private fun availableBuiltins(): List<DetailPageTemplate> {
+        val files = appCtx.assets.list(HTML_ASSET_DIR).orEmpty().toSet()
+        return builtinTemplates().filter {
+            it.type != DetailTemplateType.HTML || it.assetPath.substringAfterLast('/') in files
+        }
+    }
+
     /**
      * 复制模板（内置或用户模板均可）为新的用户模板，不改变激活状态。
      *
@@ -419,6 +519,57 @@ object DetailPageTemplateConfig {
             persist(restored)
         }
         notifyChanged()
+    }
+
+    /** 单模板 JSON 不包含本机 id、激活项、删除记录或 assets 引用。 */
+    internal fun encodeSingleTemplate(template: DetailPageTemplate): String {
+        require(template.assetPath.isEmpty())
+        val portable = template.normalized().copy(name = template.name.trim(), builtin = false)
+        require(portable.name.isNotBlank() && !portable.isHtmlContentBlank())
+        return GSON.toJson(TemplateTransferDto(
+            format = "detail-page-template",
+            version = 1,
+            template = portable.toDto().copy(id = null),
+        ))
+    }
+
+    /** 严格校验可携带的单项字段；不把解析异常中的用户 HTML 传到日志或界面。 */
+    internal fun parseSingleTemplate(json: String): DetailPageTemplate = try {
+        val root = GSONStrict.fromJsonObject<JsonObject>(json).getOrThrow()
+        val transfer = GSONStrict.fromJson(root, TemplateTransferDto::class.java)
+        require(transfer.format == "detail-page-template" && transfer.version == 1)
+        val supplied = requireNotNull(transfer.template)
+        require(supplied.id == null)
+        val parsed = requireNotNull(supplied.copy(id = "u-transfer").toTemplate())
+        require(parsed.name == parsed.name.trim())
+        val checked = TemplateTransferDto("detail-page-template", 1, parsed.toDto().copy(id = null))
+        require(GSON.toJsonTree(checked) == root)
+        parsed.copy(id = "")
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        throw IllegalArgumentException("Invalid detail template file")
+    }
+
+    /** 从磁盘快照导出；内置 HTML 在 IO 线程物化成文档，不导出资源路径。 */
+    internal fun exportSingleTemplate(id: String): String {
+        val template = synchronized(lock) {
+            val state = storedForBackup() ?: Loaded(builtinTemplates(), BUILTIN_DEFAULT_ID)
+            requireNotNull(state.templates.firstOrNull { it.id == id })
+        }
+        val html = if (template.type == DetailTemplateType.HTML && template.assetPath.isNotEmpty()) {
+            readAssetHtmlSync(template.assetPath)
+        } else template.html
+        return encodeSingleTemplate(template.copy(html = html, assetPath = ""))
+    }
+
+    /** 解析成功后才锁内重读并追加；不沿用旧列表，也不应用导入模板。 */
+    internal fun importSingleTemplate(json: String) {
+        val portable = parseSingleTemplate(json)
+        synchronized(lock) {
+            val state = storedForBackup() ?: Loaded(builtinTemplates(), BUILTIN_DEFAULT_ID)
+            persist(state.withImported(portable, newId()))
+        }
     }
 
     /** 清空内存缓存（测试或外部直接改文件后使用），下次访问重新惰性加载 */
@@ -542,6 +693,17 @@ object DetailPageTemplateConfig {
         val html: String? = null,
         val coverWidth: Int? = null,
         val tintCover: Boolean? = null,
+        val classicCoverWidth: Int? = null,
+        val horizontalPadding: Int? = null,
+        val sectionSpacing: Int? = null,
+        val introLineSpacing: Int? = null,
+    )
+
+    @Keep
+    private data class TemplateTransferDto(
+        val format: String? = null,
+        val version: Int? = null,
+        val template: UserTemplateDto? = null,
     )
 
     @Keep
@@ -561,6 +723,11 @@ object DetailPageTemplateConfig {
         html = html.takeIf { it.isNotEmpty() },
         coverWidth = coverWidth,
         tintCover = tintCover,
+        classicCoverWidth = classicCoverWidth,
+        horizontalPadding = horizontalPadding,
+        // 默认参数不写新字段，使旧模板/旧备份继续通过严格等值校验。
+        sectionSpacing = sectionSpacing.takeIf { it != 0 },
+        introLineSpacing = introLineSpacing.takeIf { it != 0 },
     )
 
     /** 容错反序列化：非法 key/缺失字段逐项兜底，无法定位实体的条目直接丢弃 */
@@ -592,6 +759,10 @@ object DetailPageTemplateConfig {
             html = templateHtml,
             coverWidth = coverWidth ?: 112,
             tintCover = tintCover ?: true,
+            classicCoverWidth = classicCoverWidth,
+            horizontalPadding = horizontalPadding,
+            sectionSpacing = sectionSpacing ?: 0,
+            introLineSpacing = introLineSpacing ?: 0,
         ).normalized()
     }
 }

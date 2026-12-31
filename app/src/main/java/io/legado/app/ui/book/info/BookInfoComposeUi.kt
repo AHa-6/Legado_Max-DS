@@ -155,9 +155,10 @@ fun BookInfoHeader(
     val visible = remember(template) { template.visibleKeys() }
     Column(
         modifier = modifier.fillMaxWidth().padding(
-            start = AppDimens.screenPadding,
+            start = template.horizontalPadding?.dp ?: AppDimens.screenPadding,
             top = AppDimens.screenPadding,
-            end = AppDimens.screenPadding,
+            end = template.horizontalPadding?.dp ?: AppDimens.screenPadding,
+            bottom = template.sectionSpacing.dp,
         ),
     ) {
         Row(

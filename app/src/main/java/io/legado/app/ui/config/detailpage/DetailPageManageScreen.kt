@@ -40,6 +40,8 @@ import io.legado.app.help.config.DetailTemplateType
 import io.legado.app.help.config.visibleKeys
 import io.legado.app.ui.book.info.BookInfoActivity
 import io.legado.app.ui.config.detailpage.components.DetailPageEditCallbacks
+import io.legado.app.ui.config.detailpage.components.DetailBuiltinRestoreDialog
+import io.legado.app.ui.config.detailpage.components.DetailTemplateGuardDialog
 import io.legado.app.ui.config.detailpage.components.DetailPageEditDialog
 import io.legado.app.ui.config.widget.ConfigActionButton
 import io.legado.app.ui.config.widget.ConfigActionIconMenu
@@ -64,6 +66,8 @@ data class DetailPageManageActions(
     val onToast: (Int) -> Unit = {},
     val onToastMsg: (String) -> Unit = {},
     val onHelp: () -> Unit = {},
+    val onPickImportFile: () -> Unit = {},
+    val onExportFile: (java.io.File) -> Unit = {},
 )
 
 /**
@@ -75,15 +79,18 @@ data class DetailPageManageActions(
  * 卡片上直接「应用」并实时生效。内置模板不可直接编辑，可「复制」为用户模板后编辑。
  */
 @Composable
-fun DetailPageManageScreen(
+internal fun DetailPageManageScreen(
     viewModel: DetailPageManageViewModel,
+    editor: DetailTemplateEditViewModel,
     actions: DetailPageManageActions,
     modifier: Modifier = Modifier,
 ) {
     val state = rememberConfigManageState()
     val items by viewModel.items.collectAsStateWithLifecycle()
     val activeId by viewModel.activeId.collectAsStateWithLifecycle()
-    val draft by viewModel.draft.collectAsStateWithLifecycle()
+    val editState by editor.uiState.collectAsStateWithLifecycle()
+    val restoreState by viewModel.restoreState.collectAsStateWithLifecycle()
+    val transferBusy by viewModel.transferBusy.collectAsStateWithLifecycle()
     val lifecycleOwner = LocalLifecycleOwner.current
     val context = LocalContext.current
     var pendingDelete by remember { mutableStateOf<List<DetailPageTemplate>>(emptyList()) }
@@ -120,6 +127,7 @@ fun DetailPageManageScreen(
                     is DetailPageEvent.Toast -> actions.onToast(event.resId)
                     is DetailPageEvent.ToastMsg -> actions.onToastMsg(event.msg)
                     is DetailPageEvent.ExitMultiSelect -> state.exitMultiSelect()
+                    is DetailPageEvent.ExportFile -> actions.onExportFile(event.file)
                 }
             }
         }
@@ -139,6 +147,17 @@ fun DetailPageManageScreen(
                 icon = Icons.Default.MoreVert,
                 contentDescription = stringResource(R.string.more),
                 items = listOf(
+                    ConfigMenuItem(
+                        text = stringResource(R.string.detail_template_import_file),
+                        onClick = {
+                            if (transferBusy) actions.onToast(R.string.detail_template_transfer_busy)
+                            else actions.onPickImportFile()
+                        },
+                    ),
+                    ConfigMenuItem(
+                        text = stringResource(R.string.detail_builtin_restore),
+                        onClick = viewModel::showBuiltinRestore,
+                    ),
                     ConfigMenuItem(
                         text = stringResource(R.string.help),
                         onClick = actions.onHelp,
@@ -175,25 +194,41 @@ fun DetailPageManageScreen(
                 if (template.type == DetailTemplateType.HTML) {
                     openHtmlEditor(templateId = template.id)
                 } else {
-                    viewModel.startEdit(template)
+                    editor.openNative(template, creating = false)
                 }
             },
             onDuplicate = { pendingDuplicate = it },
+            onExport = {
+                if (transferBusy) actions.onToast(R.string.detail_template_transfer_busy)
+                else viewModel.exportTemplate(it.id)
+            },
             onDelete = { pendingDelete = listOf(it) },
             onLongClick = { state.enterMultiSelect(it.id) },
             onToggleSelect = { state.toggleSelection(it.id) },
         )
     }
 
-    draft?.let { template ->
-        DetailPageEditDialog(
-            template = template,
-            isEdit = viewModel.isEditingExisting,
-            callbacks = DetailPageEditCallbacks(
-                onDraftChange = viewModel::updateDraft,
-                onSave = viewModel::saveDraft,
-                onDismiss = viewModel::clearDraft,
-            ),
+    if (editState.dialog != DetailTemplateDialog.RECOVERY) {
+        editState.draft?.let { draft ->
+            DetailPageEditDialog(
+                template = draft.value,
+                isEdit = draft.expected != null,
+                busy = editState.busy,
+                callbacks = DetailPageEditCallbacks(
+                    onDraftChange = editor::updateDraft,
+                    onSave = editor::save,
+                    onPreview = editor::preview,
+                    onDismiss = editor::requestClose,
+                ),
+            )
+        }
+    }
+    DetailTemplateGuardDialog(state = editState, onChoice = editor::choose)
+    if (restoreState.visible) {
+        DetailBuiltinRestoreDialog(
+            state = restoreState,
+            onRestore = viewModel::restoreBuiltin,
+            onDismiss = viewModel::dismissBuiltinRestore,
         )
     }
 
@@ -209,7 +244,7 @@ fun DetailPageManageScreen(
                     base.type == DetailTemplateType.HTML ->
                         openHtmlEditor(sourceId = base.id)
                     // 以组件模板为底稿 → 沿用原有的 section/字号编辑对话框
-                    else -> viewModel.startCreate(base)
+                    else -> editor.openNative(base, creating = true)
                 }
             },
             onDismissRequest = { showBaseChoice = false },
@@ -255,6 +290,7 @@ private fun TemplateList(
     onPreview: (DetailPageTemplate) -> Unit,
     onEdit: (DetailPageTemplate) -> Unit,
     onDuplicate: (DetailPageTemplate) -> Unit,
+    onExport: (DetailPageTemplate) -> Unit,
     onDelete: (DetailPageTemplate) -> Unit,
     onLongClick: (DetailPageTemplate) -> Unit,
     onToggleSelect: (DetailPageTemplate) -> Unit,
@@ -275,6 +311,7 @@ private fun TemplateList(
                 onPreview = { onPreview(item) },
                 onEdit = { onEdit(item) },
                 onDuplicate = { onDuplicate(item) },
+                onExport = { onExport(item) },
                 onDelete = { onDelete(item) },
                 onLongClick = { onLongClick(item) },
                 onToggleSelect = { onToggleSelect(item) },
@@ -296,6 +333,7 @@ private fun TemplateCard(
     onPreview: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
+    onExport: () -> Unit,
     onDelete: () -> Unit,
     onLongClick: () -> Unit,
     onToggleSelect: () -> Unit,
@@ -350,6 +388,7 @@ private fun TemplateCard(
                         add(ConfigMenuItem(stringResource(R.string.edit), onEdit))
                     }
                     add(ConfigMenuItem(stringResource(R.string.copy), onDuplicate))
+                    add(ConfigMenuItem(stringResource(R.string.detail_template_export_file), onExport))
                     if (template.canDelete && (isBuiltin || !isCurrent)) {
                         add(ConfigMenuItem(stringResource(R.string.delete), onDelete))
                     }

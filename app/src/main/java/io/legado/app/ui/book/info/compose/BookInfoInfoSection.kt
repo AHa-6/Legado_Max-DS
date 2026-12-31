@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -39,6 +40,7 @@ import io.legado.app.utils.formatReadDuration
 import io.legado.app.R
 import io.legado.app.ui.book.info.BookInfoUiState
 import io.legado.app.help.config.DetailSectionKey
+import io.legado.app.help.config.DetailPageTemplate
 import io.legado.app.ui.widget.LabelsBar
 
 /**
@@ -54,6 +56,7 @@ import io.legado.app.ui.widget.LabelsBar
 @Composable
 internal fun DetailInfoBlock(
     keys: List<DetailSectionKey>,
+    template: DetailPageTemplate,
     spec: BookInfoLayoutSpec,
     state: BookInfoUiState,
     actions: BookInfoActions,
@@ -63,7 +66,9 @@ internal fun DetailInfoBlock(
         modifier = modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.background)
-            .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+            .padding(start = template.horizontalPadding?.dp ?: 8.dp,
+                end = template.horizontalPadding?.dp ?: 8.dp, bottom = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(template.sectionSpacing.dp),
     ) {
         val nameKeys = keys.takeWhile { it == DetailSectionKey.NAME || it == DetailSectionKey.KINDS }
         val lineKeys = keys.drop(nameKeys.size)
@@ -72,7 +77,9 @@ internal fun DetailInfoBlock(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 3.dp),
+                    .padding(start = if (template.horizontalPadding == null) 10.dp else 0.dp,
+                        end = if (template.horizontalPadding == null) 10.dp else 0.dp,
+                        top = 8.dp, bottom = 3.dp),
             ) {
                 nameKeys.forEach { key ->
                     when (key) {
@@ -99,7 +106,8 @@ internal fun DetailInfoBlock(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                    .padding(start = if (template.horizontalPadding == null) 8.dp else 0.dp,
+                        end = if (template.horizontalPadding == null) 8.dp else 0.dp, bottom = 8.dp),
             ) {
                 lineKeys.forEach { key -> DetailInfoLineRow(key, spec, state, actions) }
             }

@@ -3,6 +3,7 @@ package io.legado.app.ui.book.info.compose
 import android.content.res.Configuration
 import android.view.View
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -142,9 +143,11 @@ private fun BookInfoScreenPortrait(
                     val bodyKeys = if (headerFirst) visibleKeys.drop(1) else visibleKeys
                     if (headerFirst) {
                         BookInfoHeaderSection(
+                            spec = spec,
                             state = state,
                             onCoverClick = actions.onCoverClick,
                             onCoverLongClick = actions.onCoverLongClick,
+                            modifier = Modifier.padding(bottom = template.sectionSpacing.dp),
                         )
                     }
                     val bodyGroups = remember(template) { groupBodySections(bodyKeys) }
@@ -154,27 +157,30 @@ private fun BookInfoScreenPortrait(
                             .background(MaterialTheme.colorScheme.background)
                             .heightIn(
                                 min = if (headerFirst) {
-                                    (scrollAreaHeight - BookInfoHeaderTotalHeight)
+                                    (scrollAreaHeight - bookInfoHeaderHeight(spec) - template.sectionSpacing.dp)
                                         .coerceAtLeast(0.dp)
                                 } else {
                                     scrollAreaHeight
                                 },
                             ),
+                        verticalArrangement = Arrangement.spacedBy(template.sectionSpacing.dp),
                     ) {
                         bodyGroups.forEach { group ->
                             when (group) {
                                 DetailBodyGroup.Cover -> BookInfoHeaderSection(
+                                    spec = spec,
                                     state = state,
                                     onCoverClick = actions.onCoverClick,
                                     onCoverLongClick = actions.onCoverLongClick,
                                 )
                                 is DetailBodyGroup.Info -> DetailInfoBlock(
                                     keys = group.keys,
+                                    template = template,
                                     spec = spec,
                                     state = state,
                                     actions = actions,
                                 )
-                                DetailBodyGroup.Intro -> BookInfoHostedView(introView, Modifier.padding(horizontal = 8.dp))
+                                DetailBodyGroup.Intro -> BookInfoHostedView(introView, Modifier.padding(horizontal = template.horizontalPadding?.dp ?: 8.dp))
                                 DetailBodyGroup.AuthorWorks -> if (state.showAuthorOtherWorks) {
                                     BookInfoHostedView(authorWorksView)
                                 }
@@ -242,7 +248,9 @@ private fun BookInfoScreenLandscape(
                 .weight(1f)
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState())
-                .padding(start = 8.dp, top = 8.dp, end = 8.dp),
+                .padding(start = template.horizontalPadding?.dp ?: 8.dp, top = 8.dp,
+                    end = template.horizontalPadding?.dp ?: 8.dp),
+            verticalArrangement = Arrangement.spacedBy(template.sectionSpacing.dp),
         ) {
             // 封面卡片（居中，底边距 8dp）；横屏下封面固定在左栏顶部
             if (template.isSectionVisible(DetailSectionKey.COVER)) {
@@ -260,7 +268,10 @@ private fun BookInfoScreenLandscape(
                     )
                 }
             }
-            Column(Modifier.fillMaxWidth().padding(8.dp)) {
+            Column(Modifier.fillMaxWidth().padding(
+                horizontal = if (template.horizontalPadding == null) 8.dp else 0.dp,
+                vertical = 8.dp,
+            )) {
                 visibleKeys.forEach { key ->
                     when (key) {
                         in infoBlockKeys -> DetailInfoLineRow(key, spec, state, actions)
@@ -290,7 +301,7 @@ private fun BookInfoScreenLandscape(
                     .verticalScroll(rememberScrollState()),
             ) {
                 if (template.isSectionVisible(DetailSectionKey.INTRO)) {
-                    BookInfoHostedView(introView, Modifier.padding(horizontal = 8.dp))
+                    BookInfoHostedView(introView, Modifier.padding(horizontal = template.horizontalPadding?.dp ?: 8.dp))
                 }
             }
             BookInfoBottomBar(state = state, actions = actions)

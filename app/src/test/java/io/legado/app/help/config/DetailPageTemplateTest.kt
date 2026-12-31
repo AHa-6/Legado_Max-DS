@@ -178,4 +178,73 @@ class DetailPageTemplateTest {
             assertTrue(error is IllegalArgumentException)
         }
     }
+
+    @Test
+    fun `旧草稿遇到修改或删除必须拒绝而相同保存可以重试`() {
+        val native = DetailPageTemplateConfig.builtinComposeTemplates("经典", "MD3版")
+        val base = native.first().copy(id = "u-edit", name = "原稿", builtin = false)
+        val draft = base.copy(nameFontSize = 21)
+        val state = Loaded(native + base, native.first().id)
+        val saved = state.withEdited(draft, base)
+        assertEquals(draft, saved.templates.last())
+        assertEquals(saved, saved.withEdited(draft, base))
+        listOf(state.copy(templates = native + base.copy(infoFontSize = 20)), state.copy(templates = native)).forEach {
+            assertTrue(runCatching { it.withEdited(draft, base) }.exceptionOrNull() is DetailTemplateEditConflict)
+        }
+        assertEquals(state.activeId, saved.activeId)
+        assertEquals(state, state.withEdited(base, base))
+    }
+
+    @Test
+    fun `新建保存使用固定ID防止回执丢失后重复创建且不覆盖同ID新内容`() {
+        val native = DetailPageTemplateConfig.builtinComposeTemplates("经典", "MD3版")
+        val draft = native.first().copy(id = "u-new", name = "新稿", builtin = false)
+        val state = Loaded(native, native.first().id)
+        val saved = state.withEdited(draft, null)
+        assertEquals(saved, saved.withEdited(draft, null))
+        assertTrue(runCatching { saved.withEdited(draft.copy(infoFontSize = 20), null) }.exceptionOrNull() is DetailTemplateEditConflict)
+        assertEquals(1, saved.templates.count { it.id == draft.id })
+    }
+
+    @Test
+    fun `恢复风格只取当前携带且已删除的选中项不重置用户模板和激活`() {
+        val native = DetailPageTemplateConfig.builtinComposeTemplates("经典", "MD3版")
+        val anime = DetailPageTemplate(id = "builtin_html_anime", name = "动漫", builtin = true, type = DetailTemplateType.HTML)
+        val neon = anime.copy(id = "builtin_html_neon", name = "霓虹")
+        val custom = native.last().copy(id = "u-custom", name = "自定义", builtin = false)
+        val state = Loaded(native + custom, custom.id, setOf(anime.id, neon.id))
+        val restored = state.withRestoredBuiltins(setOf(anime.id, neon.id, custom.id), native + anime)
+        assertEquals(native + anime + custom, restored.templates)
+        assertEquals(setOf(neon.id), restored.deletedBuiltinHtmlIds)
+        assertEquals(custom.id, restored.activeId)
+        assertEquals(restored, restored.withRestoredBuiltins(setOf(anime.id), native + anime))
+    }
+
+    @Test
+    fun `新增排版默认字段不改变旧模板备份而显式参数可往返`() {
+        val native = DetailPageTemplateConfig.builtinComposeTemplates("经典", "MD3版")
+        val user = native.first().copy(id = "u-old", name = "旧模板", builtin = false)
+        val old = Loaded(native + user, user.id)
+        val json = DetailPageTemplateConfig.encodeBackup(old)
+        listOf("classicCoverWidth", "horizontalPadding", "sectionSpacing", "introLineSpacing").forEach {
+            assertFalse(json.contains(it))
+        }
+        assertEquals(old, DetailPageTemplateConfig.parseBackup(json, native))
+        val changed = user.copy(classicCoverWidth = 100, horizontalPadding = 0,
+            sectionSpacing = 7, introLineSpacing = 5)
+        val state = Loaded(native + changed, changed.id)
+        assertEquals(state, DetailPageTemplateConfig.parseBackup(DetailPageTemplateConfig.encodeBackup(state), native))
+    }
+
+    @Test
+    fun `原生排版参数归一化且默认封面宽度保留独立基线`() {
+        val template = DetailPageTemplate(classicCoverWidth = 999, horizontalPadding = -5,
+            sectionSpacing = 99, introLineSpacing = -1).normalized()
+        assertEquals(160, template.classicCoverWidth)
+        assertEquals(0, template.horizontalPadding)
+        assertEquals(32, template.sectionSpacing)
+        assertEquals(0, template.introLineSpacing)
+        assertEquals(template, template.normalized())
+        org.junit.Assert.assertNull(DetailPageTemplate(classicCoverWidth = 110).normalized().classicCoverWidth)
+    }
 }

@@ -45,7 +45,7 @@ private const val LANDSCAPE_INFO_BASELINE = 14f
 private const val LANDSCAPE_ICON_BASELINE = 20f
 
 /**
- * 与原竖屏布局完全一致的默认规格。头部封面区固定使用（封面尺寸不随模板定制），
+ * 与原竖屏布局完全一致的默认规格，供无定制时取基线。
  * 头部之外的文字规格一律经 [bookInfoPortraitSpec] / [bookInfoLandscapeSpec] 从模板推导。
  */
 internal fun defaultPortraitSpec(): BookInfoLayoutSpec = BookInfoLayoutSpec(
@@ -77,7 +77,7 @@ internal fun bookInfoPortraitSpec(template: DetailPageTemplate): BookInfoLayoutS
         nameTextSize = template.nameFontSize.sp,
         nameBottomPadding = 6.dp * nameScale,
         kindsBottomPadding = 6.dp * infoScale,
-        coverWidth = 110.dp,
+        coverWidth = (template.classicCoverWidth ?: 110).dp,
         coverBottomPadding = 0.dp,
         iconSize = (PORTRAIT_ICON_BASELINE * infoScale).sp,
         iconEndPadding = 2.sp * infoScale,
@@ -101,7 +101,7 @@ internal fun bookInfoLandscapeSpec(template: DetailPageTemplate): BookInfoLayout
         nameTextSize = nameScale.sp,
         nameBottomPadding = 12.dp,
         kindsBottomPadding = 12.dp,
-        coverWidth = 165.dp,
+        coverWidth = ((template.classicCoverWidth ?: 110) * 1.5f).dp,
         coverBottomPadding = 8.dp,
         iconSize = iconScale.sp,
         iconEndPadding = 0.sp,
