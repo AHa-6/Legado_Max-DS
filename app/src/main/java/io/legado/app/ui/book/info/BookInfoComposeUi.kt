@@ -46,6 +46,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.legado.app.R
 import io.legado.app.help.config.AppConfig
+import io.legado.app.help.config.DetailPageTemplate
+import io.legado.app.help.config.DetailSectionKey
+import io.legado.app.help.config.visibleKeys
+import androidx.compose.ui.unit.sp
+import io.legado.app.help.config.isSectionVisible
 import io.legado.app.ui.theme.AppDimens
 import io.legado.app.ui.theme.composeActionShape
 import io.legado.app.ui.theme.composePanelShape
@@ -55,10 +60,9 @@ import io.legado.app.ui.widget.components.CoverPixelSnapshot
 
 private const val BookInfoCoverDefaultAspectRatio = 5f / 7f
 
-private fun bookInfoCoverHeightDp(aspectRatio: Float): Dp {
+private fun bookInfoCoverHeightDp(aspectRatio: Float, width: Float): Dp {
     val ratio = aspectRatio.takeIf { it.isFinite() && it > 0f }
         ?: BookInfoCoverDefaultAspectRatio
-    val width = AppDimens.bookInfoCoverWidth.value
     return (width / ratio).coerceIn(80f * width / 72f, 140f * width / 72f).dp
 }
 
@@ -67,9 +71,7 @@ private fun bookInfoCoverHeightDp(aspectRatio: Float): Dp {
 fun BookInfoHeaderWithBackdrop(
     modifier: Modifier = Modifier,
     state: BookInfoUiState,
-    showTags: Boolean = true,
-    showOrigin: Boolean = true,
-    showAuthor: Boolean = true,
+    template: DetailPageTemplate,
     followCoverColor: Boolean = true,
     onCoverClick: () -> Unit = {},
     onCoverLongClick: (() -> Unit)? = null,
@@ -84,7 +86,8 @@ fun BookInfoHeaderWithBackdrop(
     onColorSchemeChange: (ColorScheme) -> Unit = {},
 ) {
     val base = MaterialTheme.colorScheme
-    val colorEnabled = followCoverColor && !AppConfig.isEInkMode
+    val colorEnabled = followCoverColor && template.isSectionVisible(DetailSectionKey.COVER) &&
+        !AppConfig.isEInkMode
     var coverPixels by remember(state.bookUrl, state.coverPath, state.origin, colorEnabled) {
         mutableStateOf<CoverPixelSnapshot?>(null)
     }
@@ -114,9 +117,7 @@ fun BookInfoHeaderWithBackdrop(
                 )
             ),
             state = state,
-            showTags = showTags,
-            showOrigin = showOrigin,
-            showAuthor = showAuthor,
+            template = template,
             onCoverClick = onCoverClick,
             onCoverLongClick = onCoverLongClick,
             onNameClick = onNameClick,
@@ -137,9 +138,7 @@ fun BookInfoHeaderWithBackdrop(
 fun BookInfoHeader(
     modifier: Modifier = Modifier,
     state: BookInfoUiState,
-    showTags: Boolean = true,
-    showOrigin: Boolean = true,
-    showAuthor: Boolean = true,
+    template: DetailPageTemplate,
     onCoverClick: () -> Unit = {},
     onCoverLongClick: (() -> Unit)? = null,
     onNameClick: () -> Unit = {},
@@ -152,7 +151,8 @@ fun BookInfoHeader(
     onCoverPixelsChange: ((CoverPixelSnapshot?) -> Unit)? = null,
 ) {
     var coverRatio by remember(state.coverPath) { mutableStateOf(BookInfoCoverDefaultAspectRatio) }
-    val coverHeight = bookInfoCoverHeightDp(coverRatio)
+    val coverHeight = bookInfoCoverHeightDp(coverRatio, template.coverWidth.toFloat())
+    val visible = remember(template) { template.visibleKeys() }
     Column(
         modifier = modifier.fillMaxWidth().padding(
             start = AppDimens.screenPadding,
@@ -165,77 +165,98 @@ fun BookInfoHeader(
             horizontalArrangement = Arrangement.spacedBy(AppDimens.screenPadding),
             verticalAlignment = Alignment.Top,
         ) {
-            AppBookCover(
-                modifier = Modifier
-                    .width(AppDimens.bookInfoCoverWidth)
-                    .height(coverHeight)
-                    .combinedClickable(onClick = onCoverClick, onLongClick = onCoverLongClick),
-                name = state.name,
-                author = state.author,
-                coverPath = state.coverPath,
-                galleryIdentity = state.bookUrl.ifBlank { state.name },
-                contentDescription = state.name,
-                sourceOrigin = state.origin,
-                cornerRadius = AppDimens.bookCoverCornerRadius,
-                onImageAspectRatio = { coverRatio = it },
-                onCoverPixelsChange = onCoverPixelsChange,
-            )
-            val hasAuthor = showAuthor && state.author.isNotBlank()
-            val hasOrigin = showOrigin && state.originName.isNotBlank()
-            Column(modifier = Modifier.weight(1f).align(Alignment.CenterVertically)) {
-                Text(
-                    text = state.name,
-                    modifier = Modifier.bookInfoTextModifier(
-                        alignment = if (hasAuthor || hasOrigin) Alignment.BottomStart else Alignment.CenterStart,
-                        onClick = onNameClick,
-                        onLongClick = onNameLongClick,
-                    ),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+            if (DetailSectionKey.COVER in visible) {
+                AppBookCover(
+                    modifier = Modifier
+                        .width(template.coverWidth.dp)
+                        .height(coverHeight)
+                        .combinedClickable(onClick = onCoverClick, onLongClick = onCoverLongClick),
+                    name = state.name,
+                    author = state.author,
+                    coverPath = state.coverPath,
+                    galleryIdentity = state.bookUrl.ifBlank { state.name },
+                    contentDescription = state.name,
+                    sourceOrigin = state.origin,
+                    cornerRadius = AppDimens.bookCoverCornerRadius,
+                    onImageAspectRatio = { coverRatio = it },
+                    onCoverPixelsChange = onCoverPixelsChange,
                 )
-                if (hasAuthor) {
-                    Text(
-                        text = state.author,
-                        modifier = Modifier.bookInfoTextModifier(
-                            alignment = if (hasOrigin) Alignment.CenterStart else Alignment.TopStart,
-                            onClick = onAuthorClick,
-                            onLongClick = onAuthorLongClick,
-                        ),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            }
+            val lines = visible.filter {
+                when (it) {
+                    DetailSectionKey.NAME -> true
+                    DetailSectionKey.AUTHOR -> state.author.isNotBlank()
+                    DetailSectionKey.SOURCE -> state.originName.isNotBlank()
+                    else -> false
                 }
-                if (hasOrigin) {
-                    Text(
-                        text = state.originName,
-                        modifier = Modifier.bookInfoTextModifier(
-                            alignment = Alignment.TopStart,
-                            onClick = if (state.isLocal) null else onOriginClick,
-                            onClickLabel = stringResource(R.string.edit_book_source),
-                        ),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (state.isLocal) MaterialTheme.colorScheme.onSurfaceVariant
-                            else MaterialTheme.colorScheme.primary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+            }
+            Column(modifier = Modifier.weight(1f).align(Alignment.CenterVertically)) {
+                lines.forEachIndexed { index, section ->
+                    val alignment = when {
+                        lines.size == 1 -> Alignment.CenterStart
+                        index == 0 -> Alignment.BottomStart
+                        index == lines.lastIndex -> Alignment.TopStart
+                        else -> Alignment.CenterStart
+                    }
+                    when (section) {
+                        DetailSectionKey.NAME -> Text(
+                            text = state.name,
+                            modifier = Modifier.bookInfoTextModifier(alignment, onNameClick, onNameLongClick),
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontSize = template.nameFontSize.sp,
+                                lineHeight = (template.nameFontSize + 6).sp,
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        DetailSectionKey.AUTHOR -> Text(
+                            text = state.author,
+                            modifier = Modifier.bookInfoTextModifier(alignment, onAuthorClick, onAuthorLongClick),
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = template.infoFontSize.sp,
+                                lineHeight = (template.infoFontSize + 8).sp,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        DetailSectionKey.SOURCE -> Text(
+                            text = state.originName,
+                            modifier = Modifier.bookInfoTextModifier(
+                                alignment = alignment,
+                                onClick = if (state.isLocal) null else onOriginClick,
+                                onClickLabel = stringResource(R.string.edit_book_source),
+                            ),
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = (template.infoFontSize - 2).coerceAtLeast(11).sp,
+                                lineHeight = (template.infoFontSize + 4).sp,
+                            ),
+                            color = if (state.isLocal) MaterialTheme.colorScheme.onSurfaceVariant
+                                else MaterialTheme.colorScheme.primary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        else -> Unit
+                    }
                 }
             }
         }
         val groupLabel = state.groupNames?.takeIf { it.isNotBlank() }?.let {
             stringResource(R.string.group_s, it)
         }
-        // 用户自定义标签优先，同一横行保留分组与书源分类，避免额外一行把四按钮下推。
-        val labels = remember(showTags, state.tags, groupLabel, state.kinds) {
-            buildList {
-                if (showTags) addAll(state.tags.map { it to null })
-                groupLabel?.let { add(it to null) }
-                addAll(state.kinds.map { it to it })
+        // 一条横滚栏保留用户设定的相对顺序，分类仍有独立的点击和长按行为。
+        val labels = remember(visible, state.tags, groupLabel, state.kinds) {
+            buildList<Pair<String, String?>> {
+                visible.forEach { section ->
+                    when (section) {
+                        DetailSectionKey.TAGS -> addAll(state.tags.map { it to null })
+                        DetailSectionKey.GROUP -> groupLabel?.let { add(it to null) }
+                        DetailSectionKey.KINDS -> addAll(state.kinds.map { it to it })
+                        else -> Unit
+                    }
+                }
             }
         }
         if (labels.isNotEmpty()) {

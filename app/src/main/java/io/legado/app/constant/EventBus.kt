@@ -84,5 +84,10 @@ object EventBus {
 
     // ── 封面模板 ──
     const val COVER_HTML_TEMPLATE_CHANGED = "coverHtmlTemplateChanged"  // HTML封面模板变更
+
+    // ── 详情页模板 ──
+    // DetailPageTemplateConfig → BookInfoActivity；Unit 只通知重读，不传模板内容。
+    const val DETAIL_PAGE_TEMPLATE_CHANGED = "detailPageTemplateChanged"
+
     // ── 定时任务 ──
 }

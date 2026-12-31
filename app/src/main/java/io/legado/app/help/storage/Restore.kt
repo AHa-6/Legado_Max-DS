@@ -48,6 +48,7 @@ import io.legado.app.help.AppCacheManager
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ApplicationThemeManager
 import io.legado.app.help.config.BubblePackageManager
+import io.legado.app.help.config.DetailPageTemplateConfig
 import io.legado.app.help.config.NavigationBarConfig
 import io.legado.app.help.config.ShareNoteTemplateManager
 import io.legado.app.help.config.TopBarConfig
@@ -460,6 +461,12 @@ object Restore {
                 throw NoStackTraceException(errors.first())
             }
         }
+        // 即使没有手动点校验，也要在数据库和配置产生变更前检查整份模板。
+        val detailTemplates = if (plan.has(DetailPageTemplateConfig.configFileName)) {
+            val file = File(plan.dir, DetailPageTemplateConfig.configFileName)
+            require(file.isFile) { "详情页模板必须是文件" }
+            DetailPageTemplateConfig.parseBackup(file.readText())
+        } else null
         progress.completeStage()
 
         progress.beginStage(appCtx.getString(R.string.restore_progress_snapshot))
@@ -501,7 +508,7 @@ object Restore {
         progress.completeStage()
 
         progress.beginStage(appCtx.getString(R.string.restore_progress_files))
-        restoreConfigAndFiles(plan, sensitiveSnapshot, ::itemProgress)
+        restoreConfigAndFiles(plan, sensitiveSnapshot, detailTemplates, ::itemProgress)
         progress.completeStage()
 
         progress.beginStage(appCtx.getString(R.string.restore_progress_chapters))
@@ -871,11 +878,20 @@ object Restore {
     private suspend fun restoreConfigAndFiles(
         plan: RestorePlan,
         sensitiveSnapshot: RestoreSensitiveSnapshot,
+        detailTemplates: DetailPageTemplateConfig.Loaded?,
         onProgress: ((String) -> Unit)? = null,
     ) {
         val aes = BackupAES()
         fun progress(fileName: String) {
             onProgress?.invoke(BackupInfoHelper.getDisplayName(fileName))
+        }
+
+        if (detailTemplates != null && plan.has(DetailPageTemplateConfig.configFileName)) {
+            progress(DetailPageTemplateConfig.configFileName)
+            DetailPageTemplateConfig.restoreBackup(
+                detailTemplates,
+                replace = plan.shouldReplace(DetailPageTemplateConfig.configFileName),
+            )
         }
 
         // 阅读界面配置与背景图

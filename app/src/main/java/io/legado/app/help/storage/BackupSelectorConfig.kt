@@ -1,6 +1,7 @@
 package io.legado.app.help.storage
 
 import io.legado.app.data.repository.CoverGalleryRepository
+import io.legado.app.help.config.DetailPageTemplateConfig
 import io.legado.app.utils.FileUtils
 import io.legado.app.utils.GSON
 import io.legado.app.utils.fromJsonObject
@@ -67,6 +68,7 @@ object BackupSelectorConfig {
         BackupItem("readConfig", "readConfig.json", "阅读样式配置", "配置", "🎨"),
         BackupItem("readShareConfig", "readShareConfig.json", "阅读分享配置", "配置", "📤"),
         BackupItem("themeConfig", "themeConfig.json", "主题配置", "配置", "🎨"),
+        BackupItem("detailPageTemplates", DetailPageTemplateConfig.configFileName, "详情页模板", "配置", "📄"),
         BackupItem("applicationThemes", Backup.APP_THEME_DIR, "应用主题", "配置", "🎭"),
         BackupItem("topBarPackages", Backup.TOP_BAR_DIR, "顶栏配置包", "配置", "🔝"),
         BackupItem("navigationBarIcons", Backup.NAV_ICON_DIR, "底栏图标", "配置", "🧭"),

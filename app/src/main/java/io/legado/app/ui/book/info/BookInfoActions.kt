@@ -29,13 +29,22 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import io.legado.app.R
+import io.legado.app.help.config.DetailPageTemplate
+import io.legado.app.help.config.DetailSectionKey
+import io.legado.app.help.config.visibleKeys
 import io.legado.app.ui.theme.AppDimens
 import io.legado.app.ui.widget.components.card.GlassCard
+
+private val actionKeys = setOf(
+    DetailSectionKey.SHELF_ACTION, DetailSectionKey.TOC_ACTION,
+    DetailSectionKey.GROUP_ACTION, DetailSectionKey.SOURCE_ACTION,
+)
 
 /** 四格为书架、目录、分组与换源，分组长按设置标签。 */
 @Composable
 fun BookInfoActions(
     modifier: Modifier = Modifier,
+    template: DetailPageTemplate,
     inBookshelf: Boolean = false,
     onShelfClick: () -> Unit = {},
     onTocClick: () -> Unit = {},
@@ -43,22 +52,33 @@ fun BookInfoActions(
     onTagLongClick: () -> Unit = {},
     onChangeSourceClick: () -> Unit = {},
 ) {
+    val buttons = template.visibleKeys().filter { it in actionKeys }
+    if (buttons.isEmpty()) return
     Row(
         modifier = modifier.fillMaxWidth().padding(
             horizontal = AppDimens.screenPadding, vertical = AppDimens.bookInfoSectionSpacing),
         horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSectionSpacing),
     ) {
-        BookInfoActionCard(Modifier.weight(1f),
-            stringResource(if (inBookshelf) R.string.already_in_bookshelf else R.string.add_to_bookshelf),
-            if (inBookshelf) Icons.Outlined.Book else Icons.Default.BookmarkAdd,
-            onClick = onShelfClick)
-        BookInfoActionCard(Modifier.weight(1f), stringResource(R.string.view_toc),
-            Icons.AutoMirrored.Outlined.FormatListBulleted, onClick = onTocClick)
-        BookInfoActionCard(Modifier.weight(1f), stringResource(R.string.group),
-            Icons.Default.Label, onClick = onGroupClick, onLongClick = onTagLongClick,
-            onLongClickLabel = stringResource(R.string.book_tag))
-        BookInfoActionCard(Modifier.weight(1f), stringResource(R.string.change_origin),
-            Icons.Default.SwapHoriz, onClick = onChangeSourceClick)
+        buttons.forEach { button ->
+            when (button) {
+                DetailSectionKey.SHELF_ACTION -> BookInfoActionCard(
+                    Modifier.weight(1f),
+                    stringResource(if (inBookshelf) R.string.already_in_bookshelf else R.string.add_to_bookshelf),
+                    if (inBookshelf) Icons.Outlined.Book else Icons.Default.BookmarkAdd,
+                    onClick = onShelfClick)
+                DetailSectionKey.TOC_ACTION -> BookInfoActionCard(
+                    Modifier.weight(1f), stringResource(R.string.view_toc),
+                    Icons.AutoMirrored.Outlined.FormatListBulleted, onClick = onTocClick)
+                DetailSectionKey.GROUP_ACTION -> BookInfoActionCard(
+                    Modifier.weight(1f), stringResource(R.string.group),
+                    Icons.Default.Label, onClick = onGroupClick, onLongClick = onTagLongClick,
+                    onLongClickLabel = stringResource(R.string.book_tag))
+                DetailSectionKey.SOURCE_ACTION -> BookInfoActionCard(
+                    Modifier.weight(1f), stringResource(R.string.change_origin),
+                    Icons.Default.SwapHoriz, onClick = onChangeSourceClick)
+                else -> Unit
+            }
+        }
     }
 }
 

@@ -17,6 +17,7 @@ import io.legado.app.data.entities.TxtTocRule
 import io.legado.app.data.entities.readRecord.ReadRecord
 import io.legado.app.data.entities.readRecord.ReadRecordDetail
 import io.legado.app.data.entities.readRecord.ReadRecordSession
+import io.legado.app.help.config.DetailPageTemplateConfig
 import io.legado.app.ui.book.read.config.highlight.HighlightRuleStore
 import io.legado.app.utils.isJsonArray
 import kotlinx.coroutines.Dispatchers
@@ -111,6 +112,13 @@ object BackupFileValidator {
                         message = "文件不存在",
                         details = "备份文件中找不到 $fileName",
                     )
+                }
+
+                // 模板是带激活状态的对象，不能按通用数组或同名目录放行。
+                if (fileName == DetailPageTemplateConfig.configFileName) {
+                    require(file.isFile) { "详情页模板必须是文件" }
+                    DetailPageTemplateConfig.parseBackup(file.readText())
+                    return@withContext ValidationResult(fileName, ValidationState.VALID, "格式正确")
                 }
 
                 if (file.isDirectory) {

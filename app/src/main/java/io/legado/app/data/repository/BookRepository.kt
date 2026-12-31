@@ -2,12 +2,22 @@ package io.legado.app.data.repository
 
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.appDb
+import io.legado.app.data.entities.Book
+import io.legado.app.help.book.isNotShelf
+import kotlinx.coroutines.flow.first
 import io.legado.app.help.config.AppConfig
 import io.legado.app.model.BookCover
 import io.legado.app.utils.getPrefString
 import splitties.init.appCtx
 
 class BookRepository {
+
+    /** 预览只按最近阅读的书架键取一本书，不执行补封面、刷新详情或保存。 */
+    suspend fun previewBook(): Book? {
+        val dao = appDb.bookDao
+        val latest = dao.flowShelfKeys().first().firstOrNull() ?: return null
+        return dao.getBook(latest.bookUrl)?.takeUnless { it.isNotShelf }
+    }
 
     suspend fun getChapterTitle(bookName: String, bookAuthor: String, chapterIndex: Int): String? {
         val book = appDb.bookDao.getBook(bookName, bookAuthor) ?: return null

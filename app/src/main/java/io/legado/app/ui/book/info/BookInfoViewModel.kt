@@ -18,6 +18,7 @@ import io.legado.app.data.entities.Book
 import io.legado.app.data.entities.BookChapter
 import io.legado.app.data.entities.BookSource
 import io.legado.app.data.entities.SearchBook
+import io.legado.app.data.repository.BookRepository
 import io.legado.app.exception.NoBooksDirException
 import io.legado.app.exception.NoStackTraceException
 import io.legado.app.help.AppWebDav
@@ -76,6 +77,32 @@ class BookInfoViewModel(application: Application) : BaseViewModel(application) {
     val waitDialogData = MutableLiveData<Boolean>()
     val actionLive = MutableLiveData<String>()
     val tocLoading = MutableLiveData<Boolean>()
+
+    /** 模板预览绕开 upBook：即使没有目录也不发起书源请求或保存。 */
+    fun loadPreview() {
+        if (bookData.value != null) return
+        executeLazy {
+            BookRepository().previewBook()
+        }.onSuccess { preview ->
+            inBookshelf = preview != null
+            bookData.value = preview ?: sampleBook()
+        }.onError {
+            inBookshelf = false
+            bookData.value = sampleBook()
+        }.start()
+    }
+
+    private fun sampleBook() = Book(
+        bookUrl = "preview://sample-book",
+        origin = "preview://sample",
+        originName = context.getString(R.string.app_name),
+        name = context.getString(R.string.detail_preview_sample_name),
+        author = context.getString(R.string.detail_preview_sample_author),
+        intro = context.getString(R.string.detail_preview_intro),
+        durChapterTitle = context.getString(R.string.detail_template_preview),
+        latestChapterTitle = context.getString(R.string.detail_preview_sample_name),
+        totalChapterNum = 1,
+    )
 
     fun initData(intent: Intent) {
         execute {

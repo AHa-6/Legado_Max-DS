@@ -11,6 +11,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import io.legado.app.help.config.DetailPageTemplate
+import io.legado.app.help.config.DetailSectionKey
+import io.legado.app.help.config.visibleKeys
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.compose.runtime.key
 import io.legado.app.ui.theme.AppDimens
 
 /** 正文与头部共用宿主色板；成熟的 HTML、Markdown、WebView 简介仍通过 AndroidView 渲染。 */
@@ -18,6 +24,7 @@ import io.legado.app.ui.theme.AppDimens
 fun BookInfoBody(
     modifier: Modifier = Modifier,
     state: BookInfoUiState,
+    template: DetailPageTemplate,
     introView: View,
     authorWorksView: View,
     onShelfClick: () -> Unit = {},
@@ -28,22 +35,50 @@ fun BookInfoBody(
     onReadRecordClick: () -> Unit = {},
 ) {
     Column(modifier = modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
-        BookInfoActions(
-            inBookshelf = state.inBookshelf,
-            onShelfClick = onShelfClick,
-            onTocClick = onTocClick,
-            onGroupClick = onGroupClick,
-            onTagLongClick = onTagLongClick,
-            onChangeSourceClick = onChangeSourceClick,
-        )
-        BookInfoSummary(state = state, onReadRecordClick = onReadRecordClick)
-        AndroidView(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = AppDimens.bookInfoSectionSpacing),
-            factory = { introView },
-        )
-        if (state.showAuthorOtherWorks) {
-            AndroidView(modifier = Modifier.fillMaxWidth(), factory = { authorWorksView })
+        template.visibleKeys().forEach { section ->
+            key(section) {
+                when (section) {
+                    DetailSectionKey.ACTIONS -> BookInfoActions(
+                        template = template,
+                        inBookshelf = state.inBookshelf,
+                        onShelfClick = onShelfClick,
+                        onTocClick = onTocClick,
+                        onGroupClick = onGroupClick,
+                        onTagLongClick = onTagLongClick,
+                        onChangeSourceClick = onChangeSourceClick,
+                    )
+                    DetailSectionKey.SUMMARY -> BookInfoSummary(
+                        state = state,
+                        template = template,
+                        onReadRecordClick = onReadRecordClick,
+                    )
+                    DetailSectionKey.INTRO -> BookInfoHostedView(
+                        introView, Modifier.padding(horizontal = AppDimens.bookInfoSectionSpacing),
+                    )
+                    DetailSectionKey.AUTHOR_WORKS -> {
+                        if (state.showAuthorOtherWorks) BookInfoHostedView(authorWorksView)
+                        Unit
+                    }
+                    else -> Unit
+                }
+            }
         }
         Spacer(Modifier.height(AppDimens.bookInfoFabSpacer))
     }
+}
+
+/** 两套原生布局只挂载同一份简介和作者作品，切换时先解除旧容器的父子关系。 */
+@Composable
+internal fun BookInfoHostedView(view: View, modifier: Modifier = Modifier) {
+    AndroidView(
+        modifier = modifier.fillMaxWidth(),
+        factory = { context ->
+            FrameLayout(context).apply {
+                (view.parent as? ViewGroup)?.removeView(view)
+                addView(view, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+        },
+        onReset = null,
+        onRelease = { it.removeAllViews() },
+    )
 }

@@ -12,6 +12,8 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.ViewGroup
+import androidx.core.view.doOnLayout
+import io.legado.app.ui.book.info.html.BookInfoHtmlDataBuilder
 import io.legado.app.ui.widget.text.ScrollTextView
 import android.view.textclassifier.TextClassifier
 import android.webkit.WebResourceRequest
@@ -61,6 +63,16 @@ import io.legado.app.help.book.removeType
 import io.legado.app.help.book.BookTagHelper
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.LocalConfig
+import io.legado.app.help.config.DetailPageTemplate
+import io.legado.app.help.config.DetailPageTemplateConfig
+import io.legado.app.help.config.DetailSectionKey
+import io.legado.app.help.config.DetailTemplateType
+import io.legado.app.help.config.classicTemplate
+import io.legado.app.help.config.isSectionVisible
+import io.legado.app.ui.book.info.compose.BookInfoActions as PageActions
+import io.legado.app.ui.book.info.compose.BookInfoScreen
+import io.legado.app.ui.book.info.html.BookInfoHtmlPage
+import io.legado.app.ui.book.info.html.BookInfoHtmlPageHandler
 import io.legado.app.help.webView.PooledWebView
 import io.legado.app.help.webView.Scope
 import io.legado.app.help.webView.WebJsExtensions
@@ -145,6 +157,9 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import io.legado.app.ui.theme.LegadoTheme
@@ -161,6 +176,8 @@ class BookInfoActivity :
     SearchAdapter.CallBack {
 
     companion object {
+        const val EXTRA_PREVIEW_TEMPLATE_ID = "previewDetailTemplateId"
+
         /**
          * 详情页堆叠深度上限：内部跳转（作者其他作品、底部弹窗查看详情）超过该层数时，
          * 淘汰最底层（最旧）实例再入栈，形成滑动窗口，避免深度浏览时任务栈无限增长
@@ -316,14 +333,185 @@ class BookInfoActivity :
      */
     private val composeState = BookInfoComposeState()
 
-    /** 头部、正文与阅读按钮在横竖屏都使用同一套 Compose 状态与回调。 */
-    private var composeHeaderInstalled = false
+    private val previewId by lazy { intent.getStringExtra(EXTRA_PREVIEW_TEMPLATE_ID) }
+    private val isPreview get() = previewId != null
+    private var templateJob: Job? = null
+    private var appliedTemplate: DetailPageTemplate? = null
+    private var menuRequested by mutableStateOf(false)
+    // 简介和作品不在 BookInfoUiState 中；只标记需要从原有 LiveData 重新取样，不另存业务状态。
+    private var htmlRevision by mutableIntStateOf(0)
 
-    /** 正文区 ComposeView（动作区 + 信息行 + 简介 + 作者其他作品）是否已装好内容 */
-    private var composeBodyInstalled = false
+    private val pageActions by lazy {
+        if (isPreview) PageActions() else PageActions(
+            onCoverClick = ::onCoverClickAction,
+            onCoverLongClick = ::onCoverLongClickAction,
+            onNameClick = ::onBookNameClickAction,
+            onNameLongClick = ::onBookNameLongClickAction,
+            onAuthorClick = ::onAuthorClickAction,
+            onAuthorLongClick = ::onAuthorLongClickAction,
+            onOriginClick = ::onOriginClickAction,
+            onChangeSourceClick = ::onChangeSourceAction,
+            onChangeGroupClick = ::onChangeGroupAction,
+            onSetTagClick = ::onSetTagAction,
+            onOpenTocClick = ::onViewTocAction,
+            onReadRecordClick = ::onReadRecordAction,
+            onShelfClick = ::onShelfAction,
+            onReadClick = ::onReadAction,
+            onRefresh = ::refreshBook,
+            onKindClick = ::onKindClickAction,
+            onKindLongClick = { onKindLongClickAction(it); true },
+        )
+    }
 
-    /** 底部主操作条 ComposeView 是否已装好内容 */
-    private var composeActionBarInstalled = false
+    private val htmlHandler by lazy {
+        object : BookInfoHtmlPageHandler {
+            override fun startRead() = pageActions.onReadClick()
+            override fun toggleShelf() = pageActions.onShelfClick()
+            override fun changeSource() = pageActions.onChangeSourceClick()
+            override fun openToc() = pageActions.onOpenTocClick()
+            override fun changeGroup() = pageActions.onChangeGroupClick()
+            override fun setTag() {
+                if (composeState.state.showTagRow) pageActions.onSetTagClick()
+            }
+            override fun openReadRecord() {
+                if (composeState.state.showReadRecord) pageActions.onReadRecordClick()
+            }
+            override fun searchName() = pageActions.onNameClick()
+            override fun searchAuthor() = pageActions.onAuthorClick()
+            override fun changeCover() = pageActions.onCoverClick()
+            override fun showCover() = pageActions.onCoverLongClick()
+            override fun refresh() = pageActions.onRefresh()
+            override fun searchAuthorWorks() {
+                if (composeState.state.showAuthorOtherWorks) viewModel.searchAuthorOtherWorks()
+            }
+            override fun openAuthorWork(index: Int) {
+                if (!composeState.state.showAuthorOtherWorks) return
+                val work = authorOtherWorksRawBooks.getOrNull(index) ?: return
+                showBookInfo(work.name, work.author, work.bookUrl, work.origin)
+            }
+            override fun openMenu() { menuRequested = true }
+            override fun toast(msg: String) { toastOnUi(msg) }
+
+            override fun onButtonClick(name: String, click: String) {
+                // onButtonClick 最终会以书源身份执行脚本，不能把模板传入的字符串直接交给它。
+                val current = book ?: return
+                if (current.origin != viewModel.bookSource?.bookSourceUrl || !current.customIntro.isNullOrEmpty()) return
+                val intro = current.intro?.takeIf { it.startsWith("<usehtml>") } ?: return
+                val declared = BookInfoHtmlDataBuilder.declaredButton(intro, name, click) ?: return
+                viewModel.onButtonClick(this@BookInfoActivity, "info button ${declared[0]}", declared[1])
+            }
+        }
+    }
+
+    private fun loadDetailTemplate() {
+        templateJob?.cancel()
+        templateJob = lifecycleScope.launch {
+            val selected = withContext(IO) {
+                val id = previewId
+                if (id == null) DetailPageTemplateConfig.activeTemplate()
+                else DetailPageTemplateConfig.getTemplateById(id)
+            }
+            displayTemplate(selected ?: classicTemplate(getString(R.string.detail_template_max)))
+        }
+    }
+
+    /** 模板只替换展示层。切换前释放旧组合，不重走 initData 或触发新的目录请求。 */
+    private fun displayTemplate(template: DetailPageTemplate) {
+        if (isFinishing || isDestroyed || appliedTemplate == template) return
+        val previous = appliedTemplate
+        if (previous?.type == DetailTemplateType.MD3) {
+            binding.composeHeader.disposeComposition()
+            binding.composeBody.disposeComposition()
+            binding.composeActionBar.disposeComposition()
+        } else if (previous != null) {
+            binding.composeTemplate.disposeComposition()
+        }
+        appliedTemplate = template
+        val md3 = template.type == DetailTemplateType.MD3
+        val showBackdrop = template.type != DetailTemplateType.HTML &&
+            template.isSectionVisible(DetailSectionKey.COVER)
+        binding.refreshLayout.gone(!md3)
+        binding.flAction.gone(!md3)
+        binding.composeTemplate.gone(md3)
+        binding.bgBook.gone(!showBackdrop)
+        if (showBackdrop) {
+            loadBackdropCover()
+        } else {
+            Glide.with(this).clear(binding.bgBook)
+            binding.bgBook.setImageDrawable(null)
+        }
+        if (md3) {
+            installComposeHeader(template)
+            installComposeBody(template)
+            installComposeActionBar()
+        } else {
+            seedOverlayColor = 0
+            backdropDrawable?.setSeedOverlay(0)
+            installTemplatePage(template)
+        }
+        book?.let { bindTemplateIntro(template, it) }
+    }
+
+    private fun installTemplatePage(template: DetailPageTemplate) {
+        val host = binding.composeTemplate
+        host.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        host.setContent {
+            LegadoTheme {
+                val colors = MaterialTheme.colorScheme
+                SideEffect { applyDetailColorScheme(colors) }
+                val state = composeState.state
+                if (template.type == DetailTemplateType.COMPOSE) {
+                    BookInfoScreen(
+                        template = template,
+                        state = state,
+                        introView = introContainer,
+                        authorWorksView = authorWorksView,
+                        actions = pageActions,
+                    )
+                } else {
+                    val revision = htmlRevision
+                    val snapshot = remember(revision) { book?.copy() }
+                    if (snapshot != null && snapshot.bookUrl == state.bookUrl) {
+                        BookInfoHtmlPage(
+                            template = template,
+                            state = state,
+                            book = snapshot,
+                            revision = revision,
+                            works = viewModel.authorOtherWorksData.value ?: BookInfoViewModel.AuthorOtherWorksState.Idle,
+                            handler = if (isPreview) null else htmlHandler,
+                            onRenderError = {
+                                host.post {
+                                    if (!isDestroyed && !isFinishing && appliedTemplate === template) {
+                                        toastOnUi(R.string.detail_page_html_render_failed)
+                                        displayTemplate(classicTemplate(getString(R.string.detail_template_max)))
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** 不在后台重复运行隐藏的简介脚本。预览只展示纯文本，不安装带书源权限的桥。 */
+    private fun bindTemplateIntro(template: DetailPageTemplate, book: Book) {
+        introBindingId++
+        introWebJob?.cancel()
+        glideImageGetter?.clear()
+        glideImageGetter = null
+        if (template.type == DetailTemplateType.HTML || !template.isSectionVisible(DetailSectionKey.INTRO)) {
+            destroyWeb()
+            return
+        }
+        if (isPreview) {
+            if (introTextView.parent == null) introContainer.addView(introTextView)
+            introTextView.text = BookInfoHtmlDataBuilder.plainIntro(book)
+        } else {
+            showBookIntro(book)
+        }
+        if (initIntroView) introTextView.textSize = template.introFontSize.toFloat()
+    }
 
     /**
      * 正文区当前的实际底色（ARGB）。
@@ -353,21 +541,9 @@ class BookInfoActivity :
      */
     private var seedOverlayColor: Int = -1
 
-    private val imgAvailableWidth by lazy {
-        val textView = introTextView
-        textView.width - textView.paddingLeft - textView.paddingRight - 8.dpToPx() // 8是为了文字对齐额外的右边距
-    }
-    private var initGetter = false
-    private val glideImageGetter by lazy {
-        initGetter = true
-        GlideImageGetter(
-            this,
-            introTextView,
-            lifecycle,
-            imgAvailableWidth,
-            viewModel.bookSource?.bookSourceUrl,
-        )
-    }
+    // 两套布局的简介可用宽度不同，延迟到本次排版完成再交给图片加载器。
+    private var introBindingId = 0L
+    private var glideImageGetter: GlideImageGetter? = null
 
     private val textViewTagHandler by lazy {
         TextViewTagHandler(object : TextViewTagHandler.OnButtonClickListener {
@@ -423,7 +599,7 @@ class BookInfoActivity :
 
     @SuppressLint("PrivateResource")
     override fun onActivityCreated(savedInstanceState: Bundle?) {
-        register(this)
+        if (!isPreview) register(this)
         binding.titleBar.setBackgroundResource(R.color.transparent)
         binding.titleBar.refreshTopBarContentColor()
         binding.refreshLayout.setColorSchemeColors(accentColor)
@@ -432,30 +608,38 @@ class BookInfoActivity :
         binding.flAction.setBackgroundColor(android.graphics.Color.TRANSPARENT)
         binding.flAction.applyNavigationBarPadding(withInitialPadding = true)
         initAuthorOtherWorksView()
-        // 在首个书籍回调前安装三块 ComposeView，横竖屏共用同一套可滚动详情。
-        installComposeHeader()
-        installComposeBody()
-        installComposeActionBar()
         installBackdropGradient()
         installBackdropCover()
         installFloatingTopBar()
+        binding.composeTopBar.addOnLayoutChangeListener { bar, _, _, _, bottom, _, _, _, _ ->
+            binding.composeTemplate.setPadding(bar.paddingLeft, bottom, bar.paddingRight, 0)
+        }
+        loadDetailTemplate()
         viewModel.bookData.observe(this) { showBook(it) }
         viewModel.chapterListData.observe(this) { upLoading(false, it) }
         viewModel.authorOtherWorksData.observe(this) {
             showAuthorOtherWorks(it)
+            htmlRevision++
         }
         viewModel.waitDialogData.observe(this) { upWaitDialogStatus(it) }
-        viewModel.initData(intent)
-        initViewEvent()
+        if (isPreview) {
+            binding.refreshLayout.isEnabled = false
+            viewModel.loadPreview()
+        } else {
+            viewModel.initData(intent)
+            initViewEvent()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (isPreview || intent.hasExtra(EXTRA_PREVIEW_TEMPLATE_ID)) return
         setIntent(intent)
         viewModel.initData(intent)
     }
 
     override fun onCompatCreateOptionsMenu(menu: Menu): Boolean {
+        if (isPreview) return false
         menuInflater.inflate(R.menu.book_info, menu)
         editMenuItem = menu.findItem(R.id.menu_edit)
         menuCustomBtn = menu.findItem(R.id.menu_custom_btn).also {
@@ -509,10 +693,14 @@ class BookInfoActivity :
         menu.findItem(R.id.menu_show_book_tag)?.isChecked =
             AppConfig.bookInfoShowBookTag
         menu.findItem(R.id.menu_follow_cover_color)?.isChecked = AppConfig.bookInfoFollowCoverColor
-        menu.findItem(R.id.menu_follow_cover_color)?.isEnabled = !AppConfig.isEInkMode
+        menu.findItem(R.id.menu_follow_cover_color)?.isEnabled = !AppConfig.isEInkMode &&
+            appliedTemplate?.let {
+                it.type == DetailTemplateType.MD3 && it.tintCover && it.isSectionVisible(DetailSectionKey.COVER)
+            } == true
     }
 
     override fun onCompatOptionsItemSelected(item: MenuItem): Boolean {
+        if (isPreview) return super.onCompatOptionsItemSelected(item)
         when (item.itemId) {
             R.id.menu_custom_btn -> onCustomButtonAction()
 
@@ -680,6 +868,8 @@ class BookInfoActivity :
     }
 
     override fun observeLiveBus() {
+        if (isPreview) return
+        observeEvent<Unit>(EventBus.DETAIL_PAGE_TEMPLATE_CHANGED) { loadDetailTemplate() }
         viewModel.actionLive.observe(this) {
             when (it) {
                 "selectBooksDir" -> localBookTreeSelect.launch {
@@ -751,7 +941,7 @@ class BookInfoActivity :
     }
 
     private fun showBook(book: Book) = binding.run {
-        AppLog.putReaderDebug(
+        if (!isPreview) AppLog.putReaderDebug(
             "[TOC] showBook回调: name=${book.name}, " +
                 "intro.len=${book.intro?.length ?: -1}, intro.prefix='${book.intro?.take(16) ?: "null"}', " +
                 "coverUrl='${book.coverUrl?.take(40) ?: "null"}', " +
@@ -780,14 +970,15 @@ class BookInfoActivity :
                 durChapterPos = book.durChapterPos,
             )
         }
-        showBookIntro(book)
+        appliedTemplate?.let { bindTemplateIntro(it, book) }
+        htmlRevision++
         upReadRecord(book)
         hasCustomButton = viewModel.hasCustomBtn
         menuCustomBtn?.isVisible = hasCustomButton
         upTvBookshelf()
         upKinds(book)
         upGroup(book.group)
-        viewModel.prepareAuthorOtherWorks(book)
+        if (!isPreview) viewModel.prepareAuthorOtherWorks(book)
         upAuthorOtherWorksVisibility(book)
     }
 
@@ -875,11 +1066,27 @@ class BookInfoActivity :
             destroyWeb()
             introContainer.removeAllViews()
             introContainer.addView(introTextView)
+            initIntroView = true
         }
         if (intro.isNullOrBlank()) {
+            introTextView.setText(R.string.book_intro)
             return
         }
         val tvIntro = introTextView
+        if (!intro.startsWith("<usehtml>") && !intro.startsWith("<md>")) {
+            tvIntro.text = intro
+            return
+        }
+        val bindingId = introBindingId
+        tvIntro.requestLayout()
+        tvIntro.doOnLayout {
+            if (bindingId != introBindingId || isDestroyed || isFinishing) return@doOnLayout
+            val imgAvailableWidth = (it.width - it.paddingLeft - it.paddingRight - 8.dpToPx()).coerceAtLeast(1)
+            showRichIntro(tvIntro, intro, imgAvailableWidth)
+        }
+    }
+
+    private fun showRichIntro(tvIntro: ScrollTextView, intro: String, imgAvailableWidth: Int) {
         if (intro.startsWith("<usehtml>")) {
             val lastIndex = intro.lastIndexOf("<")
             if (lastIndex < 9) {
@@ -889,7 +1096,9 @@ class BookInfoActivity :
             val html = intro.substring(9, lastIndex)
             tvIntro.setHtml(
                 html,
-                glideImageGetter,
+                GlideImageGetter(
+                    this, tvIntro, lifecycle, imgAvailableWidth, viewModel.bookSource?.bookSourceUrl,
+                ).also { glideImageGetter = it },
                 textViewTagHandler,
                 imgOnLongClickListener = {
                     showDialogFragment(PhotoDialog(it, viewModel.bookSource?.bookSourceUrl))
@@ -898,14 +1107,14 @@ class BookInfoActivity :
                     viewModel.onButtonClick(this@BookInfoActivity, "info image", it)
                 },
             )
-        } else if (intro.startsWith("<md>")) {
+        } else {
             val lastIndex = intro.lastIndexOf("<")
             if (lastIndex < 4) {
                 tvIntro.text = intro
                 return
             }
             val mark = intro.substring(4, lastIndex)
-            lifecycleScope.launch {
+            introWebJob = lifecycleScope.launch {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     tvIntro.setTextClassifier(TextClassifier.NO_OP)
                 }
@@ -941,8 +1150,6 @@ class BookInfoActivity :
                     },
                 )
             }
-        } else {
-            tvIntro.text = intro
         }
     }
 
@@ -999,7 +1206,7 @@ class BookInfoActivity :
     private fun upKinds(book: Book) {
         lifecycleScope.launch {
             val kinds = book.getKindList().toMutableList()
-            if (book.isLocal) {
+            if (!isPreview && book.isLocal) {
                 val size = withContext(IO) { FileDoc.fromFile(book.bookUrl).size }
                 if (size > 0) kinds.add(ConvertUtils.formatFileSize(size))
             }
@@ -1024,6 +1231,8 @@ class BookInfoActivity :
     }
 
     private fun loadBackdropCover() {
+        val template = appliedTemplate ?: return
+        if (template.type == DetailTemplateType.HTML || !template.isSectionVisible(DetailSectionKey.COVER)) return
         val cover = backdropCover ?: return
         if (isFinishing || isDestroyed) return
         val bgBook = binding.bgBook
@@ -1125,7 +1334,9 @@ class BookInfoActivity :
     }
 
     private fun upGroup(groupId: Long) {
+        val forBook = book?.bookUrl
         viewModel.loadGroup(groupId) {
+            if (book?.bookUrl != forBook || book?.group != groupId) return@loadGroup
             if (it.isNullOrEmpty()) {
                 // 空分组：state 置 null，Compose 信息行按 isLocal 落到「本地未分组/未分组」
                 composeState.update { copy(groupNames = null) }
@@ -1336,13 +1547,6 @@ class BookInfoActivity :
         val vwBg = binding.vwBg
         val drawable = BookInfoBackdropDrawable(backgroundColor)
         backdropDrawable = drawable
-        // 补上在 drawable 创建之前就已回报过的值。
-        // `installComposeHeader()` 排在 `installBackdropGradient()` 之前，Compose 的
-        // SideEffect 有机会先跑一轮 —— 那一轮 `backdropDrawable` 还是 null，回传被丢弃；
-        // 不在这里补，页级蒙层会一直保持「不叠加」，直到封面取色再次变化（可能永不发生）。
-        if (seedOverlayColor != -1) drawable.setSeedOverlay(seedOverlayColor)
-        // 同理补 baseColor：正文 Compose 的首轮回调也可能早于这里
-        if (contentBgColor != -1) drawable.setBaseColor(contentBgColor)
         vwBg.background = drawable
     }
 
@@ -1360,6 +1564,9 @@ class BookInfoActivity :
                     BookInfoTopBar(
                         inBookshelf = composeState.state.inBookshelf,
                         hasCustomButton = hasCustomButton,
+                        preview = isPreview,
+                        menuRequested = menuRequested,
+                        onMenuShown = { menuRequested = false },
                         onCustomButtonClick = ::onCustomButtonAction,
                         onBackClick = { supportFinishAfterTransition() },
                         onPrepareMenu = ::prepareBookInfoMenu,
@@ -1412,14 +1619,10 @@ class BookInfoActivity :
      *
      * 书源名打开当前书源编辑页；换源由操作区第四格负责，阅读时长链接属于正文摘要。
      *
-     * 标签行已打开（`showTags = true`）：2026-11-18 起分组 / 标签那两张正文卡片已删除
-     * （问题 5 的重复入口），头部胶囊是标签在详情页的**唯一展示位置**。编辑入口不受影响 ——
-     * 动作区第三格仍是「点按改分组 / 长按改标签」。
+     * 隐藏或调序由当前模板决定，分组按钮的长按操作仍然设置标签。
      */
-    private fun installComposeHeader() {
+    private fun installComposeHeader(template: DetailPageTemplate) {
         val header = binding.composeHeader
-        if (composeHeaderInstalled) return
-        composeHeaderInstalled = true
         // 与仓内其它 ComposeView 宿主一致：随 ViewTree 生命周期销毁，
         // 否则退出页面后 composition 仍持有 Activity（详情页历史上已有泄漏排查记录）
         header.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
@@ -1428,18 +1631,17 @@ class BookInfoActivity :
                 val state = composeState.state
                 BookInfoHeaderWithBackdrop(
                     state = state,
-                    showOrigin = true,
-                    showTags = true,
-                    followCoverColor = followCoverColor,
-                    onCoverClick = ::onCoverClickAction,
-                    onCoverLongClick = ::onCoverLongClickAction,
-                    onNameClick = ::onBookNameClickAction,
-                    onNameLongClick = ::onBookNameLongClickAction,
-                    onAuthorClick = ::onAuthorClickAction,
-                    onAuthorLongClick = ::onAuthorLongClickAction,
-                    onOriginClick = ::onOriginClickAction,
-                    onKindClick = ::onKindClickAction,
-                    onKindLongClick = ::onKindLongClickAction,
+                    template = template,
+                    followCoverColor = followCoverColor && template.tintCover,
+                    onCoverClick = pageActions.onCoverClick,
+                    onCoverLongClick = pageActions.onCoverLongClick,
+                    onNameClick = pageActions.onNameClick,
+                    onNameLongClick = pageActions.onNameLongClick,
+                    onAuthorClick = pageActions.onAuthorClick,
+                    onAuthorLongClick = pageActions.onAuthorLongClick,
+                    onOriginClick = pageActions.onOriginClick,
+                    onKindClick = pageActions.onKindClick,
+                    onKindLongClick = { pageActions.onKindLongClick(it) },
                     // 同一帧色板分发到正文、FAB、顶栏及 View 背景；色雾另做 400ms 颜色过渡。
                     onColorSchemeChange = ::applyDetailColorScheme,
                     onSeedOverlayChange = { argb ->
@@ -1466,10 +1668,8 @@ class BookInfoActivity :
      * 它们的渲染逻辑（`showBookIntro` 的四个分支、`showAuthorOtherWorks` 的四态）
      * 保持原地不动，这次统一只改结构不改渲染。
      */
-    private fun installComposeBody() {
+    private fun installComposeBody(template: DetailPageTemplate) {
         val body = binding.composeBody
-        if (composeBodyInstalled) return
-        composeBodyInstalled = true
         body.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         body.setContent {
             LegadoTheme {
@@ -1478,12 +1678,13 @@ class BookInfoActivity :
                         state = composeState.state,
                         introView = introContainer,
                         authorWorksView = authorWorksView,
-                        onShelfClick = ::onShelfAction,
-                        onTocClick = ::onViewTocAction,
-                        onGroupClick = ::onChangeGroupAction,
-                        onTagLongClick = ::onSetTagAction,
-                        onChangeSourceClick = ::onChangeSourceAction,
-                        onReadRecordClick = ::onReadRecordAction,
+                        template = template,
+                        onShelfClick = pageActions.onShelfClick,
+                        onTocClick = pageActions.onOpenTocClick,
+                        onGroupClick = pageActions.onChangeGroupClick,
+                        onTagLongClick = pageActions.onSetTagClick,
+                        onChangeSourceClick = pageActions.onChangeSourceClick,
+                        onReadRecordClick = pageActions.onReadRecordClick,
                     )
                 }
             }
@@ -1492,13 +1693,11 @@ class BookInfoActivity :
 
     private fun installComposeActionBar() {
         val bar = binding.composeActionBar
-        if (composeActionBarInstalled) return
-        composeActionBarInstalled = true
         bar.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         bar.setContent {
             LegadoTheme {
                 MaterialTheme(colorScheme = coverColorScheme ?: MaterialTheme.colorScheme) {
-                    BookInfoBottomActionBar(onReadClick = ::onReadAction)
+                    BookInfoBottomActionBar(onReadClick = pageActions.onReadClick)
                 }
             }
         }
@@ -1817,20 +2016,18 @@ class BookInfoActivity :
         super.onStart()
         // 从另一本书详情返回时，同步在那里修改过的全局开关。
         followCoverColor = AppConfig.bookInfoFollowCoverColor
-        if (initGetter) {
-            glideImageGetter.start()
-        }
+        glideImageGetter?.start()
     }
 
     override fun onStop() {
         super.onStop()
-        if (initGetter) {
-            glideImageGetter.stop()
-        }
+        glideImageGetter?.stop()
     }
 
     override fun onDestroy() {
         unregister(this)
+        templateJob?.cancel()
+        introWebJob?.cancel()
         readRecordJob?.cancel()
         destroyWeb()
         // 清理动态添加的 ComposeView，避免 Activity 销毁后 ComposeView 仍被
@@ -1843,9 +2040,7 @@ class BookInfoActivity :
         }
         bookSheetComposeView = null
         super.onDestroy()
-        if (initGetter) {
-            glideImageGetter.clear()
-        }
+        glideImageGetter?.clear()
     }
 
     private fun destroyWeb() {
@@ -1870,13 +2065,13 @@ class BookInfoActivity :
         rvAuthorOtherWorks.setEdgeEffectColor(accentColor)
         authorOtherWorksAdapter.showOriginCount = false
         ivAuthorOtherWorksRefresh.setOnClickListener {
-            viewModel.searchAuthorOtherWorks()
+            if (!isPreview) viewModel.searchAuthorOtherWorks()
         }
     }
 
     private fun showAuthorOtherWorks(state: BookInfoViewModel.AuthorOtherWorksState) =
         authorWorksBinding.run {
-            ivAuthorOtherWorksRefresh.isEnabled = state !is BookInfoViewModel.AuthorOtherWorksState.Loading
+            ivAuthorOtherWorksRefresh.isEnabled = !isPreview && state !is BookInfoViewModel.AuthorOtherWorksState.Loading
             when (state) {
                 BookInfoViewModel.AuthorOtherWorksState.Idle -> {
                     rvAuthorOtherWorks.gone()

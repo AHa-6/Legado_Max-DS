@@ -15,6 +15,7 @@ import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.config.ApplicationThemeManager
 import io.legado.app.help.config.BubblePackageManager
+import io.legado.app.help.config.DetailPageTemplateConfig
 import io.legado.app.help.config.LocalConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.ShareNoteTemplateManager
@@ -198,6 +199,7 @@ object Backup {
             ReadBookConfig.configFileName,
             ReadBookConfig.shareConfigFileName,
             ThemeConfig.configFileName,
+            DetailPageTemplateConfig.configFileName,
             BookCover.configFileName,
             "config.xml",
             "videoConfig.xml",
@@ -938,6 +940,12 @@ object Backup {
             }
         }
 
+        if (selectedFiles.contains(DetailPageTemplateConfig.configFileName)) {
+            onProgress?.invoke(BackupInfoHelper.getDisplayName(DetailPageTemplateConfig.configFileName))
+            FileUtils.createFileIfNotExist(File(backupPath), DetailPageTemplateConfig.configFileName)
+                .writeText(DetailPageTemplateConfig.backupJson())
+        }
+
         // 导出直链上传配置
         if (selectedFiles.contains(DirectLinkUpload.ruleFileName)) {
             onProgress?.invoke(BackupInfoHelper.getDisplayName(DirectLinkUpload.ruleFileName))
@@ -1432,6 +1440,10 @@ object Backup {
                     file.isDirectory -> BackupManifest.dirEntry(file.name, file)
                     file.name.endsWith(".xml") -> BackupManifest.fileEntry(
                         file.name, BackupManifest.KIND_PREFS, file
+                    )
+
+                    file.name == DetailPageTemplateConfig.configFileName -> BackupManifest.fileEntry(
+                        file.name, BackupManifest.KIND_CONFIG, file
                     )
 
                     file.name.endsWith(".json") -> BackupManifest.fileEntry(

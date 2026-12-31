@@ -62,6 +62,9 @@ internal fun BookInfoTopBar(
     modifier: Modifier = Modifier,
     inBookshelf: Boolean,
     hasCustomButton: Boolean = false,
+    preview: Boolean = false,
+    menuRequested: Boolean = false,
+    onMenuShown: () -> Unit = {},
     onCustomButtonClick: () -> Unit = {},
     onBackClick: () -> Unit,
     onPrepareMenu: (Menu) -> Unit,
@@ -73,6 +76,14 @@ internal fun BookInfoTopBar(
     }
     var expanded by remember { mutableStateOf(false) }
     var currentMenu by remember(menu) { mutableStateOf<Menu>(menu) }
+    androidx.compose.runtime.LaunchedEffect(menuRequested) {
+        if (menuRequested && !preview) {
+            onPrepareMenu(menu)
+            currentMenu = menu
+            expanded = true
+            onMenuShown()
+        }
+    }
     val dismissMenu = { expanded = false; currentMenu = menu }
     Row(
         modifier = modifier.fillMaxWidth().height(AppDimens.bookInfoTopBarHeight)
@@ -82,6 +93,10 @@ internal fun BookInfoTopBar(
         BookInfoTopBarButton(rememberVectorPainter(Icons.AutoMirrored.Filled.ArrowBack),
             stringResource(R.string.back), onBackClick)
         Spacer(Modifier.weight(1f))
+        if (preview) {
+            Text(stringResource(R.string.detail_template_preview))
+            return@Row
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoTopBarTouchGap),
             verticalAlignment = Alignment.CenterVertically) {
             if (hasCustomButton) {

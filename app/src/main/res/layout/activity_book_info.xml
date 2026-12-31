@@ -72,6 +72,13 @@
             </io.legado.app.ui.widget.NoChildScrollNestedScrollView>
         </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
 
+        <!-- Max 原生与 HTML 二选一；与 MD3 的滚动区、悬浮阅读按钮互斥。 -->
+        <androidx.compose.ui.platform.ComposeView
+            android:id="@+id/compose_template"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
+
         <!-- 隐藏的 ActionBar 兼容宿主；可见按钮全部由 Compose 顶部行提供。 -->
         <io.legado.app.ui.widget.TitleBar
             android:id="@+id/title_bar"

@@ -4,6 +4,7 @@ import io.legado.app.data.appDb
 import io.legado.app.data.repository.CoverGalleryRepository
 import io.legado.app.help.DirectLinkUpload
 import io.legado.app.help.book.BookHelp
+import io.legado.app.help.config.DetailPageTemplateConfig
 import io.legado.app.help.config.ReadBookConfig
 import io.legado.app.help.config.ThemeConfig
 import io.legado.app.model.BookCover
@@ -77,7 +78,10 @@ object BackupInfoHelper {
         CategoryDef(
             "配置相关",
             "⚙️",
-            listOf("config", "videoConfig", "readConfig", "shareConfig", "coverRule", "servers", "directLink")
+            listOf(
+                "config", "videoConfig", "readConfig", "shareConfig", "coverRule", "servers", "directLink",
+                DetailPageTemplateConfig.configFileName,
+            )
         )
     )
 
@@ -126,6 +130,7 @@ object BackupInfoHelper {
         ReadBookConfig.configFileName to "阅读样式配置",
         ReadBookConfig.shareConfigFileName to "共享阅读配置",
         ThemeConfig.configFileName to "主题配置",
+        DetailPageTemplateConfig.configFileName to "详情页模板",
         BookCover.configFileName to "封面规则",
         DirectLinkUpload.ruleFileName to "直链上传配置",
         "backgroundImages" to "阅读背景",
@@ -274,6 +279,7 @@ object BackupInfoHelper {
             ReadBookConfig.configFileName,
             ReadBookConfig.shareConfigFileName,
             ThemeConfig.configFileName,
+            DetailPageTemplateConfig.configFileName,
             BookCover.configFileName,
             "config.xml",
             "videoConfig.xml"
