@@ -104,6 +104,9 @@ object WebViewPool {
     // 正在使用的WebView集合（全局，按 id 索引）
     private val inUsePool = mutableMapOf<String, PooledWebView>()
 
+    // 池外独立实例只登记数量，不持有 WebView 或 Context 引用。
+    @Volatile private var externalActiveCount = 0
+
     // 是否需要初始化清理定时器
     private var needInitialize = true
 
@@ -121,6 +124,23 @@ object WebViewPool {
 
     // 清理任务
     private var cleanupJob: Job? = null
+
+    /**
+     * 登记独立管理的 WebView，避免池空闲时暂停它的全局定时器。
+     * 在实例所在线程创建后调用，销毁前须与 [unregisterExternalWebView] 成对调用。
+     */
+    @Synchronized
+    fun registerExternalWebView() {
+        externalActiveCount++
+    }
+
+    /** 注销池外实例；须与 [registerExternalWebView] 成对调用。 */
+    @Synchronized
+    fun unregisterExternalWebView() {
+        if (externalActiveCount > 0) {
+            externalActiveCount--
+        }
+    }
 
     /**
      * 生成下一个内联内容代次标识
@@ -289,8 +309,8 @@ object WebViewPool {
                             loadWithOverviewMode = false // 恢复默认
                             textZoom = 100
                         }
-                        if (inUsePool.isEmpty()) {
-                            // 所有 WebView 都已释放，暂停全局定时器节省资源
+                        if (inUsePool.isEmpty() && externalActiveCount == 0) {
+                            // 池内与已登记的池外实例均已释放，才可暂停全局定时器。
                             webview.pauseTimers() // 暂停定时器
                         }
                         webview.onPause() // 暂停WebView状态

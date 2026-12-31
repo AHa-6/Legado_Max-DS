@@ -19,6 +19,7 @@ import io.legado.app.help.config.DetailPageTemplate
 import io.legado.app.help.config.DetailPageTemplateConfig
 import io.legado.app.help.glide.ImageLoader
 import io.legado.app.help.glide.OkHttpModelLoader
+import io.legado.app.help.webView.WebViewPool
 import io.legado.app.lib.theme.ThemeStore
 import io.legado.app.utils.setDarkeningAllowed
 import kotlinx.coroutines.CancellationException
@@ -90,9 +91,13 @@ internal class BookInfoHtmlRenderer(
 
     @android.annotation.SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
     fun attach(container: FrameLayout) {
+        if (released || failed || webView != null) return
         try {
             val view = WebView(container.context)
+            WebViewPool.registerExternalWebView()
             webView = view
+            // 池可能在此页面创建前已暂停全局定时器，onResume 本身不会恢复。
+            view.resumeTimers()
             view.settings.apply {
                 javaScriptEnabled = true
                 allowFileAccess = false
@@ -139,7 +144,7 @@ internal class BookInfoHtmlRenderer(
 
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                     // 进程丢失的实例不可再调用 onPause/stopLoading 等常规方法。
-                    webView = null
+                    if (webView === view) unregisterWebView()
                     container.removeView(view)
                     view.destroy()
                     reportRenderError(container)
@@ -148,6 +153,13 @@ internal class BookInfoHtmlRenderer(
             }
             container.addView(view, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         } catch (_: Exception) {
+            unregisterWebView()?.let { view ->
+                runCatching {
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    view.removeJavascriptInterface(BRIDGE_NAME)
+                    view.destroy()
+                }
+            }
             reportRenderError(container)
         }
     }
@@ -203,13 +215,20 @@ internal class BookInfoHtmlRenderer(
         bridge?.clearPending()
         cover = null
         pending = null
-        webView?.let { view ->
+        unregisterWebView()?.let { view ->
             (view.parent as? ViewGroup)?.removeView(view)
             view.removeJavascriptInterface(BRIDGE_NAME)
             view.stopLoading()
             view.destroy()
         }
+    }
+
+    // 先清除所有权并注销，再执行可能失败的原生清理，避免漏记或重复注销。
+    private fun unregisterWebView(): WebView? {
+        val view = webView ?: return null
         webView = null
+        WebViewPool.unregisterExternalWebView()
+        return view
     }
 
     private fun assemblePage(rawHtml: String, bookData: JSONObject): String {
