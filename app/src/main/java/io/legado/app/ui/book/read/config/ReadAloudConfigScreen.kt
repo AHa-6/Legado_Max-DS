@@ -72,10 +72,10 @@ internal fun ReadAloudConfigScreen(
         Column(Modifier.heightIn(max = height)
             .navigationBarsPadding().padding(AppDimens.screenPadding)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.aloud_config), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                Text(stringResource(R.string.aloud_config), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                 TextButton(onClick = actions.onClose) { Text(stringResource(R.string.close)) }
             }
-            LazyColumn(modifier = Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSectionSpacing)) {
+            LazyColumn(modifier = Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
                 item(key = "voices") {
                     ReadAloudConfigSectionTitle(title = stringResource(R.string.tts_settings_voice))
                     ReadAloudConfigEntry(title = stringResource(R.string.speak_engine),
@@ -104,11 +104,20 @@ internal fun ReadAloudConfigScreen(
                 }
                 item(key = "ttsCachePreloadChapterCount") {
                     var count by remember(state.preloadCount) { mutableFloatStateOf(state.preloadCount.toFloat()) }
-                    Column(Modifier.padding(AppDimens.panelRowHorizontalPadding)) {
-                        Text(stringResource(R.string.tts_cache_preload_count_title), style = MaterialTheme.typography.titleSmall)
-                        Text(stringResource(R.string.tts_settings_preload_count, count.roundToInt()), style = MaterialTheme.typography.bodySmall)
+                    val canAdjust = state.booleans["ttsCacheAutoPreload"] == true
+                    val label = stringResource(R.string.tts_cache_preload_count_title)
+                    Column(Modifier.padding(horizontal = AppDimens.panelRowHorizontalPadding)) {
+                        Text(label, style = MaterialTheme.typography.titleSmall)
+                        ReadAloudStepValue(
+                            label = label,
+                            valueLabel = stringResource(R.string.tts_settings_preload_count, count.roundToInt()),
+                            value = count.roundToInt(),
+                            range = 1..20,
+                            enabled = canAdjust,
+                            onChange = { count = it.toFloat(); actions.onPreloadCount(it) },
+                        )
                         Slider(value = count, onValueChange = { count = it }, valueRange = 1f..20f, steps = 18,
-                            enabled = state.booleans["ttsCacheAutoPreload"] == true,
+                            enabled = canAdjust,
                             onValueChangeFinished = { actions.onPreloadCount(count.roundToInt()) },
                             modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget))
                     }

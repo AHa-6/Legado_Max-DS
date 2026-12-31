@@ -7,6 +7,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -47,6 +50,7 @@ internal fun TtsEnginePickerScreen(
     var draft by rememberSaveable(identity, stateSaver = TtsEnginePickerDraft.Saver) {
         mutableStateOf(TtsEnginePickerDraft(global = book == null))
     }
+    val engineList = rememberLazyListState()
     val defaultName = stringResource(R.string.tts_picker_system_default)
     val builtinName = stringResource(R.string.tts_builtin_microsoft)
     val entries = remember(pickerState.entries, defaultName, builtinName) {
@@ -77,7 +81,8 @@ internal fun TtsEnginePickerScreen(
     val previewEngine = rememberPreviewEngine(draft.engineKey, pickerState.catalogGeneration)
     DisposableEffect(draft.engineKey, draft.route, pickerState.catalogGeneration) { onDispose { previewHost.stop() } }
     LaunchedEffect(pickerState.saving) { if (pickerState.saving) previewHost.stop() }
-    DisposableEffect(draft.route, pickerState.saving) {
+    // 库内还可能打开来源设置，交给库页注册自己的逐级返回。
+    if (draft.route != "library") DisposableEffect(draft.route, pickerState.saving) {
         actions.onNestedBack(if (draft.route == "engines" || pickerState.saving) null else ({
             draft = draft.copy(route = "engines")
             actions.onRetry()
@@ -100,31 +105,36 @@ internal fun TtsEnginePickerScreen(
         }
     }
     BackHandler(!pickerState.saving, onBack = requestBack)
-    Surface(shape = composePanelShape(), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+    Surface(shape = composePanelShape(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(modifier.fillMaxWidth()
-            .then(if (embedded) Modifier.fillMaxSize() else Modifier.height((LocalConfiguration.current.screenHeightDp * 0.86f).dp))
-            .padding(AppDimens.screenPadding),
-            verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
+            .then(if (embedded) Modifier.fillMaxSize() else Modifier
+                .height((LocalConfiguration.current.screenHeightDp * 0.86f).dp)
+                .padding(horizontal = AppDimens.panelHorizontalPadding)),
+            verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
             when (draft.route) {
                 "library" -> ReadAloudEngineLibraryPanel(
                     onBack = requestBack,
                     onInstalled = actions.onRetry,
+                    onNestedBack = actions.onNestedBack,
                     onUse = { key ->
                         draft = draft.copy(engineKey = key, voiceId = "", voiceEdited = false)
                         draft = draft.copy(route = "engines"); actions.onRetry(); actions.onVoices(key, true)
                     },
                 )
                 "voices" -> {
-                    if (pickerState.voicesLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    pickerState.voiceError?.let { message ->
-                        Text(message, color = MaterialTheme.colorScheme.error)
-                        TextButton(onClick = { actions.onVoices(draft.engineKey, true) }, enabled = !pickerState.saving) {
-                            Text(stringResource(R.string.tts_picker_retry))
-                        }
-                    }
                     TtsEnginePickerVoicePanel(
+                        notices = {
+                            if (pickerState.voicesLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            pickerState.voiceError?.let { message ->
+                                Text(message, color = MaterialTheme.colorScheme.error)
+                                TextButton(onClick = { actions.onVoices(draft.engineKey, true) }, enabled = !pickerState.saving) {
+                                    Text(stringResource(R.string.tts_picker_retry))
+                                }
+                            }
+                        },
                         voices = pickerState.voices.takeIf { pickerState.voiceEngineKey == draft.engineKey }.orEmpty(),
                         selectedVoiceId = draft.voiceId,
+                        targetLabel = selected?.name.orEmpty(),
                         onSelect = { draft = draft.copy(voiceId = it, voiceEdited = true, route = "engines") },
                         onBack = requestBack,
                         previewStatus = previewHost.status,
@@ -137,81 +147,63 @@ internal fun TtsEnginePickerScreen(
                     )
                 }
                 else -> {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.speak_engine), Modifier.weight(1f),
-                            style = MaterialTheme.typography.titleLarge)
-                        TextButton(onClick = { actions.onManage(null) }, enabled = !pickerState.saving) {
-                            Text(stringResource(R.string.more))
-                        }
-                        if (!embedded) TextButton(onClick = actions.onClose, enabled = !pickerState.saving) {
-                            Text(stringResource(R.string.close))
-                        }
-                    }
-                    Surface(
-                        shape = composePanelShape(),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
+                    // 搜索、说明和默认音色跟随条目滚动，键盘弹出时仍能滚到最后一个引擎。
+                    LazyColumn(
+                        state = engineList,
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
                     ) {
-                        Column(
-                            Modifier.fillMaxWidth().padding(AppDimens.panelSpacing),
-                            verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
-                        ) {
-                            Text(stringResource(R.string.tts_picker_scope),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer)
-                            Text(
-                                stringResource(
-                                    R.string.tts_picker_current,
-                                    selected?.name ?: defaultName,
-                                    scopeLabel,
-                                ),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
-                            if (selected?.kind == TtsPickerEngineKind.BUILTIN ||
-                                selected?.kind == TtsPickerEngineKind.SCRIPT) {
-                                Text(
-                                    stringResource(R.string.tts_picker_current_voice, currentVoiceLabel),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                )
+                        item(key = "engine-header") {
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
+                                TtsPickerSearchHeader(
+                                    query = draft.query,
+                                    onQueryChange = { draft = draft.copy(query = it) },
+                                    hint = stringResource(R.string.tts_picker_search),
+                                    enabled = !pickerState.saving,
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(stringResource(R.string.speak_engine), style = MaterialTheme.typography.titleMedium)
+                                        Text(stringResource(R.string.tts_picker_engine_count, filtered.size),
+                                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    TextButton(onClick = { actions.onManage(null) }, enabled = !pickerState.saving) {
+                                        Text(stringResource(R.string.more))
+                                    }
+                                    if (!embedded) TextButton(onClick = actions.onClose, enabled = !pickerState.saving) {
+                                        Text(stringResource(R.string.close))
+                                    }
+                                }
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(onClick = { draft = draft.copy(route = "library") }, enabled = !pickerState.saving, modifier = Modifier.weight(1f)) {
+                                        Text(stringResource(R.string.tts_resource_center))
+                                    }
+                                    if (book != null) {
+                                        FilterChip(selected = !draft.global, enabled = !pickerState.saving, onClick = { draft = draft.copy(global = false) },
+                                            leadingIcon = if (!draft.global) { { Icon(Icons.Default.Check, null, Modifier.size(AppDimens.panelRowIconSize)) } } else null,
+                                            label = { Text(stringResource(R.string.book)) })
+                                        Spacer(Modifier.width(AppDimens.bookInfoSmallSpacing))
+                                        FilterChip(selected = draft.global, enabled = !pickerState.saving, onClick = { draft = draft.copy(global = true) },
+                                            leadingIcon = if (draft.global) { { Icon(Icons.Default.Check, null, Modifier.size(AppDimens.panelRowIconSize)) } } else null,
+                                            label = { Text(stringResource(R.string.general)) })
+                                    }
+                                }
+                                Text(if (draft.global) stringResource(R.string.tts_picker_global_hint)
+                                    else stringResource(R.string.tts_picker_book_hint, book?.name.orEmpty()),
+                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (selected?.kind == TtsPickerEngineKind.SCRIPT || selected?.kind == TtsPickerEngineKind.BUILTIN) {
+                                    TextButton(onClick = { draft = draft.copy(route = "voices") },
+                                        enabled = !pickerState.saving, modifier = Modifier.fillMaxWidth()) {
+                                        Text(stringResource(R.string.tts_picker_default_voice, currentVoiceLabel))
+                                    }
+                                }
+                                if (pickerState.loading || pickerState.saving) LinearProgressIndicator(Modifier.fillMaxWidth())
                             }
-                            Text(
-                                if (draft.global) stringResource(R.string.tts_picker_global_hint)
-                                else stringResource(
-                                    R.string.tts_picker_book_hint,
-                                    book?.name.orEmpty(),
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                            )
                         }
-                    }
-                    Row(Modifier.fillMaxWidth()) {
-                        TextButton(onClick = { draft = draft.copy(route = "library") }, enabled = !pickerState.saving, modifier = Modifier.weight(1f)) {
-                            Text(stringResource(R.string.tts_resource_center))
-                        }
-                        if (book != null) {
-                            FilterChip(selected = !draft.global, enabled = !pickerState.saving, onClick = { draft = draft.copy(global = false) },
-                                label = { Text(stringResource(R.string.book)) })
-                            Spacer(Modifier.width(AppDimens.bookInfoSmallSpacing))
-                            FilterChip(selected = draft.global, enabled = !pickerState.saving, onClick = { draft = draft.copy(global = true) },
-                                label = { Text(stringResource(R.string.general)) })
-                        }
-                    }
-                    OutlinedTextField(value = draft.query, enabled = !pickerState.saving, onValueChange = { draft = draft.copy(query = it) },
-                        label = { Text(stringResource(R.string.tts_picker_search)) },
-                        singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Text(stringResource(R.string.tts_picker_engine_count, filtered.size),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (pickerState.loading || pickerState.saving) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    LazyColumn(Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
                         pickerState.error?.let { message -> item(key = "error") {
                             Text(message, color = MaterialTheme.colorScheme.error)
                             TextButton(onClick = actions.onRetry, enabled = !pickerState.saving) { Text(stringResource(R.string.tts_picker_retry)) }
                         } }
-                        items(filtered, key = { it.key }) { entry ->
+                        items(filtered, key = { "engine:${it.key}" }) { entry ->
                             val type = stringResource(when (entry.kind) {
                                 TtsPickerEngineKind.BUILTIN -> R.string.tts_picker_builtin
                                 TtsPickerEngineKind.SCRIPT -> R.string.tts_picker_script
@@ -221,7 +213,8 @@ internal fun TtsEnginePickerScreen(
                             Surface(shape = composePanelShape(),
                                 color = if (entry.key == draft.engineKey) MaterialTheme.colorScheme.secondaryContainer
                                 else MaterialTheme.colorScheme.surfaceContainer) {
-                                Column(Modifier.fillMaxWidth().padding(AppDimens.panelSpacing)) {
+                                Column(Modifier.fillMaxWidth().padding(horizontal = AppDimens.bookInfoSectionSpacing,
+                                    vertical = AppDimens.bookInfoSmallSpacing)) {
                                     Row(Modifier.fillMaxWidth()
                                         .heightIn(min = AppDimens.bookInfoTouchTarget)
                                         .selectable(selected = entry.key == draft.engineKey,
@@ -243,20 +236,20 @@ internal fun TtsEnginePickerScreen(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                         if (entry.kind == TtsPickerEngineKind.BUILTIN || entry.kind == TtsPickerEngineKind.SCRIPT) {
                                             TextButton(onClick = {
                                                 if (draft.engineKey != entry.key) {
                                                     draft = draft.copy(engineKey = entry.key, voiceId = "", voiceEdited = false)
                                                 }
                                                 draft = draft.copy(route = "voices")
-                                            }, enabled = !pickerState.saving, modifier = Modifier.weight(1f)) {
+                                            }, enabled = !pickerState.saving) {
                                                 Text(stringResource(R.string.tts_picker_voice_title))
                                             }
                                         }
                                         if (entry.kind != TtsPickerEngineKind.SYSTEM) {
                                             TextButton(onClick = { actions.onManage(entry) },
-                                                enabled = !pickerState.saving, modifier = Modifier.weight(1f)) {
+                                                enabled = !pickerState.saving) {
                                                 Text(stringResource(R.string.tts_manager_manage))
                                             }
                                         }
@@ -267,25 +260,34 @@ internal fun TtsEnginePickerScreen(
                                 }
                             }
                         }
-                        if (filtered.isEmpty()) item(key = "empty") { Text(stringResource(R.string.tts_picker_empty)) }
-                    }
-                    if (selected?.kind == TtsPickerEngineKind.SCRIPT || selected?.kind == TtsPickerEngineKind.BUILTIN) {
-                        TextButton(onClick = { draft = draft.copy(route = "voices") }, enabled = !pickerState.saving, modifier = Modifier.fillMaxWidth()) {
-                            Text(stringResource(R.string.tts_picker_default_voice,
-                                pickerState.voices.firstOrNull { it.id == draft.voiceId }?.name
-                                    ?: draft.voiceId.ifBlank { stringResource(R.string.tts_cast_voice_engine_default) }))
+                        if (filtered.isEmpty()) item(key = "empty") {
+                            Text(stringResource(R.string.tts_picker_empty))
+                            if (draft.query.isNotBlank()) TextButton(
+                                onClick = { draft = draft.copy(query = "") }, enabled = !pickerState.saving,
+                            ) { Text(stringResource(R.string.bcs_clear_search)) }
                         }
                     }
-                    Button(onClick = { actions.onSave(selected, draft.global, draft.voiceId) },
-                        enabled = selected != null && selected.enabled && !pickerState.loading && !pickerState.saving &&
-                            (selected.kind !in listOf(TtsPickerEngineKind.BUILTIN, TtsPickerEngineKind.SCRIPT) ||
-                                (pickerState.voiceEngineKey == draft.engineKey && !pickerState.voicesLoading && pickerState.voiceError == null)),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget)) {
-                        Text(stringResource(R.string.tts_picker_apply))
+                    // 即使草稿条目被搜索隐藏，确认前也能核对应用范围与引擎；实际在用项仍按 selectedKey 标记。
+                    Text(
+                        text = listOf(scopeLabel, selected?.name ?: stringResource(
+                            if (pickerState.loading) R.string.loading else R.string.tts_picker_unavailable,
+                        )).joinToString(" · "),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (book != null && pickerState.bookOverride) TextButton(
+                            onClick = { actions.onSave(null, false, "") }, enabled = !pickerState.saving,
+                            modifier = Modifier.weight(1f).heightIn(min = AppDimens.bookInfoTouchTarget)) { Text(stringResource(R.string.tts_picker_follow_global)) }
+                        Button(onClick = { actions.onSave(selected, draft.global, draft.voiceId) },
+                            enabled = selected != null && selected.enabled && !pickerState.loading && !pickerState.saving &&
+                                (selected.kind !in listOf(TtsPickerEngineKind.BUILTIN, TtsPickerEngineKind.SCRIPT) ||
+                                    (pickerState.voiceEngineKey == draft.engineKey && !pickerState.voicesLoading && pickerState.voiceError == null)),
+                            modifier = Modifier.weight(1f).heightIn(min = AppDimens.bookInfoTouchTarget)) {
+                            Text(stringResource(R.string.tts_picker_apply))
+                        }
                     }
-                    if (book != null && pickerState.bookOverride) TextButton(
-                        onClick = { actions.onSave(null, false, "") }, enabled = !pickerState.saving,
-                        modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.tts_picker_follow_global)) }
                 }
             }
         }

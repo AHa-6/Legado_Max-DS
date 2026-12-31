@@ -6,12 +6,17 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import io.legado.app.R
 import io.legado.app.domain.model.*
 import io.legado.app.ui.theme.AppDimens
@@ -50,7 +55,13 @@ internal fun TtsCastConfigScreen(
     actions: TtsEnginePickerCastActions,
     onBack: () -> Unit,
 ) {
-    var tab by rememberSaveable { mutableStateOf(0) }
+    var tab by rememberSaveable(castState.bookUrl) { mutableStateOf(0) }
+    // 在人物编辑/选声分支之前持有列表，子页返回和切页签均不丢失原位置。
+    val rolesList = rememberLazyListState()
+    val defaultsList = rememberLazyListState()
+    val analysisList = rememberLazyListState()
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
     var query by rememberSaveable(castState.bookUrl) { mutableStateOf("") }
     var roleFilter by rememberSaveable(castState.bookUrl) { mutableStateOf(TtsPickerSpeakerFilter.ALL) }
     val cast = castState.cast
@@ -139,52 +150,82 @@ internal fun TtsCastConfigScreen(
     if (target != null) {
         val id = target.speaker?.let { cast.speaker(it)?.voiceId }
             ?: target.kind?.let { cast.fallbackVoice(it) }.orEmpty()
-        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
-            TtsEnginePickerVoiceUndoCard(castState, actions.onUndoVoice, actions.onDismissVoiceUndo)
-            TtsEnginePickerVoicePanel(castState.voices, id,
-                onSelect = { voiceId -> if (editable) { preview.stop(); actions.onSaveVoice(voiceId) } },
-                onBack = { if (editable) { preview.stop(); onBack() } },
-                previewStatus = preview.status,
-                previewKeyOf = engine?.let { e -> { voice -> previewKeyOf(e, voice) } },
-                onPreviewText = engine?.takeIf { editable }?.let { e ->
-                    { voice, text -> preview.preview(e, voice.toTtsVoice(), text) }
-                },
-                saving = !editable,
-                error = castState.error,
-                onRetry = { preview.stop(); actions.onRetry() })
-        }
+        TtsEnginePickerVoicePanel(castState.voices, id,
+            targetLabel = target.speaker ?: target.kind?.let { stringResource(ttsPickerKindLabel(it)) }.orEmpty(),
+            onSelect = { voiceId -> if (editable) { preview.stop(); actions.onSaveVoice(voiceId) } },
+            onBack = { if (editable) { preview.stop(); onBack() } },
+            previewStatus = preview.status,
+            previewKeyOf = engine?.let { e -> { voice -> previewKeyOf(e, voice) } },
+            onPreviewText = engine?.takeIf { editable }?.let { e ->
+                { voice, text -> preview.preview(e, voice.toTtsVoice(), text) }
+            },
+            saving = !editable,
+            error = castState.error,
+            onRetry = { preview.stop(); actions.onRetry() },
+            notices = {
+                TtsEnginePickerVoiceUndoCard(castState, actions.onUndoVoice, actions.onDismissVoiceUndo)
+            },
+        )
         return
     }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.tts_cast_enable), Modifier.weight(1f),
-                style = MaterialTheme.typography.titleSmall)
-            Switch(cast.enabled, onCheckedChange = actions.onEnabled,
-                enabled = editable && (supportsCast || cast.enabled))
-        }
-        if (!supportsCast) Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.tts_picker_cast_system_hint), Modifier.weight(1f),
-                style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = actions.onPicker, enabled = editable) { Text(stringResource(R.string.speak_engine)) }
-        }
-        if (castState.loading || castState.busy || castState.analyzing || castState.localAnalyzing) LinearProgressIndicator(Modifier.fillMaxWidth())
-        TtsEnginePickerCastFeedback(castState, actions.onRetry)
-        TtsEnginePickerVoiceUndoCard(castState, actions.onUndoVoice, actions.onDismissVoiceUndo)
-        preview.status?.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodySmall) }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
         TabRow(selectedTabIndex = tab) {
             listOf(R.string.tts_cast_roles_tab, R.string.tts_cast_defaults_tab, R.string.tts_cast_ai_tab)
                 .forEachIndexed { index, title ->
-                    Tab(selected = tab == index, onClick = { tab = index }, text = { Text(stringResource(title)) })
+                    Tab(selected = tab == index, onClick = {
+                        keyboard?.hide()
+                        focus.clearFocus()
+                        tab = index
+                    }, text = { Text(stringResource(title)) })
                 }
         }
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            state = when (tab) {
+                0 -> rolesList
+                1 -> defaultsList
+                else -> analysisList
+            },
+            verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
+        ) {
+            item(key = "cast:status", contentType = "status") {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
+                    val canToggle = editable && (supportsCast || cast.enabled)
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget)
+                            .toggleable(cast.enabled, enabled = canToggle, role = Role.Switch, onValueChange = actions.onEnabled),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(stringResource(R.string.tts_cast_enable), Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleSmall)
+                        Switch(cast.enabled, onCheckedChange = null, enabled = canToggle)
+                    }
+                    if (!supportsCast) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.tts_picker_cast_system_hint), Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = actions.onPicker, enabled = editable) { Text(stringResource(R.string.speak_engine)) }
+                    }
+                    if (castState.loading || castState.busy || castState.analyzing || castState.localAnalyzing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    TtsEnginePickerCastFeedback(castState, actions.onRetry)
+                    TtsEnginePickerVoiceUndoCard(castState, actions.onUndoVoice, actions.onDismissVoiceUndo)
+                    preview.status?.error?.let { Text(it, color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall) }
+                }
+            }
             when (tab) {
                 0 -> {
                     item(key = "search") {
-                        OutlinedTextField(query, { query = it }, singleLine = true,
-                            label = { Text(stringResource(R.string.tts_picker_cast_search)) },
-                            modifier = Modifier.fillMaxWidth())
+                        TtsPickerSearchHeader(
+                            query = query,
+                            onQueryChange = { query = it },
+                            hint = stringResource(R.string.tts_picker_cast_search),
+                        ) {
+                            Text(stringResource(R.string.tts_cast_role_count, shownSpeakers.size, cast.speakers.size),
+                                Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
+                            TextButton(onClick = { actions.onEditSpeaker(null) }, enabled = editable) {
+                                Text(stringResource(R.string.tts_cast_add_role))
+                            }
+                        }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
                             items(TtsPickerSpeakerFilter.entries, key = { it.name }) { filter ->
                                 FilterChip(
@@ -192,13 +233,6 @@ internal fun TtsCastConfigScreen(
                                     onClick = { roleFilter = filter },
                                     label = { Text(stringResource(ttsPickerSpeakerFilterLabel(filter))) },
                                 )
-                            }
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(stringResource(R.string.tts_cast_role_count, shownSpeakers.size, cast.speakers.size),
-                                Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
-                            TextButton(onClick = { actions.onEditSpeaker(null) }, enabled = editable) {
-                                Text(stringResource(R.string.tts_cast_add_role))
                             }
                         }
                     }
@@ -219,7 +253,7 @@ internal fun TtsCastConfigScreen(
                             }
                         }
                     }
-                    items(shownSpeakers, key = { it.name }) { speaker ->
+                    items(shownSpeakers, key = { "speaker:${it.name}" }) { speaker ->
                         TtsEnginePickerCastSpeakerCard(
                             speaker, castState, actions, preview, engine,
                             roleStatuses[speaker.name] ?: TtsPickerSpeakerRoleStatus(),
@@ -233,9 +267,12 @@ internal fun TtsCastConfigScreen(
                         }
                     }
                     items(TtsPickerSpeakerKind.entries, key = { it.name }) { kind ->
-                        TtsEnginePickerCard(title = stringResource(ttsPickerKindLabel(kind)),
-                            detail = ttsPickerVoiceName(cast.fallbackVoice(kind), castState), selected = false,
-                            onClick = { if (editable && supportsCast) actions.onVoiceTarget(TtsEnginePickerVoiceTarget(kind = kind)) })
+                        ReadAloudConfigEntry(
+                            title = stringResource(ttsPickerKindLabel(kind)),
+                            summary = ttsPickerVoiceName(cast.fallbackVoice(kind), castState),
+                            enabled = editable && supportsCast,
+                            onClick = { actions.onVoiceTarget(TtsEnginePickerVoiceTarget(kind = kind)) },
+                        )
                     }
                     item(key = "assign") {
                         Button(onClick = actions.onAssign, enabled = editable && castState.voices.isNotEmpty(),

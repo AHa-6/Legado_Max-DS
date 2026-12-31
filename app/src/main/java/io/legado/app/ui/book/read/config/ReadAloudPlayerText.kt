@@ -1,22 +1,12 @@
 package io.legado.app.ui.book.read.config
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.DragInteraction
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -32,18 +22,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntSize
 import io.legado.app.R
 import io.legado.app.help.ai.TtsCastManualKind
 import io.legado.app.help.ai.TtsCastSegmentKey
 import io.legado.app.help.ai.TtsCastManualOverride
 import io.legado.app.ui.book.read.config.ReadAloudPlayerAction.Command
 import io.legado.app.ui.theme.AppDimens
-import io.legado.app.ui.theme.composePanelShape
 import kotlinx.coroutines.flow.collect
 
 /** The transcript follows playback until a user browses; paragraph actions are explicit playback commands. */
@@ -55,16 +46,26 @@ internal fun ReadAloudPlayerText(
     onAction: (ReadAloudPlayerAction) -> Unit,
 ) {
     val listState = rememberLazyListState()
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
     val currentIndex = readAloudPlayerParagraphListIndex(playerState.paragraphs, playerState.currentParagraph)
     LaunchedEffect(
         playerState.bookUrl,
         playerState.textView.chapterIndex,
         playerState.textView.followsPlayback,
-        currentIndex,
+        currentIndex, viewport, playerState.textLoading, playerState.multiVoice,
     ) {
-        if (playerState.textView.followsPlayback && currentIndex >= 0) {
+        if (playerState.textLoading || !playerState.textView.followsPlayback || currentIndex < 0 || viewport.height == 0) {
+            return@LaunchedEffect
+        }
+        // 隔章跳转时先让目标进入可测范围；按实际段高（含角色入口）保留上下文。
+        if (listState.layoutInfo.visibleItemsInfo.none { it.index == currentIndex }) {
             listState.scrollToItem(currentIndex)
         }
+        val layout = listState.layoutInfo
+        val active = layout.visibleItemsInfo.firstOrNull { it.index == currentIndex } ?: return@LaunchedEffect
+        val space = layout.viewportSize.height - layout.beforeContentPadding - layout.afterContentPadding
+        val offset = (space - active.size).coerceAtLeast(0) / 2
+        listState.scrollToItem(currentIndex, -offset)
     }
     LaunchedEffect(listState, playerState.textView.followsPlayback) {
         if (!playerState.textView.followsPlayback) return@LaunchedEffect
@@ -84,15 +85,9 @@ internal fun ReadAloudPlayerText(
     }
     LazyColumn(
         state = listState,
-        modifier = modifier
-            .fillMaxSize()
-            .clip(composePanelShape())
-            .background(MaterialTheme.colorScheme.surfaceContainerLow),
-        contentPadding = PaddingValues(
-            horizontal = AppDimens.playerParagraphPaddingHorizontal,
-            vertical = AppDimens.playerParagraphPaddingVertical,
-        ),
-        verticalArrangement = Arrangement.spacedBy(AppDimens.playerParagraphSpacing),
+        modifier = modifier.fillMaxSize().onSizeChanged { viewport = it },
+        contentPadding = PaddingValues(vertical = AppDimens.bookInfoSectionSpacing),
+        verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSectionSpacing),
     ) {
         itemsIndexed(
             items = playerState.paragraphs,
@@ -103,7 +98,7 @@ internal fun ReadAloudPlayerText(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ReadAloudPlayerTextParagraph(
     paragraph: ReadAloudPlayerParagraph,
@@ -123,11 +118,32 @@ private fun ReadAloudPlayerTextParagraph(
     val selectedSegment = paragraph.segments.singleOrNull { it.key == speakerMenuKey }
     val createSpeakerSegment = paragraph.segments.singleOrNull { it.key == createSpeakerKey }
 
+    val dialogues = remember(paragraph, playerState.multiVoice) {
+        if (playerState.multiVoice) validDialogueRanges(paragraph) else emptyList()
+    }
+    val colors = MaterialTheme.colorScheme
+    val typography = MaterialTheme.typography
+    val currentKey = playerState.currentSegmentKey?.takeIf { activeParagraph }
+    // 只标注原文区间，不拼接片段或插入标签，避免标点脱行及纠正坐标偏移。
+    val transcript = remember(paragraph.text, dialogues, currentKey, colors) {
+        buildAnnotatedString {
+            append(paragraph.text)
+            dialogues.forEach { segment ->
+                val start = segment.key.charStart
+                val style = when {
+                    segment.key == currentKey -> SpanStyle(
+                        color = colors.onSecondaryContainer, background = colors.secondaryContainer,
+                    )
+                    segment.isDialogue -> SpanStyle(color = colors.primary)
+                    else -> return@forEach
+                }
+                addStyle(style, start, start + segment.text.length)
+            }
+        }
+    }
     Box {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = AppDimens.bookInfoTouchTarget)
+            modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget)
                 .combinedClickable(
                     role = Role.Button,
                     onClick = {},
@@ -135,33 +151,35 @@ private fun ReadAloudPlayerTextParagraph(
                         onAction(ReadAloudPlayerAction.StopFollowingText)
                         showStartMenu = true
                     },
-                )
-                .padding(vertical = AppDimens.playerParagraphSpacing),
+                ),
+            verticalArrangement = Arrangement.Center,
         ) {
-            if (!playerState.multiVoice) {
-                TranscriptText(paragraph.text, activeParagraph, dialogue = false, highlight = false)
-            } else {
-                readAloudPlayerTextParts(paragraph).forEach { part ->
-                    val segment = part.segment
-                    val canCorrect = segment != null && segment.key.dialogueIndex >= 0
-                    if (canCorrect) {
-                        val dialogue = requireNotNull(segment)
+            Text(
+                text = transcript,
+                modifier = Modifier.fillMaxWidth(),
+                style = if (activeParagraph) typography.bodyLarge.copy(
+                    fontSize = typography.titleLarge.fontSize,
+                    lineHeight = typography.headlineSmall.lineHeight,
+                    fontWeight = FontWeight.SemiBold,
+                ) else typography.bodyLarge,
+                color = if (activeParagraph) colors.onSurface else colors.onSurfaceVariant,
+            )
+            if (dialogues.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
+                    dialogues.forEach { dialogue ->
                         TextButton(
                             onClick = { speakerMenuKey = dialogue.key },
-                            modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget),
+                            modifier = Modifier.sizeIn(
+                                minWidth = AppDimens.bookInfoTouchTarget, minHeight = AppDimens.bookInfoTouchTarget,
+                            ),
+                            contentPadding = PaddingValues(horizontal = AppDimens.bookInfoSmallSpacing),
                         ) {
                             Text(
                                 text = speakerTag(dialogue),
-                                color = if (dialogue.key == playerState.currentSegmentKey) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                } else ReadAloudPlayerColors.onSurface,
+                                style = typography.labelMedium,
+                                color = if (dialogue.key == currentKey) colors.primary else colors.onSurfaceVariant,
                             )
                         }
-                        TranscriptText(part.text, activeParagraph,
-                            dialogue = dialogue.isDialogue,
-                            highlight = dialogue.key == playerState.currentSegmentKey)
-                    } else {
-                        TranscriptText(part.text, activeParagraph, dialogue = false, highlight = false)
                     }
                 }
             }
@@ -304,50 +322,6 @@ private fun ReadAloudPlayerTextParagraph(
 }
 
 @Composable
-private fun TranscriptText(text: String, activeParagraph: Boolean, dialogue: Boolean, highlight: Boolean) {
-    val shape = RoundedCornerShape(6.dp)
-    val dialogueDecoration = when {
-        highlight -> Modifier.clip(shape)
-            .background(MaterialTheme.colorScheme.secondaryContainer)
-            .border(1.dp, MaterialTheme.colorScheme.secondary, shape)
-            .padding(horizontal = 8.dp, vertical = AppDimens.playerParagraphSpacing)
-        dialogue -> Modifier.clip(shape)
-            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.16f))
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-            .padding(horizontal = 8.dp, vertical = AppDimens.playerParagraphSpacing)
-        else -> Modifier.padding(vertical = AppDimens.playerParagraphSpacing)
-    }
-    Text(
-        text = text,
-        modifier = Modifier.fillMaxWidth().then(dialogueDecoration),
-        style = MaterialTheme.typography.bodyLarge,
-        fontWeight = if (activeParagraph || highlight) FontWeight.SemiBold else FontWeight.Normal,
-        color = if (highlight) MaterialTheme.colorScheme.onSecondaryContainer
-            else if (activeParagraph) ReadAloudPlayerColors.onSurface
-            else ReadAloudPlayerColors.onSurfaceSubtle,
-    )
-}
-
-private data class ReadAloudPlayerTextPart(val text: String, val segment: ReadAloudPlayerTextSegment?)
-
-private fun readAloudPlayerTextParts(paragraph: ReadAloudPlayerParagraph): List<ReadAloudPlayerTextPart> {
-    val parts = mutableListOf<ReadAloudPlayerTextPart>()
-    var cursor = 0
-    paragraph.segments.sortedBy { it.key.charStart }.forEach { segment ->
-        val start = segment.key.charStart
-        val end = start + segment.text.length
-        if (start < cursor || start < 0 || end > paragraph.text.length ||
-            !paragraph.text.startsWith(segment.text, start)
-        ) return@forEach
-        if (start > cursor) parts += ReadAloudPlayerTextPart(paragraph.text.substring(cursor, start), null)
-        parts += ReadAloudPlayerTextPart(segment.text, segment)
-        cursor = end
-    }
-    if (cursor < paragraph.text.length) parts += ReadAloudPlayerTextPart(paragraph.text.substring(cursor), null)
-    return parts.ifEmpty { listOf(ReadAloudPlayerTextPart(paragraph.text, null)) }
-}
-
-@Composable
 private fun speakerTag(segment: ReadAloudPlayerTextSegment): String {
     val name = when (segment.manualKind) {
         TtsCastManualKind.NARRATOR -> stringResource(R.string.read_aloud_player_speaker_narrator)
@@ -423,5 +397,15 @@ private fun PlayerTextPlaceholder(
                 color = ReadAloudPlayerColors.onSurface,
             )
         }
+    }
+}
+
+private fun validDialogueRanges(paragraph: ReadAloudPlayerParagraph): List<ReadAloudPlayerTextSegment> {
+    var cursor = 0
+    return paragraph.segments.sortedBy { it.key.charStart }.filter { segment ->
+        val start = segment.key.charStart
+        if (start < cursor || !paragraph.text.startsWith(segment.text, start)) return@filter false
+        cursor = start + segment.text.length
+        segment.key.dialogueIndex >= 0
     }
 }

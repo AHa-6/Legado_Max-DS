@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentManager
@@ -408,10 +409,21 @@ open class TtsEnginePickerDialog() : BaseComposeDialogFragment() {
             }
             BackHandler(onBack = requestBack)
             val holder = rememberSaveableStateHolder()
+            val parameterTitle = when (navigation.page) {
+                ReadAloudDrawerPage.MODE -> R.string.tts_parameters_v10_mode
+                ReadAloudDrawerPage.SPEED -> R.string.tts_parameters_v10_speed
+                ReadAloudDrawerPage.TIMER -> R.string.tts_parameters_v10_timer
+                else -> null
+            }
+            val drawerHeight = (LocalConfiguration.current.screenHeightDp * 0.86f).dp
+            // 长列表保留完整窗口，快捷参数只占内容所需的高度，超高时由表单滚动。
+            val panelSize = if (parameterTitle == null) Modifier.height(drawerHeight)
+            else Modifier.heightIn(max = drawerHeight)
             Surface(shape = composePanelShape(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
-                Column(Modifier.fillMaxWidth().height((LocalConfiguration.current.screenHeightDp * 0.86f).dp)
-                    .imePadding().navigationBarsPadding().padding(AppDimens.screenPadding),
-                    verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
+                Column(Modifier.fillMaxWidth().then(panelSize)
+                    .imePadding().navigationBarsPadding()
+                    .padding(horizontal = AppDimens.panelHorizontalPadding, vertical = AppDimens.bookInfoSmallSpacing),
+                    verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = requestBack, enabled = !busy,
                             modifier = Modifier.size(AppDimens.bookInfoTouchTarget)) {
@@ -419,14 +431,22 @@ open class TtsEnginePickerDialog() : BaseComposeDialogFragment() {
                                 stringResource(R.string.tts_parameters_v10_back),
                                 Modifier.size(AppDimens.panelRowIconSize))
                         }
-                        Text(currentBook?.name ?: stringResource(R.string.speak_engine), Modifier.weight(1f),
-                            style = MaterialTheme.typography.titleMedium)
+                        Column(Modifier.weight(1f)) {
+                            if (parameterTitle != null) Text(stringResource(parameterTitle),
+                                style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = currentBook?.name ?: stringResource(R.string.speak_engine),
+                                style = if (parameterTitle == null) MaterialTheme.typography.titleMedium
+                                else MaterialTheme.typography.labelMedium,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         TextButton(onClick = { whenIdle { dismiss() } }, enabled = !busy) { Text(stringResource(R.string.close)) }
                     }
                     managerError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     if (managerBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
                     holder.SaveableStateProvider("${currentBook?.bookUrl}:${navigation.page}:$engineDraftGeneration") {
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                        Box(Modifier.weight(1f, fill = parameterTitle == null).fillMaxWidth()) {
                             val editing = editor
                             if (editing != null) {
                                 TtsScriptEditorPanel(editing, managerBusy, managerError,

@@ -1,10 +1,10 @@
 package io.legado.app.ui.book.read.config
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -15,10 +15,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import io.legado.app.R
 import io.legado.app.ui.book.read.config.ReadAloudPlayerAction.Command
 import io.legado.app.ui.theme.AppDimens
-import io.legado.app.ui.theme.composeActionShape
 
 /** 顶栏占据自己的布局空间；书页 / 原文既可点击也可横滑。 */
 @Composable
@@ -28,41 +29,79 @@ internal fun ReadAloudPlayerTopBar(
     showPageIndicator: Boolean,
     onAction: (ReadAloudPlayerAction) -> Unit,
 ) {
-    Row(modifier.fillMaxWidth().heightIn(min = AppDimens.playerTopBarTouchSize)
-        .padding(horizontal = AppDimens.bookInfoSectionSpacing),
-        verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { onAction(Command.MINIMIZE) }) {
-            Icon(Icons.Rounded.KeyboardArrowDown,
-                contentDescription = stringResource(R.string.read_aloud_player_minimize))
+    val contentColor = ReadAloudPlayerColors.onSurface
+    Row(
+        modifier = modifier.fillMaxWidth().heightIn(min = AppDimens.playerTopBarTouchSize)
+            .padding(horizontal = AppDimens.bookInfoSectionSpacing),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(
+            onClick = { onAction(Command.MINIMIZE) },
+            modifier = Modifier.size(AppDimens.playerTopBarTouchSize),
+        ) {
+            Icon(
+                Icons.Rounded.KeyboardArrowDown,
+                contentDescription = stringResource(R.string.read_aloud_player_minimize),
+                modifier = Modifier.size(AppDimens.playerTopBarIconSize),
+                tint = contentColor,
+            )
         }
-        Text(stringResource(R.string.read_aloud), modifier = Modifier.weight(1f),
-            style = MaterialTheme.typography.titleSmall, color = ReadAloudPlayerColors.onSurface)
+        Text(
+            text = stringResource(R.string.read_aloud),
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.titleMedium,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
         if (showPageIndicator) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
                 ReadAloudPlayerPage.entries.forEach { page ->
                     val selected = playerState.page == page
                     val label = stringResource(if (page == ReadAloudPlayerPage.COVER)
                         R.string.tts_player_book_page else R.string.tts_player_text)
-                    Box(Modifier.heightIn(min = AppDimens.bookInfoTouchTarget)
-                        .widthIn(min = AppDimens.bookInfoTouchTarget)
-                        .selectable(selected = selected, role = Role.Tab,
-                            onClick = { onAction(ReadAloudPlayerAction.SelectPage(page)) })
-                        .padding(horizontal = AppDimens.bookInfoSectionSpacing), contentAlignment = Alignment.Center) {
-                        Surface(shape = composeActionShape(),
-                            color = if (selected) MaterialTheme.colorScheme.primaryContainer
-                            else androidx.compose.ui.graphics.Color.Transparent) {
-                            Text(label, Modifier.padding(horizontal = AppDimens.bookInfoSectionSpacing,
-                                vertical = AppDimens.bookInfoSmallSpacing),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-                                else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(minWidth = AppDimens.playerTopBarTouchSize, minHeight = AppDimens.playerTopBarTouchSize)
+                            .selectable(
+                                selected = selected,
+                                role = Role.Tab,
+                                onClick = { onAction(ReadAloudPlayerAction.SelectPage(page)) },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            modifier = Modifier.padding(AppDimens.bookInfoSectionSpacing),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = contentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        if (selected) {
+                            HorizontalDivider(
+                                modifier = Modifier.align(Alignment.BottomCenter)
+                                    .padding(bottom = AppDimens.bookInfoSmallSpacing)
+                                    .width(AppDimens.playerPageIndicatorWidthSelected),
+                                thickness = AppDimens.compactTopBarProgressStroke,
+                                color = ReadAloudPlayerColors.accent,
+                            )
                         }
                     }
                 }
             }
         }
-        IconButton(onClick = { onAction(Command.MORE) }) {
-            Icon(Icons.Rounded.MoreHoriz, contentDescription = stringResource(R.string.more))
+        IconButton(
+            onClick = { onAction(Command.MORE) },
+            modifier = Modifier.size(AppDimens.playerTopBarTouchSize),
+        ) {
+            Icon(
+                Icons.Rounded.MoreHoriz,
+                contentDescription = stringResource(R.string.more),
+                modifier = Modifier.size(AppDimens.playerTopBarIconSize),
+                tint = contentColor,
+            )
         }
     }
 }

@@ -8,16 +8,25 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import io.legado.app.R
 import io.legado.app.domain.model.TtsCastAiMode
 import io.legado.app.domain.model.TtsPickerCast
@@ -63,49 +72,49 @@ internal fun TtsPickerCast.speakerRoleStatuses(voices: List<TtsPickerVoice>): Ma
 @Composable
 internal fun TtsEnginePickerCastAnalysisCard(castState: TtsEnginePickerCastState, actions: TtsEnginePickerCastActions) {
     val editable = !castState.busy && !castState.analyzing && !castState.localAnalyzing && !castState.loading
-    Surface(shape = composePanelShape(), color = pageCardContainerColor()) {
-        Column(Modifier.fillMaxWidth().padding(AppDimens.screenPadding),
-            verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
-            Text(stringResource(R.string.tts_cast_local_section), style = MaterialTheme.typography.titleMedium)
-            Text(stringResource(R.string.tts_cast_local_hint), style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (castState.localAnalyzing) Text(stringResource(R.string.tts_cast_local_analyzing),
-                style = MaterialTheme.typography.bodySmall)
-            Button(onClick = actions.onAnalyzeLocal, enabled = editable,
-                modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget)) {
-                Text(stringResource(R.string.tts_cast_local_action))
-            }
-            TtsEnginePickerLocalCastFeedback(castState)
-            HorizontalDivider()
-            Text(stringResource(R.string.tts_cast_ai_section), style = MaterialTheme.typography.titleMedium)
-            Text(stringResource(R.string.tts_cast_ai_hint), style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(if (castState.modelConfigured) stringResource(R.string.tts_picker_cast_model, castState.modelName)
-                else stringResource(R.string.tts_cast_no_model), style = MaterialTheme.typography.bodySmall)
-            TtsCastAiChoices(castState, actions, editable)
-            val canAnalyze = editable && castState.modelConfigured &&
-                castState.aiPermission.allows(automatic = false, enabled = castState.cast.enabled)
-            Text(stringResource(R.string.tts_cast_cache_match_hint),
-                style = MaterialTheme.typography.bodySmall)
-            if (castState.analyzing) Text(stringResource(R.string.tts_picker_cast_analyzing),
-                style = MaterialTheme.typography.bodySmall)
-            Button(onClick = { actions.onAnalyze(false) }, enabled = canAnalyze,
-                modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget)) {
-                Text(stringResource(R.string.tts_cast_analyze_assign))
-            }
-            Row {
-                TextButton(onClick = actions.onAiSettings, enabled = editable, modifier = Modifier.weight(1f)) {
-                    Text(stringResource(R.string.ai_setting))
-                }
-                TextButton(onClick = { actions.onAnalyze(true) }, enabled = canAnalyze,
-                    modifier = Modifier.weight(1f).heightIn(min = AppDimens.bookInfoTouchTarget)) {
-                    Text(stringResource(R.string.tts_cast_reanalyze_action))
-                }
-            }
-            Text(stringResource(R.string.tts_cast_analyze_assign_hint),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSectionSpacing),
+    ) {
+        Text(stringResource(R.string.tts_cast_local_section), style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(R.string.tts_cast_local_hint), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (castState.localAnalyzing) Text(stringResource(R.string.tts_cast_local_analyzing),
+            style = MaterialTheme.typography.bodySmall)
+        Button(onClick = actions.onAnalyzeLocal, enabled = editable,
+            modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget)) {
+            Text(stringResource(R.string.tts_cast_local_action))
         }
+        TtsEnginePickerLocalCastFeedback(castState)
+        HorizontalDivider()
+        Text(stringResource(R.string.tts_cast_ai_section), style = MaterialTheme.typography.titleMedium)
+        Text(stringResource(R.string.tts_cast_ai_hint), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(if (castState.modelConfigured) stringResource(R.string.tts_picker_cast_model, castState.modelName)
+            else stringResource(R.string.tts_cast_no_model), style = MaterialTheme.typography.bodySmall)
+        TtsCastAiChoices(castState, actions, editable)
+        val canAnalyze = editable && castState.modelConfigured &&
+            castState.aiPermission.allows(automatic = false, enabled = castState.cast.enabled)
+        Text(stringResource(R.string.tts_cast_cache_match_hint),
+            style = MaterialTheme.typography.bodySmall)
+        if (castState.analyzing) Text(stringResource(R.string.tts_picker_cast_analyzing),
+            style = MaterialTheme.typography.bodySmall)
+        Button(onClick = { actions.onAnalyze(false) }, enabled = canAnalyze,
+            modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget)) {
+            Text(stringResource(R.string.tts_cast_analyze_assign))
+        }
+        Row {
+            TextButton(onClick = actions.onAiSettings, enabled = editable, modifier = Modifier.weight(1f)) {
+                Text(stringResource(R.string.ai_setting))
+            }
+            TextButton(onClick = { actions.onAnalyze(true) }, enabled = canAnalyze,
+                modifier = Modifier.weight(1f).heightIn(min = AppDimens.bookInfoTouchTarget)) {
+                Text(stringResource(R.string.tts_cast_reanalyze_action))
+            }
+        }
+        Text(stringResource(R.string.tts_cast_analyze_assign_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -180,20 +189,42 @@ internal fun TtsEnginePickerCastSpeakerCard(
     val editable = !castState.loading && !castState.busy && !castState.analyzing && !castState.localAnalyzing
     val voiceId = castState.cast.voiceFor(speaker)
     val voice = castState.voices.firstOrNull { it.id == voiceId }
+    val expanded = castState.expandedSpeaker == speaker.name
+    val expandLabel = stringResource(if (expanded) R.string.homepage_collapse else R.string.expand)
     Surface(shape = composePanelShape(), color = pageCardContainerColor()) {
-        Column(Modifier.fillMaxWidth().padding(AppDimens.panelSpacing),
-            verticalArrangement = Arrangement.spacedBy(AppDimens.panelSpacing)) {
-            TtsEnginePickerCard(title = speaker.name,
-                enabled = editable,
-                detail = stringResource(ttsPickerKindLabel(speaker.kind)) + " · " +
-                    ttsPickerVoiceName(voiceId, castState),
-                selected = castState.expandedSpeaker == speaker.name,
-                onClick = { actions.onExpand(speaker.name) },
-                previewState = preview.status?.takeIf { status -> engine != null && voice != null &&
-                    status.key == previewKeyOf(engine, voice) }?.state ?: VoicePreviewState.IDLE,
-                onPreview = if (editable && engine != null && voice != null) {
-                    { preview.preview(engine, voice.toTtsVoice(), null) }
-                } else null)
+        Column(Modifier.fillMaxWidth().padding(horizontal = AppDimens.panelSpacing, vertical = AppDimens.bookInfoSmallSpacing),
+            verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.weight(1f).heightIn(min = AppDimens.bookInfoTouchTarget)
+                        .clickable(enabled = editable, role = Role.Button, onClickLabel = expandLabel) {
+                            actions.onExpand(speaker.name)
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
+                ) {
+                    Icon(if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null, modifier = Modifier.size(AppDimens.panelRowIconSize))
+                    Column(Modifier.weight(1f)) {
+                        Text(speaker.name, style = MaterialTheme.typography.titleSmall)
+                        Text(stringResource(ttsPickerKindLabel(speaker.kind)) + " · " + ttsPickerVoiceName(voiceId, castState),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+                TextButton(
+                    onClick = { actions.onVoiceTarget(TtsEnginePickerVoiceTarget(speaker = speaker.name)) },
+                    enabled = editable && castState.kind != TtsPickerEngineKind.SYSTEM,
+                    modifier = Modifier.heightIn(min = AppDimens.bookInfoTouchTarget),
+                ) { Text(stringResource(R.string.tts_cast_speaker_voice)) }
+                if (engine != null && voice != null) {
+                    VoicePreviewButton(
+                        state = preview.status?.takeIf { it.key == previewKeyOf(engine, voice) }?.state ?: VoicePreviewState.IDLE,
+                        enabled = editable,
+                        onClick = { preview.preview(engine, voice.toTtsVoice(), null) },
+                    )
+                }
+            }
             if (roleStatus.voiceUnavailable || roleStatus.aliasConflict ||
                 speaker.voiceId.isNotBlank() || speaker.kindManuallySet
             ) {
@@ -216,12 +247,7 @@ internal fun TtsEnginePickerCastSpeakerCard(
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth()) {
-                TextButton(onClick = { actions.onVoiceTarget(TtsEnginePickerVoiceTarget(speaker = speaker.name)) },
-                    enabled = editable && castState.kind != TtsPickerEngineKind.SYSTEM,
-                    modifier = Modifier.weight(1f)) { Text(stringResource(R.string.tts_cast_speaker_voice)) }
-            }
-            if (castState.expandedSpeaker == speaker.name) {
+            if (expanded) {
                 Row {
                     listOf(TtsPickerSpeakerKind.MALE, TtsPickerSpeakerKind.FEMALE, TtsPickerSpeakerKind.UNKNOWN).forEach { kind ->
                         TextButton(onClick = { actions.onKind(speaker.name, kind) }, enabled = editable,
