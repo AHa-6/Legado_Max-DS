@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ecefee">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>清简 · 蝶书 HTML 详情页预览 V1</title>
+<style>
+:root {
+  color-scheme: light;
+  --paper: #ecefee; --paper-2: #dbe3e1;
+  --text-primary: #121d1a; --text-body: #333d3a;
+  --text-secondary: #47504e; --text-helper: #5d6966;
+  --accent: #52796f; --accent-ink: #456c62; --accent-soft: #c2d2cd;
+  --on-accent: #ffffff; --line: #b6bbba; --line-subtle: #ced3d1;
+  --ink-rgb: 18,29,26; --scrim-rgb: 14,13,12;
+  --cover-paper: #dbe3e1; --cover-light: #c2d2cd;
+  --cover-middle: #52796f; --cover-dark: #456c62;
+  --cover-text: #121d1a; --cover-reverse: #ecefee;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 16px;
+  line-break: strict;
+  letter-spacing: 0;
+  -webkit-text-size-adjust: 100%;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #181715; --paper-2: #0e0d0c;
+  --text-primary: #ece2cf; --text-body: #d5ccbb;
+  --text-secondary: #b9b2a3; --text-helper: #b9b2a3;
+  --accent: #93bcb1; --accent-ink: #93bcb1; --accent-soft: #282117;
+  --on-accent: #0e0d0c; --line: #373430; --line-subtle: #23211f;
+  --ink-rgb: 236,226,207;
+}
+* { box-sizing: border-box; }
+body { margin: 0; color: var(--text-primary); background: var(--paper-2); }
+button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+button, dialog { -webkit-font-smoothing: antialiased; }
+button { border: 0; margin: 0; }
+button:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 3px; }
+button:active { background-color: var(--accent-soft); }
+button:disabled { cursor: default; }
+svg { display: block; }
+.icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; flex: 0 0 auto; }
+.icon.small { width: 16px; height: 16px; }
+.symbols { position: absolute; width: 0; height: 0; overflow: hidden; }
+.preview-bar { max-width: 480px; margin: 0 auto; padding: 0 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; color: var(--text-helper); font-size: 12px; }
+.theme-toggle { display: inline-flex; align-items: center; gap: 6px; min-width: 64px; min-height: 44px; justify-content: flex-end; padding: 0 2px; background: transparent; font-size: 12px; }
+.page { width: 100%; max-width: 480px; min-height: calc(100vh - 44px); margin: 0 auto; background: var(--paper); padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+.topbar { height: 52px; display: flex; align-items: center; gap: 4px; padding: 0 8px; background: var(--paper); }
+.icon-button { display: inline-flex; align-items: center; justify-content: center; width: 44px; min-height: 44px; border-radius: 5px; padding: 0; background: transparent; flex-shrink: 0; }
+.topbar-title { font-size: 16px; font-weight: 600; margin: 0 0 0 2px; flex: 1; }
+main { padding: 0 20px 100px; }
+.book-hero { display: grid; grid-template-columns: 108px minmax(0, 1fr); align-items: start; gap: 20px; padding: 14px 0 18px; }
+.cover-button { display: block; width: 108px; padding: 0; background: transparent; border-radius: 4px; box-shadow: 0 3px 9px rgba(18,29,26,.13); }
+.cover-art { width: 100%; height: auto; border-radius: 4px; }
+.book-copy { min-width: 0; padding-top: 1px; }
+h1 { font-size: 24px; font-weight: 650; line-height: 1.35; margin: 0; overflow-wrap: anywhere; }
+.author { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0; background: transparent; color: var(--text-secondary); font-size: 14px; }
+.book-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; line-height: 24px; color: var(--text-helper); font-size: 12px; }
+.serial { color: var(--accent-ink); font-size: 12px; }
+.source { display: flex; align-items: center; gap: 5px; padding: 0; min-height: 44px; background: transparent; font-size: 12px; color: var(--text-helper); max-width: 100%; }
+.source-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line-subtle); border-bottom: 1px solid var(--line-subtle); padding: 3px 0; }
+.quick-actions button { display: flex; gap: 7px; align-items: center; justify-content: center; min-height: 48px; padding: 0 3px; background: transparent; border-radius: 4px; font-size: 14px; }
+.quick-actions .icon { width: 18px; height: 18px; color: var(--text-secondary); }
+.chapter-section { padding: 7px 0 15px; border-bottom: 1px solid var(--line-subtle); }
+.chapter-row { min-height: 48px; padding: 6px 0; display: flex; width: 100%; align-items: center; gap: 11px; text-align: start; background: transparent; }
+.row-label { font-size: 12px; color: var(--text-helper); flex: 0 0 auto; }
+.row-content { flex: 1; min-width: 0; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.chapter-row > .icon { color: var(--text-helper); }
+.progress-caption { display: flex; justify-content: space-between; align-items: center; color: var(--text-helper); font-size: 12px; margin: 2px 0 8px 35px; gap: 8px; font-variant-numeric: tabular-nums; }
+.progress-track { height: 3px; border-radius: 0; margin-left: 35px; background: var(--line-subtle); overflow: hidden; }
+.progress-value { height: 100%; background: var(--accent); width: 17.4312%; }
+.section-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 56px; }
+h2 { margin: 0; font-size: 16px; line-height: 1.4; font-weight: 600; }
+.text-button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; min-height: 44px; min-width: 44px; padding: 0; background: transparent; color: var(--accent-ink); font-size: 13px; }
+.intro { color: var(--text-body); font-size: 17px; line-height: 1.85; text-align: justify; text-justify: inter-character; overflow-wrap: break-word; max-width: 36em; }
+.intro p { margin: 0 0 .8em; }
+.intro p:last-child { margin-bottom: 0; }
+[hidden] { display: none !important; }
+.personal { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 17px 0 18px; color: var(--text-helper); font-size: 12px; line-height: 1.8; border-bottom: 1px solid var(--line-subtle); }
+.personal span { display: inline-flex; align-items: center; gap: 5px; }
+.works { scroll-margin-top: 12px; }
+.works .section-title { min-height: 59px; }
+.works-list { display: grid; gap: 3px; }
+.work { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 68px; padding: 4px 0; background: transparent; text-align: start; }
+.mini-cover { width: 37px; height: 51px; padding: 8px 4px 4px; background: var(--cover-light); color: var(--cover-dark); font-size: 11px; line-height: 1.4; text-align: center; flex: 0 0 auto; border-radius: 2px; font-weight: 600; }
+.mini-cover.alt { background: var(--cover-middle); color: var(--cover-reverse); }
+.work-info { min-width: 0; flex: 1; }
+.work-title { display: block; font-size: 14px; line-height: 1.5; }
+.work-subtitle { display: block; color: var(--text-helper); font-size: 12px; line-height: 1.65; margin-top: 3px; }
+.work > .icon { color: var(--text-helper); }
+.sample-note { margin: 24px 0 0; color: var(--text-helper); font-size: 11px; line-height: 1.8; }
+.bottom-bar { position: fixed; z-index: 2; left: 50%; bottom: 0; transform: translateX(-50%); width: 100%; max-width: 480px; padding: 11px max(20px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left)); display: grid; grid-template-columns: 1fr 1.6fr; gap: 12px; background: var(--paper); border-top: 1px solid var(--line-subtle); }
+.bottom-button { display: inline-flex; justify-content: center; align-items: center; gap: 7px; min-height: 48px; border-radius: 6px; font-size: 15px; font-weight: 550; }
+.shelf-button { color: var(--text-primary); background: transparent; border: 1px solid var(--line); }
+.read-button { background: var(--accent); color: var(--on-accent); }
+.read-button:active { background: var(--accent-ink); }
+.toast { position: fixed; z-index: 5; bottom: calc(92px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); width: max-content; max-width: min(88vw, 420px); padding: 12px 16px; background: var(--text-primary); color: var(--paper); border-radius: 6px; font-size: 13px; line-height: 1.6; box-shadow: 0 2px 12px rgba(14,13,12,.12); }
+.sheet { position: fixed; inset: auto 0 0; margin: 0 auto; padding: 0; width: 100%; max-width: 480px; max-height: 78vh; max-height: 78dvh; background: var(--paper); color: var(--text-primary); border: 1px solid var(--line-subtle); border-bottom: 0; border-radius: 8px 8px 0 0; overscroll-behavior: contain; }
+.sheet::backdrop { background: rgba(var(--scrim-rgb), .38); }
+.sheet-header { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; background: var(--paper); padding: 6px 10px 6px 20px; border-bottom: 1px solid var(--line-subtle); z-index: 1; }
+.sheet-body { padding: 12px 20px max(20px, env(safe-area-inset-bottom)); }
+.sheet-note { color: var(--text-helper); font-size: 12px; line-height: 1.8; margin: 0 0 9px; }
+.sheet-list { display: grid; gap: 2px; }
+.sheet-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 9px 8px; border-radius: 4px; background: transparent; text-align: start; font-size: 14px; line-height: 1.5; }
+.sheet-item[aria-current="true"] { background: var(--accent-soft); color: var(--text-primary); }
+.sheet-item small { margin-left: auto; white-space: nowrap; font-size: 11px; color: var(--accent-ink); }
+.sheet-item .chapter-number { color: var(--text-helper); font-size: 12px; min-width: 24px; font-variant-numeric: tabular-nums; }
+.cover-preview { max-width: 220px; margin: 12px auto 20px; }
+.record { margin: 4px 0 12px; color: var(--text-body); font-size: 15px; line-height: 1.85; }
+@media (min-width: 600px) { .page { border-inline: 1px solid var(--line-subtle); } }
+@media (max-width: 350px) { main { padding-inline: 16px; } .book-hero { gap: 15px; grid-template-columns: 94px minmax(0,1fr); } .cover-button { width: 94px; } h1 { font-size: 22px; } .quick-actions button { gap: 5px; font-size: 13px; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="m6 15 6-6 6 6"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 5h12M8 12h12M8 19h12M3 5h.01M3 12h.01M3 19h.01"/></symbol>
+  <symbol id="i-source" viewBox="0 0 24 24"><path d="M5 7h14m-4-4 4 4-4 4M19 17H5m4-4-4 4 4 4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3Z"/></symbol>
+  <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3 3h8l10 10-8 8L3 11Z"/><circle cx="7.5" cy="7.5" r=".8"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M12 5C9 3 6 3 3 4v15c3-1 6-1 9 1 3-2 6-2 9-1V4c-3-1-6-1-9 1Zm0 0v15"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 13a9 9 0 0 1-10-10A9 9 0 1 0 21 13Z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+</defs></svg>
+<div class="preview-bar">
+  <span>清简 V1 · 离线交互预览，非实机截图</span>
+  <button class="theme-toggle" id="theme-toggle" type="button" aria-pressed="false" aria-label="切换夜间外观"><svg class="icon small" aria-hidden="true"><use id="theme-icon" href="#i-moon"/></svg><span id="theme-label">夜间</span></button>
+</div>
+<div class="page">
+  <header class="topbar" aria-label="模拟应用顶栏">
+    <button class="icon-button" type="button" aria-label="返回" data-preview="这是独立预览，没有上一级页面。"><svg class="icon" aria-hidden="true"><use href="#i-back"/></svg></button>
+    <p class="topbar-title">书籍信息</p>
+    <button class="icon-button" type="button" aria-label="分享书籍" data-preview="预览：打开书籍分享，不发送任何真实信息。"><svg class="icon" aria-hidden="true"><use href="#i-share"/></svg></button>
+    <button class="icon-button" id="more-button" type="button" aria-label="更多书籍操作"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg></button>
+  </header>
+  <main id="main-content">
+    <section class="book-hero" aria-labelledby="book-title">
+      <button class="cover-button" id="cover-button" type="button" aria-label="查看山海之间的封面大图">
+        <svg class="cover-art" id="cover-art" viewBox="0 0 216 296" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="原创示例封面：山与海的简约青绿插画，书名山海之间">
+          <rect width="216" height="296" rx="7" fill="var(--cover-paper)"/>
+          <circle cx="165" cy="172" r="25" fill="var(--cover-light)"/>
+          <path d="M0 224 60 150l50 62 29-32 77 72v44H0Z" fill="var(--cover-light)"/>
+          <path d="M0 251 65 205l52 43 38-22 61 41v29H0Z" fill="var(--cover-middle)"/>
+          <path d="M0 271c48-23 74 26 120 3s70-11 96-4v26H0Z" fill="var(--cover-dark)"/>
+          <g fill="var(--cover-text)" text-anchor="middle" font-family="sans-serif"><text x="108" y="62" font-size="34" font-weight="500">山海</text><text x="108" y="104" font-size="34" font-weight="500">之间</text><text x="108" y="134" font-size="12">林序 / 著</text></g>
+          <path d="M86 153h44" stroke="var(--cover-middle)" stroke-width="1"/>
+        </svg>
+      </button>
+      <div class="book-copy">
+        <h1 id="book-title">山海之间</h1>
+        <button class="author" id="author-button" type="button" aria-label="查看林序的其他作品">林序 著<svg class="icon small" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+        <p class="book-meta"><span>都市生活</span><span aria-hidden="true">·</span><span>218 章</span><span aria-hidden="true">·</span><span class="serial">连载</span></p>
+        <button class="source" type="button" data-preview="预览：打开“海岸书屋”的书源编辑。" aria-label="编辑书源海岸书屋"><span>书源</span><span class="source-name">海岸书屋</span><svg class="icon small" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+      </div>
+    </section>
+    <nav class="quick-actions" aria-label="书籍快捷操作">
+      <button id="catalog-button" type="button"><svg class="icon" aria-hidden="true"><use href="#i-list"/></svg>目录</button>
+      <button type="button" data-preview="预览：打开换源列表。"><svg class="icon" aria-hidden="true"><use href="#i-source"/></svg>换源</button>
+      <button type="button" data-preview="预览：打开分组选择，当前分组为“正在读”。"><svg class="icon" aria-hidden="true"><use href="#i-folder"/></svg>分组</button>
+      <button type="button" data-preview="预览：打开标签编辑，当前标签为“慢热、日常”。"><svg class="icon" aria-hidden="true"><use href="#i-tag"/></svg>标签</button>
+    </nav>
+    <section class="chapter-section" aria-label="章节与阅读进度">
+      <button class="chapter-row" type="button" data-preview="预览：打开最新章节“第 218 章 山海归来”。"><span class="row-label">最新</span><span class="row-content">第 218 章 山海归来</span><svg class="icon small" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+      <button class="chapter-row" id="record-button" type="button" aria-label="查看阅读记录"><span class="row-label">读至</span><span class="row-content" id="current-chapter">第 38 章 风从海上来</span><svg class="icon small" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+      <div class="progress-caption"><span>已读 2 小时 18 分</span><span id="progress-label">38 / 218 章 · 17%</span></div>
+      <div class="progress-track" id="reading-progress" role="progressbar" aria-label="阅读进度" aria-valuemin="0" aria-valuemax="218" aria-valuenow="38"><div class="progress-value" id="progress-value"></div></div>
+    </section>
+    <section aria-labelledby="intro-title">
+      <div class="section-title"><h2 id="intro-title">简介</h2><button class="text-button" id="intro-toggle" type="button" aria-expanded="false" aria-controls="intro-extra"><span id="intro-toggle-label">展开</span><svg class="icon small" aria-hidden="true"><use id="intro-toggle-icon" href="#i-down"/></svg></button></div>
+      <div class="intro">
+        <p>离开喧闹的城市后，沈青回到海边小镇，接手了一间只在黄昏开门的旧书店。有人带来未寄出的信，有人寻找已经失散的名字。</p>
+        <div id="intro-extra" hidden>
+          <p>潮汐往复，他慢慢发现，自己要修补的并不只是一本本旧书。那些擦肩而过的人，也在不经意间改变了彼此的生活。</p>
+          <p>一个关于重逢、日常与重新出发的故事。没有惊天动地的答案，只有认真生活的人，和那些值得被记住的小事。</p>
+        </div>
+      </div>
+    </section>
+    <div class="personal" aria-label="本书分组和标签"><span><svg class="icon small" aria-hidden="true"><use href="#i-folder"/></svg>正在读</span><span><svg class="icon small" aria-hidden="true"><use href="#i-tag"/></svg>慢热 / 日常</span></div>
+    <section class="works" id="works" aria-labelledby="works-title">
+      <div class="section-title"><h2 id="works-title" tabindex="-1">作者其他作品</h2><button class="text-button" type="button" data-preview="预览：重新搜索林序的其他作品。">刷新</button></div>
+      <div class="works-list">
+        <button class="work" type="button" data-preview="预览：打开“街角有风”的书籍详情。"><span class="mini-cover" aria-hidden="true">街角<br>有风</span><span class="work-info"><span class="work-title">街角有风</span><span class="work-subtitle">林序 · 一个普通人的春夏秋冬</span></span><svg class="icon small" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+        <button class="work" type="button" data-preview="预览：打开“等一场晴天”的书籍详情。"><span class="mini-cover alt" aria-hidden="true">等一场<br>晴天</span><span class="work-info"><span class="work-title">等一场晴天</span><span class="work-subtitle">林序 · 在寻常日子里慢慢向前</span></span><svg class="icon small" aria-hidden="true"><use href="#i-chevron"/></svg></button>
+      </div>
+    </section>
+    <p class="sample-note">示例书籍、封面与文案均为虚构，仅作排版演示。<br>未连接蝶书数据，所有操作仅在当前预览中演示。</p>
+  </main>
+  <footer class="bottom-bar" aria-label="阅读操作">
+    <button class="bottom-button shelf-button" id="shelf-button" type="button" aria-pressed="false"><svg class="icon" aria-hidden="true"><use id="shelf-icon" href="#i-plus"/></svg><span id="shelf-label">加入书架</span></button>
+    <button class="bottom-button read-button" id="read-button" type="button"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>继续阅读</button>
+  </footer>
+</div>
+<dialog class="sheet" id="sheet" aria-labelledby="sheet-title">
+  <div class="sheet-header"><h2 id="sheet-title">目录</h2><button class="icon-button" id="close-sheet" type="button" aria-label="关闭弹层"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+  <div class="sheet-body" id="sheet-body"></div>
+</dialog>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const state = { night: false, shelf: false, chapter: 38, total: 218 };
+  const chapterTitles = new Map([[36, '来信'], [37, '黄昏之前'], [38, '风从海上来'], [39, '旧书里的名字'], [40, '雨停以后'], [41, '在路上'], [42, '一盏灯'], [43, '明天见']]);
+  let toastTimer;
+  let dialogOpener;
+  function toast(message) {
+    clearTimeout(toastTimer);
+    $('toast').textContent = message;
+    $('toast').hidden = false;
+    toastTimer = setTimeout(() => { $('toast').hidden = true; }, 3000);
+  }
+  function chapterText() { return '第 ' + state.chapter + ' 章 ' + chapterTitles.get(state.chapter); }
+  function showSheet(title) {
+    dialogOpener = document.activeElement;
+    $('sheet-title').textContent = title;
+    $('sheet-body').replaceChildren();
+    $('sheet').showModal();
+  }
+  function closeSheet() { $('sheet').close(); }
+  function note(text) {
+    const p = document.createElement('p');
+    p.className = 'sheet-note';
+    p.textContent = text;
+    $('sheet-body').append(p);
+  }
+  function updateProgress() {
+    $('current-chapter').textContent = chapterText();
+    $('progress-label').textContent = state.chapter + ' / ' + state.total + ' 章 · ' + Math.round(state.chapter / state.total * 100) + '%';
+    $('progress-value').style.width = state.chapter / state.total * 100 + '%';
+    $('reading-progress').setAttribute('aria-valuenow', String(state.chapter));
+  }
+  document.querySelectorAll('[data-preview]').forEach(button => {
+    button.addEventListener('click', () => toast(button.dataset.preview));
+  });
+  $('theme-toggle').addEventListener('click', () => {
+    state.night = !state.night;
+    document.documentElement.dataset.theme = state.night ? 'dark' : 'light';
+    $('theme-toggle').setAttribute('aria-pressed', String(state.night));
+    $('theme-toggle').setAttribute('aria-label', state.night ? '切换日间外观' : '切换夜间外观');
+    $('theme-label').textContent = state.night ? '日间' : '夜间';
+    $('theme-icon').setAttribute('href', state.night ? '#i-sun' : '#i-moon');
+    document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.documentElement).getPropertyValue('--paper').trim();
+  });
+  $('intro-toggle').addEventListener('click', () => {
+    const expanded = $('intro-toggle').getAttribute('aria-expanded') !== 'true';
+    $('intro-toggle').setAttribute('aria-expanded', String(expanded));
+    $('intro-extra').hidden = !expanded;
+    $('intro-toggle-label').textContent = expanded ? '收起' : '展开';
+    $('intro-toggle-icon').setAttribute('href', expanded ? '#i-up' : '#i-down');
+  });
+  $('shelf-button').addEventListener('click', () => {
+    state.shelf = !state.shelf;
+    $('shelf-button').setAttribute('aria-pressed', String(state.shelf));
+    $('shelf-label').textContent = state.shelf ? '已在书架' : '加入书架';
+    $('shelf-icon').setAttribute('href', state.shelf ? '#i-check' : '#i-plus');
+    toast(state.shelf ? '已加入预览书架，不会修改蝶书。' : '已从预览书架移出。');
+  });
+  $('read-button').addEventListener('click', () => toast('预览：继续阅读“' + chapterText() + '”。'));
+  $('catalog-button').addEventListener('click', () => {
+    showSheet('目录');
+    note('示例目录 · 共 218 章，仅展示附近 8 章。点选可演示进度变化。');
+    const list = document.createElement('div');
+    list.className = 'sheet-list';
+    chapterTitles.forEach((title, number) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'sheet-item';
+      button.dataset.chapter = String(number);
+      if (number === state.chapter) button.setAttribute('aria-current', 'true');
+      const numberLabel = document.createElement('span');
+      numberLabel.className = 'chapter-number';
+      numberLabel.textContent = String(number);
+      const titleLabel = document.createElement('span');
+      titleLabel.textContent = title;
+      button.append(numberLabel, titleLabel);
+      if (number === state.chapter) {
+        const current = document.createElement('small');
+        current.textContent = '正在读';
+        button.append(current);
+      }
+      button.addEventListener('click', () => {
+        state.chapter = number;
+        updateProgress();
+        closeSheet();
+        toast('预览已定位到第 ' + number + ' 章，不改变真实阅读进度。');
+      });
+      list.append(button);
+    });
+    $('sheet-body').append(list);
+  });
+  $('record-button').addEventListener('click', () => {
+    showSheet('阅读记录');
+    note('以下为虚构记录，仅预览排版。');
+    const p = document.createElement('p');
+    p.className = 'record';
+    p.textContent = '累计阅读 2 小时 18 分钟，当前读至“' + chapterText() + '”。';
+    $('sheet-body').append(p);
+  });
+  $('more-button').addEventListener('click', () => {
+    showSheet('更多操作');
+    note('实际模板将使用蝶书原生菜单；这里仅演示入口。');
+    ['刷新书籍', '编辑书籍', '分享书籍', '缓存 / 导出', '详情页管理'].forEach(label => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'sheet-item';
+      button.textContent = label;
+      button.addEventListener('click', () => { closeSheet(); toast('预览：' + label + '。'); });
+      $('sheet-body').append(button);
+    });
+  });
+  $('cover-button').addEventListener('click', () => {
+    showSheet('封面');
+    const wrapper = document.createElement('div');
+    wrapper.className = 'cover-preview';
+    const art = $('cover-art').cloneNode(true);
+    art.removeAttribute('id');
+    wrapper.append(art);
+    $('sheet-body').append(wrapper);
+    note('原创示例封面，未加载外部图片。');
+  });
+  $('author-button').addEventListener('click', () => {
+    $('works-title').focus();
+    $('works').scrollIntoView({ block: 'start' });
+  });
+  $('close-sheet').addEventListener('click', closeSheet);
+  $('sheet').addEventListener('close', () => { if (dialogOpener) dialogOpener.focus({ preventScroll: true }); });
+  $('sheet').addEventListener('click', event => {
+    if (event.target !== $('sheet')) return;
+    const rect = $('sheet').getBoundingClientRect();
+    if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeSheet();
+  });
+  updateProgress();
+})();
+</script>
+</body>
+</html>
