@@ -143,7 +143,7 @@
 
 - 登录UI 网页模式（useweb）
 
-> `loginUi` 也可以直接填写 `<useweb>…</useweb>` HTML，或填写返回 `<useweb>` HTML 的 `@js:` / `<js>` 脚本（例如 `@js:buildLoginHtml()`）。此时登录弹窗保留顶部工具栏（✓ 提交、登录头查看/清除、日志），内容区显示该网页，并通过 `window.loginUI` 异步接口与 `登录URL` 脚本交互（与发现页 `<useweb>` 注入同步 `java`/`source`/`cache` 的环境不同，网页内只注入 `loginUI`）。
+> `loginUi` 也可以直接填写 `<useweb>…</useweb>` HTML，或填写返回 `<useweb>` HTML 的 `@js:` / `<js>` 脚本（例如 `@js:buildLoginHtml()`）。此时登录弹窗保留顶部工具栏（✓ 确认、登录头查看/清除、日志），内容区显示该网页，并通过 `window.loginUI` 异步接口与 `登录URL` 脚本交互（与发现页 `<useweb>` 注入同步 `java`/`source`/`cache` 的环境不同，网页内只注入 `loginUI`）。
 >
 > 弹窗随网页内容自动增高、收起，超过可见空间时在网页内滚动。切换面板或显隐表单不需要手动上报尺寸；建议让 `body` 随内容自然排版，避免用 `height:100vh` 撑满窗口。
 >
@@ -154,10 +154,10 @@
 > - `loginUI.setData(values)`：合并并保存表单字段到 `loginInfo`（直接传字段对象，兼容 `{values: {...}}` 包裹写法；`loginUI.action` 与 `loginUI.submit` 的表单参数同样两种写法都支持）。脚本内 `java.upLoginData` 推送的字段在会话期间优先于已存 `loginInfo` 被 `getData` 读到（用户随后对同键调用 `setData` 则以用户输入为准），并会在关闭登录页（含 `loginUI.close()`）时合并写入 `loginInfo`（不覆盖脚本直接 `putLoginInfo` 写入的其他键，自动剔除 `_act`）。
 > - `loginUI.action(name, values)`：在 `登录URL` 与 `jsLib` 共用的会话 Rhino 作用域中调用全局函数 `name`（如 `loginUI.action('alWebAction', form)`）。表单放在全局 `result`（Java Map，用 `result.get('账号')` 或 `String(result.get('账号'))` 读取）并作为首参传给该函数，返回 Promise（resolve 为脚本返回值，若脚本无返回值则 resolve 为 `true`）。函数内部可正常使用 `java.toast` / `java.longToast` / `java.ajax` / `java.getVerificationCode` / `java.upLoginData` / `java.showBrowser` 以及 `source.get` / `source.put` / `source.getLoginInfo` / `source.putLoginInfo` / `source.refreshExplore`。
 > - `loginUI.submit(values)`：保存表单后执行 `登录URL` 中的 `login(result)`（首参 `result` 为非空表单 Map，脚本也可直接用 `result.get(...)` 读取）。返回布尔 `false` 时保留登录页供用户修改；执行过程中脚本调用了 `java.reLoginView()` 时不关闭登录页，而是在脚本结束并回包后重新生成 `<useweb>` 刷新页面（适用于“仅填源作者后解锁”场景）；其余返回（含无返回值）视为登录完成并关闭登录界面。
-> - 点击原生工具栏 ✓ 与页面 `submit(values)` 分开：工具栏 ✓ 会先收集页面带 `name` 属性的 `input` / `select` / `textarea` 当前值合并进全局 `result`，再调用**无参** `login()`（`b === undefined` 分支，与原生登录弹窗右上角 ✓ 一致），同样遵循「`false` 不关闭、`reLoginView()` 刷新页面不关闭、其余关闭」规则。
+> - 点击原生工具栏 ✓ 与页面 `submit(values)` 分开：工具栏 ✓ 会先收集页面带 `name` 属性的 `input` / `select` / `textarea` 当前值合并进全局 `result`，再调用**无参** `login()`（`b === undefined` 分支，与原生登录弹窗右上角 ✓ 一致）。脚本正常执行结束后即关闭当前登录界面，不以返回 `false` 或 `reLoginView()` 请求阻止关闭；表单保存失败、缺少登录脚本、脚本报错或超时仍保留页面。关闭只表示结束当前确认流程，不代表账号已登录。
 > - `loginUI.close()`：关闭登录界面并结束 `SourceLoginActivity`。
 >
-> 注意：若登录页的自定义脚本依赖 `loginUrl` 中的函数（如 `alWebAction`）或 `jsLib` 中的公共函数，会话脚本作用域已同时加载二者；建议脚本在登录失败时显式 `return false`，需要重绘整个网页时调用 `java.reLoginView()`。
+> 注意：若登录页的自定义脚本依赖 `loginUrl` 中的函数（如 `alWebAction`）或 `jsLib` 中的公共函数，会话脚本作用域已同时加载二者；使用网页 `loginUI.submit` 时，建议脚本在登录失败时显式 `return false`；网页提交或自定义动作需要重绘整个网页时调用 `java.reLoginView()`。
 
 ```js
 // loginUi 示例：@js: 生成 <useweb> HTML（需保证登录URL已配置 doWebLogin 和 login 函数）

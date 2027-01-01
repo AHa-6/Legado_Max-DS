@@ -70,8 +70,9 @@ import kotlin.coroutines.CoroutineContext
  * - 脚本侧使用会话级独立 Rhino 作用域（`LoginUiUseWebScriptEngine`），保证 jsLib 函数也能读到
  *   同作用域的 `source` / `java` / `result`，且不污染全局共享作用域；
  * - 页面不 await `setData` 直接调 `action` 时，单消费者队列保证先落盘后执行动作；
- * - 脚本内调用 `java.reLoginView()` 时只在脚本结束、Promise 回包投递后延迟原位刷新页面，
- *   不提前销毁当前文档，也不因此关闭登录弹窗（样本源作者解锁分支依赖此行为留在页面）。
+ * - 网页动作或提交中调用 `java.reLoginView()` 时，只在脚本结束、Promise 回包投递后延迟原位刷新，
+ *   不提前销毁当前文档，也不因此关闭登录弹窗（样本源作者解锁分支依赖此行为留在页面）；
+ * - 工具栏 ✓ 沿用原生确认行为：脚本正常结束后关闭，不采用网页提交的刷新或 false 留页规则。
  */
 class LoginUseWebHost(
     private val activity: AppCompatActivity?,
@@ -88,13 +89,13 @@ class LoginUseWebHost(
     private val callbacks: Callbacks,
 ) : SourceLoginJsExtensions.Callback {
     interface Callbacks {
-        /** 登录脚本确认成功（返回非 false 且未请求 reLoginView），由宿主关闭对话框与 Activity */
+        /** 工具栏确认正常结束，或网页提交满足关闭条件时，由宿主关闭对话框与 Activity */
         fun onLoginSuccessDismiss()
 
         /** 页面主动调用 `loginUI.close()`，由宿主关闭登录界面 */
         fun onRequestClose()
 
-        /** 脚本请求 `reLoginView()`，在脚本结束并回包后由宿主刷新 `<useweb>` 内容（保留弹窗） */
+        /** 网页动作或提交请求 `reLoginView()`，在脚本结束并回包后刷新 `<useweb>` 内容（保留弹窗） */
         fun onRequestUseWebReload()
 
         /** 表单字段变更或 `java.upLoginData` 推送后同步回 ViewModel */
@@ -183,6 +184,7 @@ class LoginUseWebHost(
     /**
      * 工具栏 ✓：点击瞬间先在串行队列占位（保持与随后桥请求的先后顺序），
      * 同时异步收集带 name 的控件值；走无参 `login()`（对齐原生 SourceLoginDialog）。
+     * 脚本正常结束后关闭登录界面，不按网页提交的返回值或刷新请求留页。
      */
     fun submitFromToolbar() {
         if (destroyed || !submitRunning.compareAndSet(false, true)) return
@@ -498,14 +500,14 @@ class LoginUseWebHost(
             val resultJson = executeScriptSafely(callJs, merged)
             val reloadRequested = reloadTracker.consumeAndReset()
             when {
-                // 脚本请求刷新（如样本源作者解锁分支返回 true + reLoginView）：回包后刷新页面，不关弹窗
-                reloadRequested -> {
+                // 网页提交请求刷新时原位刷新；工具栏确认正常结束后仍关闭
+                !toolbar && reloadRequested -> {
                     id?.let { deliver(it, true, resultJson) }
                     scheduleReload()
                 }
 
-                LoginUiUseWeb.isScriptRejected(resultJson) -> {
-                    // login() 明确返回布尔 false：保留页面供用户修正
+                !toolbar && LoginUiUseWeb.isScriptRejected(resultJson) -> {
+                    // 仅网页 login(result) 返回布尔 false 时留页，工具栏确认与原生登录页一致
                     id?.let { deliver(it, true, "false") }
                 }
 
