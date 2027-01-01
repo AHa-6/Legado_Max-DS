@@ -1,5 +1,6 @@
 package io.legado.app.ui.main.rss.compose
 
+import io.legado.app.ui.widget.components.PopupSemanticsCleanup
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -293,18 +294,21 @@ private fun ModernRssSourceRow(
                     tint = topBarColors.contentColor
                 )
             }
-            androidx.compose.material3.DropdownMenu(
-                expanded = showMoreMenu,
-                onDismissRequest = { showMoreMenu = false }
-            ) {
-                moreMenuItems().filter { it.visible }.forEach { item ->
-                    androidx.compose.material3.DropdownMenuItem(
-                        text = { androidx.compose.material3.Text(text = item.title) },
-                        onClick = {
-                            showMoreMenu = false
-                            onMenuItem(item.id)
-                        }
-                    )
+            PopupSemanticsCleanup { cleanupPopup ->
+                androidx.compose.material3.DropdownMenu(
+                    expanded = showMoreMenu,
+                    onDismissRequest = { showMoreMenu = false }
+                ) {
+                    cleanupPopup()
+                    moreMenuItems().filter { it.visible }.forEach { item ->
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { androidx.compose.material3.Text(text = item.title) },
+                            onClick = {
+                                showMoreMenu = false
+                                onMenuItem(item.id)
+                            }
+                        )
+                    }
                 }
             }
         }

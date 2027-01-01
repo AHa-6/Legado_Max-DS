@@ -1,5 +1,6 @@
 package io.legado.app.ui.main.homepage.manage
 
+import io.legado.app.ui.widget.components.PopupSemanticsCleanup
 import io.legado.app.lib.theme.eInkGrayscale
 
 import androidx.compose.foundation.layout.Arrangement
@@ -113,32 +114,35 @@ fun BrowseRssSourcesPage(
                         contentDescription = stringResource(R.string.homepage_group_filter),
                     )
                 }
-                DropdownMenu(
-                    modifier = Modifier.eInkGrayscale(),
-                    expanded = showGroupMenu,
-                    onDismissRequest = { showGroupMenu = false },
-                ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.homepage_all_groups)) },
-                        onClick = {
-                            groupFilter = null
-                            showGroupMenu = false
-                        },
-                        leadingIcon = {
-                            if (groupFilter == null) Icon(Icons.Default.Check, null)
-                        },
-                    )
-                    allGroups.forEach { group ->
+                PopupSemanticsCleanup { cleanupPopup ->
+                    DropdownMenu(
+                        modifier = Modifier.eInkGrayscale(),
+                        expanded = showGroupMenu,
+                        onDismissRequest = { showGroupMenu = false },
+                    ) {
+                        cleanupPopup()
                         DropdownMenuItem(
-                            text = { Text(group) },
+                            text = { Text(stringResource(R.string.homepage_all_groups)) },
                             onClick = {
-                                groupFilter = group
+                                groupFilter = null
                                 showGroupMenu = false
                             },
                             leadingIcon = {
-                                if (groupFilter == group) Icon(Icons.Default.Check, null)
+                                if (groupFilter == null) Icon(Icons.Default.Check, null)
                             },
                         )
+                        allGroups.forEach { group ->
+                            DropdownMenuItem(
+                                text = { Text(group) },
+                                onClick = {
+                                    groupFilter = group
+                                    showGroupMenu = false
+                                },
+                                leadingIcon = {
+                                    if (groupFilter == group) Icon(Icons.Default.Check, null)
+                                },
+                            )
+                        }
                     }
                 }
             }

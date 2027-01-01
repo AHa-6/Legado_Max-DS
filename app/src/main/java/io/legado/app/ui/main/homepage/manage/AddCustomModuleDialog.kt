@@ -13,6 +13,7 @@
  */
 package io.legado.app.ui.main.homepage.manage
 
+import io.legado.app.ui.widget.components.PopupSemanticsCleanup
 import io.legado.app.lib.theme.eInkGrayscale
 
 import androidx.compose.foundation.layout.Column
@@ -145,23 +146,26 @@ fun AddCustomModuleDialog(
                             .menuAnchor()
                             .fillMaxWidth(),
                     )
-                    ExposedDropdownMenu(
-                        expanded = typeMenuExpanded,
-                        onDismissRequest = { typeMenuExpanded = false },
-                    ) {
-                        HomepageModuleType.entries.forEach { moduleType ->
-                            // 跳过未知类型，仅显示有效的模块类型
-                            if (moduleType == HomepageModuleType.Unknown) return@forEach
-                            // 过滤掉无限流类型（当不允许选择时）
-                            val isInfinite = HomepageViewModel.isInfinite(moduleType.key, null)
-                            if (isInfinite && !canSelectInfinite) return@forEach
-                            DropdownMenuItem(
-                                text = { Text(stringResource(moduleType.titleRes)) },
-                                onClick = {
-                                    type = moduleType.key
-                                    typeMenuExpanded = false
-                                },
-                            )
+                    PopupSemanticsCleanup { cleanupPopup ->
+                        ExposedDropdownMenu(
+                            expanded = typeMenuExpanded,
+                            onDismissRequest = { typeMenuExpanded = false },
+                        ) {
+                            cleanupPopup()
+                            HomepageModuleType.entries.forEach { moduleType ->
+                                // 跳过未知类型，仅显示有效的模块类型
+                                if (moduleType == HomepageModuleType.Unknown) return@forEach
+                                // 过滤掉无限流类型（当不允许选择时）
+                                val isInfinite = HomepageViewModel.isInfinite(moduleType.key, null)
+                                if (isInfinite && !canSelectInfinite) return@forEach
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(moduleType.titleRes)) },
+                                    onClick = {
+                                        type = moduleType.key
+                                        typeMenuExpanded = false
+                                    },
+                                )
+                            }
                         }
                     }
                 }

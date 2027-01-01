@@ -1,5 +1,6 @@
 package io.legado.app.ui.main.homepage
 
+import io.legado.app.ui.widget.components.PopupSemanticsCleanup
 import io.legado.app.lib.theme.eInkGrayscale
 
 import android.widget.Toast
@@ -236,81 +237,87 @@ fun HomepageScreen(
                                 tint = topBarColors.contentColor,
                             )
                         }
-                        DropdownMenu(
-                            modifier = Modifier.eInkGrayscale(),
-                            expanded = showOverflowMenu,
-                            onDismissRequest = { showOverflowMenu = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.homepage_switch_layout)) },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    showLayoutMenu = true
-                                },
-                            )
-                            // 预加载开关（仅在分源Tab模式下显示）
-                            if (layoutMode == 1) {
+                        PopupSemanticsCleanup { cleanupPopup ->
+                            DropdownMenu(
+                                modifier = Modifier.eInkGrayscale(),
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false },
+                            ) {
+                                cleanupPopup()
                                 DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = stringResource(R.string.homepage_preload),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                        )
-                                    },
+                                    text = { Text(stringResource(R.string.homepage_switch_layout)) },
                                     onClick = {
-                                        viewModel.setPreloadMode(if (preloadMode == 0) 1 else 0)
                                         showOverflowMenu = false
+                                        showLayoutMenu = true
                                     },
-                                    trailingIcon = {
-                                        Icon(
-                                            imageVector = if (preloadMode == 1) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
-                                            contentDescription = null,
-                                            tint = if (preloadMode == 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                        )
+                                )
+                                // 预加载开关（仅在分源Tab模式下显示）
+                                if (layoutMode == 1) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = stringResource(R.string.homepage_preload),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                            )
+                                        },
+                                        onClick = {
+                                            viewModel.setPreloadMode(if (preloadMode == 0) 1 else 0)
+                                            showOverflowMenu = false
+                                        },
+                                        trailingIcon = {
+                                            Icon(
+                                                imageVector = if (preloadMode == 1) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                                contentDescription = null,
+                                                tint = if (preloadMode == 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                            )
+                                        },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.log)) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        (context as? AppCompatActivity)?.showDialogFragment<AppLogDialog>()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.homepage_help)) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        (context as? AppCompatActivity)?.showHelp("homepageHelp")
                                     },
                                 )
                             }
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.log)) },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    (context as? AppCompatActivity)?.showDialogFragment<AppLogDialog>()
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.homepage_help)) },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    (context as? AppCompatActivity)?.showHelp("homepageHelp")
-                                },
-                            )
                         }
                         // 布局选择子菜单
-                        DropdownMenu(
-                            modifier = Modifier.eInkGrayscale(),
-                            expanded = showLayoutMenu,
-                            onDismissRequest = { showLayoutMenu = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.homepage_layout_mixed)) },
-                                onClick = {
-                                    viewModel.setLayoutMode(0)
-                                    showLayoutMenu = false
-                                },
-                                leadingIcon = {
-                                    if (layoutMode == 0) Icon(Icons.Default.Dashboard, null)
-                                },
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.homepage_layout_source_tab)) },
-                                onClick = {
-                                    viewModel.setLayoutMode(1)
-                                    showLayoutMenu = false
-                                },
-                                leadingIcon = {
-                                    if (layoutMode == 1) Icon(Icons.Default.ViewModule, null)
-                                },
-                            )
+                        PopupSemanticsCleanup { cleanupPopup ->
+                            DropdownMenu(
+                                modifier = Modifier.eInkGrayscale(),
+                                expanded = showLayoutMenu,
+                                onDismissRequest = { showLayoutMenu = false },
+                            ) {
+                                cleanupPopup()
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.homepage_layout_mixed)) },
+                                    onClick = {
+                                        viewModel.setLayoutMode(0)
+                                        showLayoutMenu = false
+                                    },
+                                    leadingIcon = {
+                                        if (layoutMode == 0) Icon(Icons.Default.Dashboard, null)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.homepage_layout_source_tab)) },
+                                    onClick = {
+                                        viewModel.setLayoutMode(1)
+                                        showLayoutMenu = false
+                                    },
+                                    leadingIcon = {
+                                        if (layoutMode == 1) Icon(Icons.Default.ViewModule, null)
+                                    },
+                                )
+                            }
                         }
                     }
                 }

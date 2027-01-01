@@ -51,22 +51,27 @@ fun NgActionMenu(
     onDismissRequest: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    DropdownMenu(
-        modifier = modifier
-            // 宽度按 NG：内容测量后夹在 96dp ~ 240dp 之间
-            .widthIn(
-                min = AppDimens.ngMenuMinWidth,
-                max = AppDimens.ngMenuMaxWidth,
-            )
-            .eInkGrayscale(),
-        expanded = expanded,
-        onDismissRequest = onDismissRequest,
-        shape = RoundedCornerShape(AppDimens.ngMenuCornerRadius),
-        containerColor = MaterialTheme.colorScheme.surface,
-        tonalElevation = 0.dp,
-        shadowElevation = AppDimens.ngMenuShadowElevation,
-        content = content,
-    )
+    PopupSemanticsCleanup { cleanupPopup ->
+        DropdownMenu(
+            modifier = modifier
+                // 宽度按 NG：内容测量后夹在 96dp ~ 240dp 之间
+                .widthIn(
+                    min = AppDimens.ngMenuMinWidth,
+                    max = AppDimens.ngMenuMaxWidth,
+                )
+                .eInkGrayscale(),
+            expanded = expanded,
+            onDismissRequest = onDismissRequest,
+            shape = RoundedCornerShape(AppDimens.ngMenuCornerRadius),
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 0.dp,
+            shadowElevation = AppDimens.ngMenuShadowElevation,
+            content = {
+                cleanupPopup()
+                content()
+            },
+        )
+    }
 }
 
 /**

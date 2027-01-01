@@ -1,5 +1,6 @@
 package io.legado.app.ui.main.bookshelf
 
+import io.legado.app.ui.widget.components.PopupSemanticsCleanup
 import io.legado.app.lib.theme.eInkGrayscale
 
 import androidx.activity.compose.BackHandler
@@ -135,18 +136,21 @@ internal fun BookshelfTagManageScreen(
                                 contentDescription = stringResource(R.string.more),
                             )
                         }
-                        DropdownMenu(
-                            modifier = Modifier.eInkGrayscale(),
-                            expanded = menuExpanded,
-                            onDismissRequest = { menuExpanded = false },
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.smart_tag_manage)) },
-                                onClick = {
-                                    menuExpanded = false
-                                    callbacks.onShowSmartTagDialog()
-                                },
-                            )
+                        PopupSemanticsCleanup { cleanupPopup ->
+                            DropdownMenu(
+                                modifier = Modifier.eInkGrayscale(),
+                                expanded = menuExpanded,
+                                onDismissRequest = { menuExpanded = false },
+                            ) {
+                                cleanupPopup()
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.smart_tag_manage)) },
+                                    onClick = {
+                                        menuExpanded = false
+                                        callbacks.onShowSmartTagDialog()
+                                    },
+                                )
+                            }
                         }
                     }
                 },

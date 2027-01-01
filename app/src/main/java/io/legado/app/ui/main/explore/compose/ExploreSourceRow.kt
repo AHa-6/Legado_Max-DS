@@ -1,5 +1,6 @@
 package io.legado.app.ui.main.explore.compose
 
+import io.legado.app.ui.widget.components.PopupSemanticsCleanup
 import io.legado.app.lib.theme.eInkGrayscale
 
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -124,27 +125,30 @@ internal fun ExploreSourceRow(
                     modifier = Modifier.size(AppDimens.exploreTitleIconSize),
                 )
             }
-            DropdownMenu(
-                modifier = Modifier.eInkGrayscale(),
-                expanded = menuExpanded,
-                onDismissRequest = { menuExpanded = false },
-            ) {
-                ExploreSourceMenuAction.entries.forEach { action ->
-                    if (action == ExploreSourceMenuAction.Login && !sourceItem.hasLoginUrl) {
-                        return@forEach
+            PopupSemanticsCleanup { cleanupPopup ->
+                DropdownMenu(
+                    modifier = Modifier.eInkGrayscale(),
+                    expanded = menuExpanded,
+                    onDismissRequest = { menuExpanded = false },
+                ) {
+                    cleanupPopup()
+                    ExploreSourceMenuAction.entries.forEach { action ->
+                        if (action == ExploreSourceMenuAction.Login && !sourceItem.hasLoginUrl) {
+                            return@forEach
+                        }
+                        DropdownMenuItem(
+                            text = { Text(text = stringResource(action.titleRes()), style = MaterialTheme.typography.bodyMedium) },
+                            onClick = {
+                                menuExpanded = false
+                                if (action == ExploreSourceMenuAction.Refresh) {
+                                    // 刷新只影响本行的分类区状态，就地处理
+                                    controller.requestRefresh(sourceItem.sourceUrl)
+                                } else {
+                                    actions.onMenuAction(sourceItem, action)
+                                }
+                            },
+                        )
                     }
-                    DropdownMenuItem(
-                        text = { Text(text = stringResource(action.titleRes()), style = MaterialTheme.typography.bodyMedium) },
-                        onClick = {
-                            menuExpanded = false
-                            if (action == ExploreSourceMenuAction.Refresh) {
-                                // 刷新只影响本行的分类区状态，就地处理
-                                controller.requestRefresh(sourceItem.sourceUrl)
-                            } else {
-                                actions.onMenuAction(sourceItem, action)
-                            }
-                        },
-                    )
                 }
             }
         }

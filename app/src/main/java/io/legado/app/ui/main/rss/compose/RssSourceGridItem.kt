@@ -1,5 +1,6 @@
 package io.legado.app.ui.main.rss.compose
 
+import io.legado.app.ui.widget.components.PopupSemanticsCleanup
 import io.legado.app.lib.theme.eInkGrayscale
 
 import androidx.compose.foundation.layout.Box
@@ -58,41 +59,44 @@ internal fun RssSourceGridItem(
                 )
             },
         )
-        DropdownMenu(
-            modifier = Modifier
-                .width(RSS_MENU_WIDTH)
-                .eInkGrayscale(),
-            expanded = menuExpanded,
-            onDismissRequest = { menuExpanded = false },
-        ) {
-            RssSourceMenuAction.entries.forEach { action ->
-                if (action == RssSourceMenuAction.Login && !sourceItem.hasLoginUrl) {
-                    return@forEach
+        PopupSemanticsCleanup { cleanupPopup ->
+            DropdownMenu(
+                modifier = Modifier
+                    .width(RSS_MENU_WIDTH)
+                    .eInkGrayscale(),
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false },
+            ) {
+                cleanupPopup()
+                RssSourceMenuAction.entries.forEach { action ->
+                    if (action == RssSourceMenuAction.Login && !sourceItem.hasLoginUrl) {
+                        return@forEach
+                    }
+                    // 「禁用」前插分割线（同 NG 的 `dividerBefore`）：把「禁用 / 删除」这两个
+                    // 破坏性操作与上面的编辑 / 置顶 / 登录隔开，长按菜单里不易误点
+                    if (action == RssSourceMenuAction.Disable) {
+                        HorizontalDivider()
+                    }
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = stringResource(action.titleRes()),
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                painter = painterResource(action.iconRes()),
+                                contentDescription = null,
+                                modifier = Modifier.size(AppDimens.rssGridMenuIconSize),
+                            )
+                        },
+                        onClick = {
+                            menuExpanded = false
+                            actions.onMenuAction(sourceItem, action)
+                        },
+                    )
                 }
-                // 「禁用」前插分割线（同 NG 的 `dividerBefore`）：把「禁用 / 删除」这两个
-                // 破坏性操作与上面的编辑 / 置顶 / 登录隔开，长按菜单里不易误点
-                if (action == RssSourceMenuAction.Disable) {
-                    HorizontalDivider()
-                }
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            text = stringResource(action.titleRes()),
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            painter = painterResource(action.iconRes()),
-                            contentDescription = null,
-                            modifier = Modifier.size(AppDimens.rssGridMenuIconSize),
-                        )
-                    },
-                    onClick = {
-                        menuExpanded = false
-                        actions.onMenuAction(sourceItem, action)
-                    },
-                )
             }
         }
     }

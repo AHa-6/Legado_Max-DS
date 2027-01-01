@@ -1,5 +1,6 @@
 package io.legado.app.ui.main.explore.compose
 
+import io.legado.app.ui.widget.components.PopupSemanticsCleanup
 import io.legado.app.lib.theme.eInkGrayscale
 
 import androidx.compose.foundation.Image
@@ -122,24 +123,27 @@ internal fun ExploreKindSelectField(
                 modifier = Modifier.width(AppDimens.exploreTitleIconSize),
             )
         }
-        DropdownMenu(
-            modifier = Modifier.eInkGrayscale(),
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-        ) {
-            chars.forEach { char ->
-                DropdownMenuItem(
-                    text = { Text(text = char, style = MaterialTheme.typography.bodyMedium) },
-                    onClick = {
-                        expanded = false
-                        if (char == selected) return@DropdownMenuItem
-                        controller.setInfoMapValue(sourceUrl, kind.title, char)
-                        kind.action?.takeIf { it.isNotBlank() }?.let {
-                            controller.evalAction(sourceUrl, it, kind.title)
-                        }
-                        onSelected?.invoke(char)
-                    },
-                )
+        PopupSemanticsCleanup { cleanupPopup ->
+            DropdownMenu(
+                modifier = Modifier.eInkGrayscale(),
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+            ) {
+                cleanupPopup()
+                chars.forEach { char ->
+                    DropdownMenuItem(
+                        text = { Text(text = char, style = MaterialTheme.typography.bodyMedium) },
+                        onClick = {
+                            expanded = false
+                            if (char == selected) return@DropdownMenuItem
+                            controller.setInfoMapValue(sourceUrl, kind.title, char)
+                            kind.action?.takeIf { it.isNotBlank() }?.let {
+                                controller.evalAction(sourceUrl, it, kind.title)
+                            }
+                            onSelected?.invoke(char)
+                        },
+                    )
+                }
             }
         }
     }

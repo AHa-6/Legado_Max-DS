@@ -15,6 +15,7 @@
  */
 package io.legado.app.ui.main.homepage.manage
 
+import io.legado.app.ui.widget.components.PopupSemanticsCleanup
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -293,19 +294,22 @@ private fun RssDiscoverTab(
                     .menuAnchor()
                     .fillMaxWidth()
             )
-            ExposedDropdownMenu(
-                expanded = typeMenuExpanded,
-                onDismissRequest = { typeMenuExpanded = false }
-            ) {
-                HomepageModuleType.entries.forEach { moduleType ->
-                    if (moduleType == HomepageModuleType.Unknown) return@forEach
-                    DropdownMenuItem(
-                        text = { Text(stringResource(moduleType.titleRes)) },
-                        onClick = {
-                            selectedModuleType = moduleType.key
-                            typeMenuExpanded = false
-                        }
-                    )
+            PopupSemanticsCleanup { cleanupPopup ->
+                ExposedDropdownMenu(
+                    expanded = typeMenuExpanded,
+                    onDismissRequest = { typeMenuExpanded = false }
+                ) {
+                    cleanupPopup()
+                    HomepageModuleType.entries.forEach { moduleType ->
+                        if (moduleType == HomepageModuleType.Unknown) return@forEach
+                        DropdownMenuItem(
+                            text = { Text(stringResource(moduleType.titleRes)) },
+                            onClick = {
+                                selectedModuleType = moduleType.key
+                                typeMenuExpanded = false
+                            }
+                        )
+                    }
                 }
             }
         }
