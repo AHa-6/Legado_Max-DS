@@ -174,6 +174,11 @@ object AppDimens {
     /** 封面圆角，对齐 View 版 CoverImageView 的 12px 描边圆角 */
     val bookCoverCornerRadius: Dp = 4.dp
 
+    // ── 经典详情页：Max 原生简介的默认留白与自然行高 ──
+    val bookInfoClassicIntroInset: Dp = 8.dp
+    val bookInfoClassicIntroMinHeight: Dp = 48.dp
+    const val CLASSIC_INTRO_LINE_HEIGHT = 1.17f
+
     // ── 详情页：MD3 版式，视觉尺寸与触控尺寸分别定义 ──
     val bookInfoCoverWidth: Dp = 112.dp
     val bookInfoSpacing: Dp = 12.dp

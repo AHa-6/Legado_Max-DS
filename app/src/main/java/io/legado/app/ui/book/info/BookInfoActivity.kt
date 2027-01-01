@@ -11,7 +11,12 @@ import android.view.LayoutInflater
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnLayout
 import io.legado.app.ui.book.info.html.BookInfoHtmlDataBuilder
 import io.legado.app.ui.widget.text.ScrollTextView
@@ -72,6 +77,8 @@ import io.legado.app.help.config.classicTemplate
 import io.legado.app.help.config.isSectionVisible
 import io.legado.app.ui.book.info.compose.BookInfoActions as PageActions
 import io.legado.app.ui.book.info.compose.BookInfoScreen
+import io.legado.app.ui.book.info.compose.BookInfoClassicContent
+import io.legado.app.ui.book.info.compose.isBookInfoComplexIntro
 import io.legado.app.ui.book.info.html.BookInfoHtmlPage
 import io.legado.app.ui.book.info.html.BookInfoHtmlPageHandler
 import io.legado.app.help.webView.PooledWebView
@@ -133,6 +140,7 @@ import io.legado.app.utils.postEvent
 import io.legado.app.utils.sendToClip
 import io.legado.app.utils.setHtml
 import io.legado.app.utils.setLightStatusBar
+import io.legado.app.utils.setOnApplyWindowInsetsListenerCompat
 import io.legado.app.utils.setMarkdown
 import io.legado.app.utils.setEdgeEffectColor
 import io.legado.app.utils.showDialogFragment
@@ -316,9 +324,11 @@ class BookInfoActivity :
             view.revealOnFocusHint = false
         }
         // 简介有可能晚于封面色板完成后才创建，创建时也要应用当前颜色。
-        coverColorScheme?.let { scheme ->
-            view.setTextColor(scheme.onSurface.toArgb())
-            view.setLinkTextColor(scheme.primary.toArgb())
+        if (appliedTemplate?.type != DetailTemplateType.COMPOSE) {
+            coverColorScheme?.let { scheme ->
+                view.setTextColor(scheme.onSurface.toArgb())
+                view.setLinkTextColor(scheme.primary.toArgb())
+            }
         }
         view
     }
@@ -341,7 +351,7 @@ class BookInfoActivity :
     private var templateJob: Job? = null
     private var appliedTemplate: DetailPageTemplate? = null
     private var menuRequested by mutableStateOf(false)
-    // 简介和作品不在 BookInfoUiState 中；只标记需要从原有 LiveData 重新取样，不另存业务状态。
+    // HTML 仍从书籍和作品 LiveData 取样；revision 不代替原生简介的独立字符串快照。
     private var htmlRevision by mutableIntStateOf(0)
 
     private val pageActions by lazy {
@@ -435,18 +445,41 @@ class BookInfoActivity :
         }
         appliedTemplate = template
         val md3 = template.type == DetailTemplateType.MD3
+        val classic = template.type == DetailTemplateType.COMPOSE
+        // 原生经典和 MD3 互斥；隐藏的控制器不再决定经典的系统栏或内容避让。
+        binding.titleBar.gone(!classic)
+        binding.composeTopBar.gone(classic)
+        supportActionBar?.setDisplayShowTitleEnabled(classic)
+        contentBgColor = -1
+        if (classic) {
+            coverColorScheme = null
+            binding.vwBg.setBackgroundColor(0x50000000)
+            binding.titleBar.refreshTopBarContentColor()
+        } else {
+            binding.vwBg.background = backdropDrawable
+        }
+        if (classic) {
+            updateClassicSideInsets(ViewCompat.getRootWindowInsets(binding.vwBg))
+        } else {
+            updateTemplateTopPadding()
+        }
+        refreshDetailSystemBar()
         val showBackdrop = template.type != DetailTemplateType.HTML &&
             template.isSectionVisible(DetailSectionKey.COVER)
         binding.refreshLayout.gone(!md3)
         binding.flAction.gone(!md3)
         binding.composeTemplate.gone(md3)
-        binding.bgBook.gone(!showBackdrop)
-        if (showBackdrop) {
-            loadBackdropCover()
-        } else {
+        binding.bgBook.gone(!md3 || !showBackdrop)
+        binding.classicBgBook.gone(!classic || !showBackdrop)
+        if (!md3 || !showBackdrop) {
             Glide.with(this).clear(binding.bgBook)
             binding.bgBook.setImageDrawable(null)
         }
+        if (!classic || !showBackdrop) {
+            Glide.with(this).clear(binding.classicBgBook)
+            binding.classicBgBook.setImageDrawable(null)
+        }
+        if (showBackdrop) loadBackdropCover()
         if (md3) {
             installComposeHeader(template)
             installComposeBody(template)
@@ -460,19 +493,22 @@ class BookInfoActivity :
     }
 
     private fun installTemplatePage(template: DetailPageTemplate) {
+        val content = BookInfoClassicContent(introContainer, authorWorksView)
         val host = binding.composeTemplate
         host.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         host.setContent {
             LegadoTheme {
                 val colors = MaterialTheme.colorScheme
-                SideEffect { applyDetailColorScheme(colors) }
+                SideEffect {
+                    if (template.type == DetailTemplateType.COMPOSE) applyClassicColorScheme(colors)
+                    else applyDetailColorScheme(colors)
+                }
                 val state = composeState.state
                 if (template.type == DetailTemplateType.COMPOSE) {
                     BookInfoScreen(
                         template = template,
                         state = state,
-                        introView = introContainer,
-                        authorWorksView = authorWorksView,
+                        content = content,
                         actions = pageActions,
                     )
                 } else {
@@ -507,12 +543,19 @@ class BookInfoActivity :
         introWebJob?.cancel()
         glideImageGetter?.clear()
         glideImageGetter = null
+        // 用 String 值驱动 Compose；网络详情可能原地改写同一个 Book 实例。
+        val intro = if (isPreview) BookInfoHtmlDataBuilder.plainIntro(book) else book.getDisplayIntro()
+        composeState.update { copy(introText = intro) }
         // 作者作品的边距不能依赖简介是否显示。
         if (template.type != DetailTemplateType.HTML) {
             val side = (template.horizontalPadding ?: 8).dpToPx()
             authorWorksView.setPadding(side, authorWorksView.paddingTop, side, authorWorksView.paddingBottom)
         }
         if (template.type == DetailTemplateType.HTML || !template.isSectionVisible(DetailSectionKey.INTRO)) {
+            destroyWeb()
+            return
+        }
+        if (template.type == DetailTemplateType.COMPOSE && !isBookInfoComplexIntro(intro)) {
             destroyWeb()
             return
         }
@@ -636,8 +679,17 @@ class BookInfoActivity :
         installBackdropGradient()
         installBackdropCover()
         installFloatingTopBar()
-        binding.composeTopBar.addOnLayoutChangeListener { bar, _, _, _, bottom, _, _, _, _ ->
-            binding.composeTemplate.setPadding(bar.paddingLeft, bottom, bar.paddingRight, 0)
+        // 观察共同父容器，不替换 TitleBar 自己的状态栏顶距监听，也不消费子控件的 inset。
+        binding.vwBg.setOnApplyWindowInsetsListenerCompat { _, insets ->
+            updateClassicSideInsets(insets)
+            insets
+        }
+        ViewCompat.requestApplyInsets(binding.vwBg)
+        binding.composeTopBar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateTemplateTopPadding()
+        }
+        binding.titleBar.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateTemplateTopPadding()
         }
         loadDetailTemplate()
         viewModel.bookData.observe(this) { showBook(it) }
@@ -676,13 +728,46 @@ class BookInfoActivity :
     override fun onPrepareOptionsMenu(menu: Menu): Boolean {
         val prepared = super.onPrepareOptionsMenu(menu)
         // 兼容菜单准备和系统栏更新共用当前详情页色板。
-        bookInfoTopBar?.refreshSystemBar()
+        refreshDetailSystemBar()
         return prepared
     }
 
     override fun setupSystemBar() {
         super.setupSystemBar()
-        bookInfoTopBar?.refreshSystemBar()
+        refreshDetailSystemBar()
+    }
+
+    private fun refreshDetailSystemBar() {
+        if (appliedTemplate?.type == DetailTemplateType.COMPOSE) {
+            // 与上游 themeMode=dark 的透明 TitleBar 一致，不跟随 MD3 的正文色板。
+            setLightStatusBar(false)
+        } else {
+            bookInfoTopBar?.refreshSystemBar()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun updateClassicSideInsets(insets: WindowInsetsCompat?) {
+        if (appliedTemplate?.type != DetailTemplateType.COMPOSE) return
+        // 沿用原悬浮顶栏的侧边避让条件；只补左右，顶部仍由 TitleBar 自身维护。
+        val systemUi = window.decorView.systemUiVisibility
+        val drawsUnderStatusBar = systemUi and View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN != 0 ||
+            window.attributes.flags and WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS != 0
+        val sides = if (drawsUnderStatusBar) {
+            insets?.getInsets(WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.navigationBars())
+        } else null
+        val bar = binding.titleBar
+        bar.setPadding(sides?.left ?: 0, bar.paddingTop, sides?.right ?: 0, bar.paddingBottom)
+        updateTemplateTopPadding()
+    }
+
+    private fun updateTemplateTopPadding() {
+        val bar = if (appliedTemplate?.type == DetailTemplateType.COMPOSE) {
+            binding.titleBar
+        } else {
+            binding.composeTopBar
+        }
+        binding.composeTemplate.setPadding(bar.paddingLeft, bar.bottom, bar.paddingRight, 0)
     }
 
     override fun onMenuOpened(featureId: Int, menu: Menu): Boolean {
@@ -1260,6 +1345,11 @@ class BookInfoActivity :
         if (template.type == DetailTemplateType.HTML || !template.isSectionVisible(DetailSectionKey.COVER)) return
         val cover = backdropCover ?: return
         if (isFinishing || isDestroyed) return
+        if (template.type == DetailTemplateType.COMPOSE) {
+            BookCover.loadBlur(this, cover.path, false, cover.sourceOrigin)
+                .into(binding.classicBgBook)
+            return
+        }
         val bgBook = binding.bgBook
         // 新旧系统和横竖屏均使用实际显示比例，首次测量前由布局监听补发请求。
         if (bgBook.width <= 0 || bgBook.height <= 0) return
@@ -1273,6 +1363,7 @@ class BookInfoActivity :
 
     private fun showCover(book: Book) {
         binding.bgBook.colorFilter = EInkRender.androidFilterOrNull()
+        binding.classicBgBook.colorFilter = EInkRender.androidFilterOrNull()
         val displayCover = BookCover.getDisplayCover(book)
         backdropCover = BackdropCover(displayCover, book.origin)
         composeState.update {
@@ -1605,7 +1696,9 @@ class BookInfoActivity :
             scrollView = scrollView,
             topBar = topBar,
             window = window,
-            onLightStatusBarChanged = { setLightStatusBar(it) },
+            onLightStatusBarChanged = {
+                if (appliedTemplate?.type != DetailTemplateType.COMPOSE) setLightStatusBar(it)
+            },
         )
         bookInfoTopBar = controller
         coverColorScheme?.let {
@@ -1613,6 +1706,23 @@ class BookInfoActivity :
         }
         controller.install()
         binding.refreshLayout.setOnChildScrollUpCallback { _, _ -> !controller.isExpanded }
+    }
+
+    /** 经典沿用上游背景/次要文字/作品刷新色，不将 MD3 的封面色板写入共享 View。 */
+    private fun applyClassicColorScheme(scheme: ColorScheme) {
+        val background = scheme.background.toArgb()
+        if (contentBgColor != background) {
+            contentBgColor = background
+            binding.root.setBackgroundColor(background)
+        }
+        if (initIntroView) {
+            introTextView.setTextColor(scheme.onSurfaceVariant.toArgb())
+            introTextView.setLinkTextColor(scheme.primary.toArgb())
+        }
+        val summary = ContextCompat.getColor(this, R.color.tv_text_summary)
+        authorWorksBinding.tvAuthorOtherWorksState.setTextColor(summary)
+        authorWorksBinding.ivAuthorOtherWorksRefresh.imageTintList =
+            android.content.res.ColorStateList.valueOf(summary)
     }
 
     /** 统一头部、正文、顶部按钮、FAB 与 View 边界，取色只在头部发起一次。 */

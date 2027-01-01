@@ -366,7 +366,7 @@ private fun TemplateCard(
         onToggleSelect = onToggleSelect,
         actions = {
             ConfigActionButton(
-                text = stringResource(R.string.apply),
+                text = stringResource(if (isCurrent) R.string.applied else R.string.apply),
                 onClick = onApply,
                 highlighted = isCurrent,
             )

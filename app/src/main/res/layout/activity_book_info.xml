@@ -4,6 +4,19 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent">
 
+    <!-- 经典沿用 Max 全屏 CPU 模糊；与 MD3 分开，避免平台显示模糊叠加。 -->
+    <ImageView
+        android:id="@+id/classic_bg_book"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:importantForAccessibility="no"
+        android:scaleType="centerCrop"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
     <!-- MD3：显示高度不超过窗口及 480dp；解码请求和单次模糊由 BookInfoBackdrop 按系统版本处理。 -->
     <ImageView
         android:id="@+id/bg_book"
@@ -79,20 +92,20 @@
             android:layout_height="match_parent"
             android:visibility="gone" />
 
-        <!-- 隐藏的 ActionBar 兼容宿主；可见按钮全部由 Compose 顶部行提供。 -->
+        <!-- 经典显示 Max 同款透明原生顶栏；MD3/HTML 使用下面的悬浮顶栏。 -->
         <io.legado.app.ui.widget.TitleBar
             android:id="@+id/title_bar"
             android:layout_width="match_parent"
-            android:layout_height="64dp"
+            android:layout_height="wrap_content"
             android:layout_gravity="top"
             android:background="@android:color/transparent"
             android:stateListAnimator="@null"
-            app:elevation="0dp"
-            app:fitStatusBar="false"
-            app:liftOnScroll="false"
             android:visibility="gone"
-            android:importantForAccessibility="noHideDescendants"
-            app:skipTopBarConfig="true" />
+            app:elevation="0dp"
+            app:fitStatusBar="true"
+            app:liftOnScroll="false"
+            app:themeMode="dark"
+            app:title="@string/book_info" />
 
         <androidx.compose.ui.platform.ComposeView
             android:id="@+id/compose_top_bar"

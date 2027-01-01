@@ -63,6 +63,9 @@ private sealed interface DetailBodyGroup {
     data object AuthorWorks : DetailBodyGroup
 }
 
+/** 两个布局方向共享宿主 View；纯文本简介不再挂载旧 TextView。 */
+internal class BookInfoClassicContent(val intro: View, val authorWorks: View)
+
 /**
  * 书籍详情页 Compose 主体（View 体系迁移）。
  *
@@ -74,35 +77,32 @@ private sealed interface DetailBodyGroup {
  * 对应原 activity_book_info.xml；
  * 横屏：左栏（封面 + 信息）+ 竖分隔线 + 右栏（简介独立滚动 + 底部操作栏），
  * 对应原 layout-land/activity_book_info.xml，无下拉刷新、无弧形、无作者其他作品。
- * 两个方向均复用蝶书宿主的简介；作者作品与 MD3 共用同一个列表。
+ * 纯文本简介跟随上游 Compose 排版，复杂简介及作者作品保留宿主的既有渲染链路。
+ * 背景和原生 TitleBar 由宿主管理，不再共用 MD3 的悬浮顶栏。
  */
 @Composable
-fun BookInfoScreen(
+internal fun BookInfoScreen(
+    modifier: Modifier = Modifier,
     template: DetailPageTemplate,
     state: BookInfoUiState,
-    authorWorksView: View,
-    introView: View,
+    content: BookInfoClassicContent,
     actions: BookInfoActions,
-    modifier: Modifier = Modifier,
 ) {
     val isLandscape =
         LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     if (isLandscape) {
         BookInfoScreenLandscape(
-            spec = bookInfoLandscapeSpec(template),
             template = template,
             state = state,
-            introView = introView,
+            content = content,
             actions = actions,
             modifier = modifier,
         )
     } else {
         BookInfoScreenPortrait(
-            spec = bookInfoPortraitSpec(template),
             template = template,
             state = state,
-            authorWorksView = authorWorksView,
-            introView = introView,
+            content = content,
             actions = actions,
             modifier = modifier,
         )
@@ -112,14 +112,13 @@ fun BookInfoScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BookInfoScreenPortrait(
-    spec: BookInfoLayoutSpec,
+    modifier: Modifier = Modifier,
     template: DetailPageTemplate,
     state: BookInfoUiState,
-    authorWorksView: View,
-    introView: View,
+    content: BookInfoClassicContent,
     actions: BookInfoActions,
-    modifier: Modifier = Modifier,
 ) {
+    val spec = bookInfoPortraitSpec(template)
     Column(modifier = modifier.fillMaxSize()) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth().weight(1f)) {
             val scrollState = rememberScrollState()
@@ -180,9 +179,13 @@ private fun BookInfoScreenPortrait(
                                     state = state,
                                     actions = actions,
                                 )
-                                DetailBodyGroup.Intro -> BookInfoHostedView(introView, Modifier.padding(horizontal = template.horizontalPadding?.dp ?: 8.dp))
+                                DetailBodyGroup.Intro -> BookInfoIntroSection(
+                                    template = template,
+                                    introText = state.introText,
+                                    introView = content.intro,
+                                )
                                 DetailBodyGroup.AuthorWorks -> if (state.showAuthorOtherWorks) {
-                                    BookInfoHostedView(authorWorksView)
+                                    BookInfoHostedView(content.authorWorks)
                                 }
                             }
                         }
@@ -227,13 +230,13 @@ private fun groupBodySections(keys: List<DetailSectionKey>): List<DetailBodyGrou
 
 @Composable
 private fun BookInfoScreenLandscape(
-    spec: BookInfoLayoutSpec,
+    modifier: Modifier = Modifier,
     template: DetailPageTemplate,
     state: BookInfoUiState,
-    introView: View,
+    content: BookInfoClassicContent,
     actions: BookInfoActions,
-    modifier: Modifier = Modifier,
 ) {
+    val spec = bookInfoLandscapeSpec(template)
     // 对应原 layout-land 布局：左栏封面+信息（可滚），1dp 竖分隔线，右栏简介+底部操作栏。
     // 旧版 upBgColorScheme 会 llInfo.setBackgroundColor(backgroundColor) 把标题栏以下整块
     // 铺成主题背景色（横屏下模糊底图不可见），这里在根容器铺同样的背景保持观感一致
@@ -301,7 +304,12 @@ private fun BookInfoScreenLandscape(
                     .verticalScroll(rememberScrollState()),
             ) {
                 if (template.isSectionVisible(DetailSectionKey.INTRO)) {
-                    BookInfoHostedView(introView, Modifier.padding(horizontal = template.horizontalPadding?.dp ?: 8.dp))
+                    BookInfoIntroSection(
+                        template = template,
+                        introText = state.introText,
+                        introView = content.intro,
+                        landscape = true,
+                    )
                 }
             }
             BookInfoBottomBar(state = state, actions = actions)

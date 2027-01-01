@@ -13,6 +13,8 @@ data class BookInfoUiState(
     val originName: String = "",
     val origin: String? = null,
     val coverPath: String? = null,
+    // Book.equals 只比较 bookUrl；简介必须保留当次字符串，才能响应同实例的详情更新。
+    val introText: String? = null,
     val kinds: List<String> = emptyList(),
     val tags: List<String> = emptyList(),
     val groupNames: String? = null,
