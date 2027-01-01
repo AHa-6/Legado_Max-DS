@@ -22,6 +22,16 @@ import java.util.concurrent.TimeUnit
 /** 使用真实 BaseSource/Rhino，只有共享库边界为替身；本任务只写回归源，不执行 JVM。 */
 class TtsCatalogueScriptCancellationTest {
     private val engine = TtsEngineSetting(id = "cancel-test", script = "")
+    // If Rhino stops observing its Job, completion must fail the assertion, not hang the JVM.
+    private val slowScript = """
+        entered.countDown();
+        var deadline = Date.now() + 3500;
+        for (var i = 0; i < 50000000 && Date.now() < deadline; i++) {}
+    """.trimIndent()
+
+    private fun scriptExecutor() = Executors.newSingleThreadExecutor { task ->
+        Thread(task, "tts-catalogue-cancellation").apply { isDaemon = true }
+    }
 
     @Before fun setUp() {
         mockkObject(SharedJsScope)
@@ -82,10 +92,10 @@ class TtsCatalogueScriptCancellationTest {
     @Test fun `慢目录在Rhino指令点取消且向外还原CancellationException`() {
         val job = Job()
         val entered = CountDownLatch(1)
-        val pool = Executors.newSingleThreadExecutor()
+        val pool = scriptExecutor()
         try {
             val loading = pool.submit<Any?> {
-                engine.evalJS("entered.countDown(); while (true) {}", job) {
+                engine.evalJS(slowScript, job) {
                     put("entered", entered)
                 }
             }
@@ -123,13 +133,13 @@ class TtsCatalogueScriptCancellationTest {
         val outer = Job()
         val inner = Job()
         val entered = CountDownLatch(1)
-        val pool = Executors.newSingleThreadExecutor()
+        val pool = scriptExecutor()
         try {
             val loading = pool.submit<Boolean> {
                 runScriptWithContext(outer) {
                     val previous = rhinoContext.coroutineContext
                     try {
-                        engine.evalJS("entered.countDown(); while (true) {}", inner) {
+                        engine.evalJS(slowScript, inner) {
                             put("entered", entered)
                         }
                         fail("running inner script must be cancelled")

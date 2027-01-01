@@ -15,15 +15,22 @@ internal interface TtsCastAttributionPreferences {
     fun write(changes: Map<String, String?>)
 }
 
-/** 有界缓存只存指纹与角色名。损坏记录回退本地归因，写入与索引淘汰在同一锁内完成。 */
+/** 自动归属缓存有界并可淘汰；人工记录独立索引，容量不足时拒绝新写入，不删除旧纠正。 */
 internal class TtsCastAttributionCache(private val preferences: TtsCastAttributionPreferences) {
     private val mutex = Mutex()
     private val gson = Gson()
     private fun key(identity: TtsCastChapterIdentity) = preferenceKey(identity)
+    private fun manualKey(identity: TtsCastManualChapterIdentity) = manualPreferenceKey(identity)
     private fun bytes(text: String?): Long = text?.toByteArray(Charsets.UTF_8)?.size?.toLong() ?: 0
     private fun index(): List<String> = try {
         gson.fromJson<List<String>>(preferences.read(INDEX), object : TypeToken<List<String>>() {}.type)
             ?.filter { it.startsWith("ttsCastAttribution_") }?.distinct()?.take(MAX_CHAPTERS).orEmpty()
+    } catch (cancel: CancellationException) { throw cancel
+    } catch (_: Exception) { emptyList() }
+
+    private fun manualIndex(): List<String> = try {
+        gson.fromJson<List<String>>(preferences.read(MANUAL_INDEX), object : TypeToken<List<String>>() {}.type)
+            ?.filter { it.startsWith("ttsCastManualAttribution_") }?.distinct()?.take(MAX_MANUAL_RECORDS).orEmpty()
     } catch (cancel: CancellationException) { throw cancel
     } catch (_: Exception) { emptyList() }
 
@@ -44,7 +51,107 @@ internal class TtsCastAttributionCache(private val preferences: TtsCastAttributi
         }
     }
 
-    suspend fun write(attribution: TtsCastChapterAttribution): Boolean = withContext(Dispatchers.IO) {
+    suspend fun readManual(identity: TtsCastManualChapterIdentity): TtsCastManualChapterAttribution? =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                currentCoroutineContext().ensureActive()
+                try {
+                    val json = preferences.read(manualKey(identity)) ?: return@withLock null
+                    if (bytes(json) > MAX_CHAPTER_BYTES) return@withLock null
+                    gson.fromJson(json, TtsCastManualChapterAttribution::class.java)?.takeIf { record ->
+                        record.identity.matches(identity) && record.revision >= 0 &&
+                            record.assignments.size <= MAX_KEYS &&
+                            record.assignments.map { it.key }.distinct().size == record.assignments.size &&
+                            record.assignments.all { validKey(it.key) && validManualOverride(it.override) }
+                    }
+                } catch (cancel: CancellationException) { throw cancel
+                } catch (_: Exception) { null }
+            }
+        }
+
+    /** Store one line atomically; the receipt can undo only while no later manual edit has landed. */
+    suspend fun updateManual(
+        identity: TtsCastManualChapterIdentity,
+        key: TtsCastSegmentKey,
+        override: TtsCastManualOverride?,
+    ): TtsCastManualAttributionUndo? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            currentCoroutineContext().ensureActive()
+            if (!validKey(key) || (override != null && !validManualOverride(override))) return@withLock null
+            val current = readManualLocked(identity) ?: TtsCastManualChapterAttribution(identity)
+            val entries = current.assignments.associateBy { it.key }.toMutableMap()
+            val previous = entries[key]?.override
+            if (previous == override) return@withLock null
+            if (override == null) entries.remove(key)
+            else entries[key] = TtsCastManualLineAttribution(key, override)
+            val next = current.copy(
+                assignments = entries.values.toList(),
+                revision = (current.revision + 1L).coerceAtLeast(1L),
+            )
+            if (!writeManualLocked(next)) throw IllegalStateException("人工纠正记录超出缓存容量")
+            TtsCastManualAttributionUndo(identity, key, previous, override, next.revision)
+        }
+    }
+
+    suspend fun undoManual(undo: TtsCastManualAttributionUndo): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            currentCoroutineContext().ensureActive()
+            val current = readManualLocked(undo.identity) ?: return@withLock false
+            if (current.revision != undo.expectedRevision) return@withLock false
+            val entries = current.assignments.associateBy { it.key }.toMutableMap()
+            if (entries[undo.key]?.override != undo.written) return@withLock false
+            if (undo.previous == null) entries.remove(undo.key)
+            else entries[undo.key] = TtsCastManualLineAttribution(undo.key, undo.previous)
+            writeManualLocked(current.copy(
+                assignments = entries.values.toList(),
+                revision = (current.revision + 1L).coerceAtLeast(1L),
+            ))
+        }
+    }
+
+    private fun readManualLocked(identity: TtsCastManualChapterIdentity): TtsCastManualChapterAttribution? {
+        return try {
+            val json = preferences.read(manualKey(identity)) ?: return null
+            if (bytes(json) > MAX_CHAPTER_BYTES) return null
+            gson.fromJson(json, TtsCastManualChapterAttribution::class.java)?.takeIf { record ->
+                record.identity.matches(identity) && record.revision >= 0 &&
+                    record.assignments.size <= MAX_KEYS &&
+                    record.assignments.map { it.key }.distinct().size == record.assignments.size &&
+                    record.assignments.all { validKey(it.key) && validManualOverride(it.override) }
+            }
+        } catch (cancel: CancellationException) { throw cancel
+        } catch (_: Exception) { null }
+    }
+
+    private fun validManualOverride(override: TtsCastManualOverride): Boolean = when (override.kind) {
+        TtsCastManualKind.SPEAKER -> override.speakerName?.let {
+            it.length in 1..80 && it.none(Char::isISOControl)
+        } == true
+        TtsCastManualKind.NARRATOR, TtsCastManualKind.UNKNOWN -> override.speakerName == null
+    }
+
+    private fun writeManualLocked(record: TtsCastManualChapterAttribution): Boolean {
+        if (record.assignments.size > MAX_KEYS || record.revision < 0 ||
+            record.assignments.map { it.key }.distinct().size != record.assignments.size ||
+            record.assignments.any { !validKey(it.key) || !validManualOverride(it.override) }
+        ) return false
+        val json = gson.toJson(record)
+        if (bytes(json) > MAX_CHAPTER_BYTES) return false
+        val key = manualKey(record.identity)
+        val previous = manualIndex()
+        val next = (listOf(key) + previous.filterNot { it == key }).toMutableList()
+        val total = bytes(json) + next.drop(1).sumOf { bytes(preferences.read(it)) }
+        if (next.size > MAX_MANUAL_RECORDS || total > MAX_MANUAL_TOTAL_BYTES) return false
+        val changes = mutableMapOf<String, String?>(key to json)
+        changes[MANUAL_INDEX] = gson.toJson(next)
+        preferences.write(changes)
+        return true
+    }
+
+    suspend fun write(
+        attribution: TtsCastChapterAttribution,
+        commit: (() -> Unit) -> Boolean = { write -> write(); true },
+    ): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             currentCoroutineContext().ensureActive()
             if (attribution.assignments.size > MAX_KEYS || attribution.reviewed.size > MAX_KEYS) return@withLock false
@@ -61,9 +168,11 @@ internal class TtsCastAttributionCache(private val preferences: TtsCastAttributi
                 changes[removed] = null
             }
             changes[INDEX] = gson.toJson(next)
-            currentCoroutineContext().ensureActive()
-            preferences.write(changes)
-            true
+            val context = currentCoroutineContext()
+            commit {
+                context.ensureActive()
+                preferences.write(changes)
+            }
         }
     }
 
@@ -75,10 +184,21 @@ internal class TtsCastAttributionCache(private val preferences: TtsCastAttributi
         fun preferenceKey(identity: TtsCastChapterIdentity): String =
             "ttsCastAttribution_${identity.bookFingerprint}_${identity.chapterIndex}"
 
+        /** Manual lines outlive automatic model, prompt and cache revisions, while remaining source/text scoped. */
+        fun manualPreferenceKey(identity: TtsCastManualChapterIdentity): String =
+            "ttsCastManualAttribution_${identity.bookFingerprint}_${identity.chapterIndex}_${identity.contentFingerprint}_${identity.sourceFingerprint}"
+
+        /** Key-only test for the currently prepared chapter; excludes automatic model/revision fields. */
+        fun manualPreferenceKey(identity: TtsCastChapterIdentity): String =
+            "ttsCastManualAttribution_${identity.bookFingerprint}_${identity.chapterIndex}_${identity.contentFingerprint}_${identity.sourceFingerprint}"
+
         const val MAX_CHAPTERS = 48
         const val MAX_KEYS = 4096
+        private const val MAX_MANUAL_RECORDS = 4096
         private const val MAX_CHAPTER_BYTES = 2 * 1024 * 1024L
         private const val MAX_TOTAL_BYTES = 8 * 1024 * 1024L
+        private const val MAX_MANUAL_TOTAL_BYTES = 8 * 1024 * 1024L
         private const val INDEX = "ttsCastAttributionIndex_v1"
+        private const val MANUAL_INDEX = "ttsCastManualAttributionIndex_v1"
     }
 }

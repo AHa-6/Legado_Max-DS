@@ -217,6 +217,30 @@ object ReadAloud {
     }
 
     /**
+     * 从听书正文页明确选中的朗读单元开始；普通浏览与恢复跟随不调用此方法。
+     *
+     * @return 是否已将定位请求发送给同一本书的活动朗读服务。
+     */
+    fun startFromLocation(
+        context: Context,
+        bookUrl: String,
+        chapterIndex: Int,
+        paragraphIndex: Int,
+    ): Boolean {
+        if (!BaseReadAloudService.isActiveBook(bookUrl) ||
+            chapterIndex !in 0 until BaseReadAloudService.activeChapterSize || paragraphIndex < 0
+        ) return false
+        val intent = Intent(context, aloudClass).apply {
+            action = IntentAction.seekReadAloudLocation
+            putExtra("bookUrl", bookUrl)
+            putExtra("chapterIndex", chapterIndex)
+            putExtra("position", paragraphIndex)
+        }
+        context.startForegroundServiceCompat(intent)
+        return true
+    }
+
+    /**
      * 拖动朗读进度条跳转。
      *
      * 引擎是位置权威，UI 只下发「跳到第几段」的意图；跳到哪一页、从哪个字符开始

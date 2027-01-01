@@ -21,7 +21,6 @@ import io.legado.app.constant.EventBus
 import io.legado.app.data.appDb
 import io.legado.app.databinding.DialogReadAloudBinding
 import io.legado.app.help.config.AppConfig
-import io.legado.app.lib.dialogs.SelectItem
 import io.legado.app.lib.dialogs.selector
 import io.legado.app.lib.theme.bottomBackground
 import io.legado.app.lib.theme.getPrimaryTextColor
@@ -52,23 +51,11 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
     private var countedReader: ReadBookActivity? = null
     private var updatingCastMode = false
     private var castModeSaving = false
-    private val speakEngineSummary: String
-        get() {
-            if (io.legado.app.help.tts.TtsCacheParams.kind(ReadBook.book) ==
-                io.legado.app.help.tts.TtsCacheParams.Kind.BUILTIN) return getString(R.string.tts_builtin_microsoft)
-            val ttsEngine = io.legado.app.help.tts.TtsCacheParams.engineSelection(ReadBook.book)
-                ?: return getString(R.string.system_tts)
-            io.legado.app.help.tts.TtsCacheParams.scriptEngineId(ttsEngine)?.let { id ->
-                return io.legado.app.help.tts.TtsEngineStore.importedEngines()
-                    .firstOrNull { it.id == id }?.name ?: getString(R.string.tts_picker_script)
-            }
-            if (StringUtils.isNumeric(ttsEngine)) {
-                return ttsEngine.toLongOrNull()?.let { appDb.httpTTSDao.getName(it) }
-                    ?: getString(R.string.system_tts)
-            }
-            return GSON.fromJsonObject<SelectItem<String>>(ttsEngine).getOrNull()?.title
-                ?: getString(R.string.system_tts)
-        }
+    private var summaryJob: kotlinx.coroutines.Job? = null
+    private val settingsGateway: io.legado.app.domain.gateway.ReadAloudSettingsGateway by lazy {
+        io.legado.app.data.repository.ReadAloudPlayerRepository(requireContext().applicationContext,
+            appDb.bookDao, appDb.bookChapterDao, appDb.httpTTSDao)
+    }
 
     override fun onStart() {
         super.onStart()
@@ -170,13 +157,11 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
         llSetting.setOnClickListener {
             ReadAloudConfigDialog().show(childFragmentManager, "readAloudConfigDialog")
         }
-        llSpeakEngine.setOnClickListener {
-            (ReadBook.book?.let { TtsEnginePickerDialog(it) } ?: TtsEnginePickerDialog()).show(childFragmentManager, "ttsEnginePickerDialog")
+        childFragmentManager.setFragmentResultListener(TtsEnginePickerDialog.RESULT_KEY, viewLifecycleOwner) { _, _ ->
+            upSpeakEngineSummary()
         }
-        llSpeakEngine.setOnLongClickListener {
-            (ReadBook.book?.let { TtsEnginePickerDialog(it) } ?: TtsEnginePickerDialog()).show(childFragmentManager, "ttsEnginePickerDialog")
-            true
-        }
+        llSpeakEngine.setOnClickListener { openEnginePicker() }
+        llSpeakEngine.setOnLongClickListener { openEnginePicker(); true }
         tvPre.setOnClickListener { ReadBook.moveToPrevChapter(upContent = true, toLast = false) }
         tvNext.setOnClickListener { ReadBook.moveToNextChapter(true) }
         ivStop.setOnClickListener {
@@ -404,18 +389,42 @@ class ReadAloudDialog : BaseDialogFragment(R.layout.dialog_read_aloud),
         }
     }
 
+    private fun openEnginePicker() {
+        val requested = readAloudSettingsBookUrl()
+        viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val book = currentReadAloudSettingsBook(settingsGateway)
+                if (requested != readAloudSettingsBookUrl() || childFragmentManager.isStateSaved) return@launch
+                (book?.let { TtsEnginePickerDialog(it) } ?: TtsEnginePickerDialog())
+                    .show(childFragmentManager, "ttsEnginePickerDialog")
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                AppLog.put("AppTag.ReadAloudDialog: open engine failed", error)
+                toastOnUi(R.string.read_aloud_player_load_failed)
+            }
+        }
+    }
+
     override fun upSpeakEngineSummary() {
-        execute { speakEngineSummary }
-            .onSuccess { summary ->
-                if (view != null) {
-                    binding.tvSpeakEngine.text = summary
+        if (view == null) return
+        summaryJob?.cancel()
+        val requested = readAloudSettingsBookUrl()
+        summaryJob = viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val book = currentReadAloudSettingsBook(settingsGateway)
+                val label = settingsGateway.loadEngineLabel(book?.bookUrl, book?.toReadAloudHint())
+                if (requested == readAloudSettingsBookUrl()) {
+                    binding.tvSpeakEngine.text = label
                     upTtsCastMode()
-                }
+                } else upSpeakEngineSummary()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                AppLog.put("AppTag.ReadAloudDialog: load engine summary failed", error)
+                binding.tvSpeakEngine.setText(R.string.read_aloud_player_load_failed)
             }
-            .onError { error ->
-                io.legado.app.constant.AppLog.put("AppTag.ReadAloudDialog: load engine summary failed", error)
-                if (view != null) binding.tvSpeakEngine.setText(R.string.system_tts)
-            }
+        }
     }
 
     @SuppressLint("SetTextI18n")

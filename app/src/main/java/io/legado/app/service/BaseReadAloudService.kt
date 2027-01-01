@@ -70,6 +70,7 @@ import io.legado.app.utils.observeSharedPreferences
 import io.legado.app.utils.postEvent
 import io.legado.app.utils.toastOnUi
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers.Main
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -326,14 +327,15 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     private fun getForegroundCachedTextChapter(chapterIndex: Int): TextChapter? {
-        if (!isActiveBook(ReadBook.book?.bookUrl)) return null
+        val foreground = ReadBook.book ?: return null
+        if (!isActiveBook(foreground.bookUrl) || foreground.origin != sessionBook?.origin) return null
         val candidates = listOf(
             ReadBook.curTextChapter,
             ReadBook.nextTextChapter,
             ReadBook.prevTextChapter
         )
         return candidates.firstOrNull {
-            it?.chapter?.index == chapterIndex && it.isCompleted
+            it?.chapter?.index == chapterIndex && it.chapter.bookUrl == foreground.bookUrl && it.isCompleted
         }
     }
 
@@ -389,8 +391,17 @@ abstract class BaseReadAloudService : BaseService(),
         return buildSessionTextChapter(chapterIndex, book, source, chapterSize)
     }
 
+    protected open fun onNextTextChapterLoaded(ready: Boolean) = Unit
+
+    /** Join a late preload; only retry when it has already failed. */
+    protected fun requestNextTextChapter() {
+        if (preloadNextTextChapterJob?.isActive == true) return
+        preloadNextSessionTextChapter(textChapter?.chapter?.index ?: return)
+    }
+
     private fun preloadNextSessionTextChapter(currentChapterIndex: Int) {
         preloadNextTextChapterJob?.cancel()
+        preloadNextTextChapterJob = null
         val nextChapterIndex = currentChapterIndex + 1
         if (nextChapterIndex !in 0 until sessionChapterSize) {
             clearCachedNextSessionTextChapter()
@@ -398,26 +409,35 @@ abstract class BaseReadAloudService : BaseService(),
         }
         getForegroundCachedTextChapter(nextChapterIndex)?.let { cachedChapter ->
             cacheNextSessionTextChapter(nextChapterIndex, cachedChapter)
+            traceReadAloud(ReadAloudTraceEvent.NEXT_CHAPTER_PREPARE_READY, chapterIndex = nextChapterIndex)
             return
         }
         if (cachedNextTextChapterIndex == nextChapterIndex && cachedNextTextChapter?.isCompleted == true) {
+            traceReadAloud(ReadAloudTraceEvent.NEXT_CHAPTER_PREPARE_READY, chapterIndex = nextChapterIndex)
             return
         }
         val book = sessionBook ?: return
         val source = sessionBookSource
         val chapterSize = sessionChapterSize
         clearCachedNextSessionTextChapter()
-        preloadNextTextChapterJob = execute {
-            buildSessionTextChapter(nextChapterIndex, book, source, chapterSize)
-        }.onSuccess { nextTextChapter ->
-            if (nextTextChapter != null && sessionBook === book &&
-                textChapter?.chapter?.index == currentChapterIndex
-            ) {
-                cacheNextSessionTextChapter(nextChapterIndex, nextTextChapter)
-            }
-        }.onError {
-            AppLog.put("预取下一朗读章节失败\n${it.localizedMessage}", it)
+        traceReadAloud(ReadAloudTraceEvent.NEXT_CHAPTER_PREPARE_START, chapterIndex = nextChapterIndex)
+        fun complete(next: TextChapter?) {
+            if (sessionBook !== book || textChapter?.chapter?.index != currentChapterIndex) return
+            preloadNextTextChapterJob = null
+            val ready = next?.isCompleted == true && next.chapter.index == nextChapterIndex &&
+                next.chapter.bookUrl == book.bookUrl
+            if (ready) cacheNextSessionTextChapter(nextChapterIndex, next)
+            traceReadAloud(
+                if (ready) ReadAloudTraceEvent.NEXT_CHAPTER_PREPARE_READY
+                else ReadAloudTraceEvent.NEXT_CHAPTER_PREPARE_FAILED,
+                chapterIndex = nextChapterIndex,
+            )
+            onNextTextChapterLoaded(ready)
         }
+        preloadNextTextChapterJob = execute(start = CoroutineStart.LAZY) {
+            buildSessionTextChapter(nextChapterIndex, book, source, chapterSize)
+        }.onSuccess { complete(it) }.onError { complete(null) }
+        preloadNextTextChapterJob?.start()
     }
 
     private fun updateSessionProgress(progress: Int) {
@@ -464,9 +484,7 @@ abstract class BaseReadAloudService : BaseService(),
         activeChapterTitle = textChapter.title
         readAloudNumber = textChapter.getReadLength(pageIndex) + startPos
         readAloudByPage = getPrefBoolean(PreferKey.readAloudByPage)
-        contentList = textChapter.getNeedReadAloud(0, readAloudByPage, 0)
-            .split("\n")
-            .filter { it.isNotEmpty() }
+        contentList = readAloudParagraphs(textChapter, readAloudByPage)
         var pos = startPos
         val page = textChapter.getPage(pageIndex) ?: return
         if (pos > 0) {
@@ -501,31 +519,144 @@ abstract class BaseReadAloudService : BaseService(),
             return
         }
         paragraphStartPos = pos
-        updateSessionProgress(readAloudNumber + 1)
-        publishParagraphProgress()
-        preloadNextSessionTextChapter(textChapter.chapter.index)
-        // 朗读到新章节时顺带预取接下来几章（受 AppConfig.ttsCacheAutoPreload 开关控制）。
-        // 放在这里而不是 changeChapter：翻页、跳章、恢复进度最终都会走到 prepareReadAloud，
-        // 挂在这一处能覆盖所有「开始念新章节」的入口，且不会重复触发（内部有任务在跑就返回）。
-        // 注意别用 `?: return`：那会跳过下面的 play()，让朗读停在原地。
-        sessionBook?.let { TtsCacheManager.autoPreload(it, textChapter.chapter.index) }
+        publishPreparedChapter(textChapter)
         if (play) play() else pageChanged = true
     }
 
+    protected fun readAloudParagraphs(chapter: TextChapter, byPage: Boolean): List<String> =
+        chapter.getNeedReadAloud(0, byPage, 0).split("\n").filter { it.isNotEmpty() }
+
+    private fun publishPreparedChapter(chapter: TextChapter) {
+        traceReadAloud(
+            ReadAloudTraceEvent.CHAPTER_READY, chapter.chapter.index, nowSpeak, paragraphStartPos,
+            textLength = contentList.sumOf(String::length), itemCount = contentList.size,
+        )
+        updateSessionProgress(readAloudNumber + 1)
+        publishParagraphProgress()
+        if (chapterCount != 1) preloadNextSessionTextChapter(chapter.chapter.index)
+        sessionBook?.let { TtsCacheManager.autoPreload(it, chapter.chapter.index, chapterCount) }
+    }
+
+    /** Natural handoff only: publish B once, with exactly the paragraphs used to plan B1. */
+    protected fun adoptNextChapter(chapter: TextChapter, paragraphs: List<String>, byPage: Boolean): Boolean {
+        val book = sessionBook ?: return false
+        val target = (textChapter?.chapter?.index ?: return false) + 1
+        if (pause || target !in 0 until sessionChapterSize || chapter.chapter.index != target ||
+            chapter.chapter.bookUrl != book.bookUrl || chapter !== getPreparedNextTextChapter() ||
+            !chapter.isCompleted || chapter.getPage(0) == null || paragraphs.isEmpty()
+        ) return false
+        val first = chapter.getParagraphs(byPage).firstOrNull() ?: return false
+        persistSessionProgress()
+        clearCachedNextSessionTextChapter()
+        if (pendingChapterSwitchIndex == target) pendingChapterSwitchIndex = null
+        textChapter = chapter
+        contentList = paragraphs
+        readAloudByPage = byPage
+        readAloudNumber = first.chapterPosition
+        pageIndex = 0
+        nowSpeak = 0
+        paragraphStartPos = 0
+        toLast = false
+        pageChanged = false
+        traceReadAloud(ReadAloudTraceEvent.CHAPTER_HANDOFF, target, 0, 0)
+        publishPreparedChapter(chapter)
+        return true
+    }
+
+    /** Resolve a displayed paragraph id into the service's page-local character coordinate. */
+    private fun readAloudLocationStart(chapter: TextChapter, position: Int): Pair<Int, Int>? {
+        val byPage = getPrefBoolean(PreferKey.readAloudByPage)
+        val paragraph = chapter.getParagraphs(byPage).getOrNull(position) ?: return null
+        val pageIndex = chapter.getPageIndexByCharIndex(paragraph.chapterPosition)
+        if (pageIndex !in 0 until chapter.pageSize) return null
+        val startPos = paragraph.chapterPosition - chapter.getReadLength(pageIndex)
+        if (startPos < 0) return null
+        val readAloudIndex = chapter.getParagraphNum(paragraph.chapterPosition + 1, byPage) - 1
+        if (readAloudIndex != position || position !in readAloudParagraphs(chapter, byPage).indices) return null
+        return pageIndex to startPos
+    }
+
+    /** A viewed paragraph is only a playback target after the user explicitly selects it. */
+    private fun seekToReadAloudLocation(bookUrl: String, chapterIndex: Int, position: Int) {
+        val book = sessionBook ?: return
+        if (!isRun || book.bookUrl != bookUrl || chapterIndex !in 0 until sessionChapterSize || position < 0) return
+        if (textChapter?.chapter?.index == chapterIndex) {
+            if (position !in contentList.indices) {
+                toastOnUi(R.string.read_aloud_player_start_failed)
+                return
+            }
+            chapterSwitchGeneration++
+            chapterLoadJob?.cancel()
+            seekToReadAloudProgress(chapterIndex, position)
+            return
+        }
+
+        val generation = ++chapterSwitchGeneration
+        chapterLoadJob?.cancel()
+        chapterLoadJob = execute(start = CoroutineStart.LAZY) {
+            loadSessionTextChapter(chapterIndex)
+        }.onSuccess { targetChapter ->
+            if (sessionBook !== book || generation != chapterSwitchGeneration || !isActiveBook(bookUrl)) {
+                return@onSuccess
+            }
+            if (targetChapter == null || targetChapter.chapter.bookUrl != bookUrl ||
+                targetChapter.chapter.index != chapterIndex || !targetChapter.isCompleted
+            ) {
+                toastOnUi(R.string.read_aloud_player_start_failed)
+                return@onSuccess
+            }
+            val start = readAloudLocationStart(targetChapter, position) ?: run {
+                AppLog.putDebug("忽略失效的听书正文定位：章节=$chapterIndex, 段落=$position")
+                toastOnUi(R.string.read_aloud_player_start_failed)
+                return@onSuccess
+            }
+            val targetParagraph = targetChapter
+                .getParagraphs(getPrefBoolean(PreferKey.readAloudByPage))
+                .getOrNull(position) ?: run {
+                    toastOnUi(R.string.read_aloud_player_start_failed)
+                    return@onSuccess
+                }
+
+            preloadNextTextChapterJob?.cancel()
+            playStop()
+            pageChanged = false
+            persistSessionProgress()
+            clearCachedNextSessionTextChapter()
+            pendingChapterSwitchIndex = null
+            book.durChapterIndex = chapterIndex
+            book.durChapterPos = targetParagraph.chapterPosition
+            book.durChapterTitle = targetChapter.title
+            textChapter = targetChapter
+            toLast = false
+            prepareReadAloud(play = !pause, pageIndex = start.first, startPos = start.second)
+        }.onError { error ->
+            if (sessionBook === book && generation == chapterSwitchGeneration) {
+                AppLog.put("AppTag.BaseReadAloudService: 听书正文定位失败", error)
+                toastOnUi(R.string.read_aloud_player_start_failed)
+            }
+        }
+        chapterLoadJob?.start()
+    }
+
     private fun changeChapter(chapterIndex: Int, toLastParagraph: Boolean = false) {
+        val generation = ++chapterSwitchGeneration
         playStop()
+        pageChanged = false
+        preloadNextTextChapterJob?.cancel()
+        traceReadAloud(ReadAloudTraceEvent.CHAPTER_SWITCH_START, chapterIndex = chapterIndex)
         chapterLoadJob?.cancel()
         val book = sessionBook ?: return
         persistSessionProgress()
-        chapterLoadJob = execute {
+        chapterLoadJob = execute(start = CoroutineStart.LAZY) {
             if (chapterIndex !in 0 until sessionChapterSize) return@execute null
             loadSessionTextChapter(chapterIndex)
         }.onSuccess { nextTextChapter ->
+            if (sessionBook !== book || generation != chapterSwitchGeneration) return@onSuccess
             if (nextTextChapter == null) {
+                traceReadAloud(ReadAloudTraceEvent.CHAPTER_SWITCH_FAILED, chapterIndex = chapterIndex)
                 stopSelf()
                 return@onSuccess
             }
-            if (sessionBook !== book) return@onSuccess
             clearCachedNextSessionTextChapter()
             book.durChapterIndex = chapterIndex
             book.durChapterPos = if (toLastParagraph) Int.MAX_VALUE else 0
@@ -538,10 +669,14 @@ abstract class BaseReadAloudService : BaseService(),
             }
             toLast = toLastParagraph
             prepareReadAloud(play = !pause, pageIndex = nextPageIndex, startPos = 0)
-        }.onError {
-            AppLog.put("切换朗读章节失败\n${it.localizedMessage}", it, true)
-            stopSelf()
+        }.onError { error ->
+            if (sessionBook === book && generation == chapterSwitchGeneration) {
+                traceReadAloud(ReadAloudTraceEvent.CHAPTER_SWITCH_FAILED, chapterIndex = chapterIndex)
+                AppLog.put("AppTag.BaseReadAloudService: 切换朗读章节失败", error)
+                stopSelf()
+            }
         }
+        chapterLoadJob?.start()
     }
 
     private val useWakeLock = appCtx.getPrefBoolean(PreferKey.readAloudWakeLock, false)
@@ -585,11 +720,42 @@ abstract class BaseReadAloudService : BaseService(),
     private var sessionBook: Book? = null
     private var sessionBookSource: BookSource? = null
     private var sessionChapterSize = 0
+    private val playbackDiagnostic = ReadAloudDiagnostic()
+
+    private fun logTrace(line: String) {
+        AppLog.putDebug("AppTag.BaseReadAloudService: $line")
+    }
+
+    /** Main and IO trace calls share one per-session numeric clock. */
+    internal val traceSession: Long get() = playbackDiagnostic.sessionId
+
+    internal fun traceReadAloud(
+        event: ReadAloudTraceEvent,
+        chapterIndex: Int? = null,
+        paragraphIndex: Int? = null,
+        characterOffset: Int? = null,
+        textLength: Int? = null,
+        itemCount: Int? = null,
+        byteCount: Long? = null,
+        expectedSession: Long? = null,
+        engineCode: Int? = null,
+        voiceRef: Int? = null,
+    ) {
+        playbackDiagnostic.record(
+            event, chapterIndex, paragraphIndex, characterOffset, textLength, itemCount, byteCount,
+            expectedSession, engineCode, voiceRef,
+        )?.let(::logTrace)
+    }
+
+    private fun finishReadAloudDiagnostic() {
+        playbackDiagnostic.finish(activeChapterIndex.takeIf { it >= 0 })?.let(::logTrace)
+    }
     private var needResumeOnAudioFocusGain = false
     private var needResumeOnCallStateIdle = false
     private var registeredPhoneStateListener = false
     private var dsJob: Job? = null
     private var chapterLoadJob: Coroutine<*>? = null
+    private var chapterSwitchGeneration = 0L
     private var preloadNextTextChapterJob: Coroutine<*>? = null
     private var upNotificationJob: Coroutine<*>? = null
     private var cachedNextTextChapterIndex: Int? = null
@@ -648,13 +814,14 @@ abstract class BaseReadAloudService : BaseService(),
     }
 
     override fun onDestroy() {
+        finishReadAloudDiagnostic()
         super.onDestroy()
         preloadNextTextChapterJob?.cancel()
         // 朗读服务结束就别再偷偷占 TTS 配额了
         TtsCacheManager.stopAutoPreload()
         if (useWakeLock) {
-            wakeLock.release()
-            wifiLock?.release()
+            if (wakeLock.isHeld) wakeLock.release()
+            wifiLock?.takeIf { it.isHeld }?.release()
         }
         isRun = false
         pause = true
@@ -706,6 +873,11 @@ abstract class BaseReadAloudService : BaseService(),
                 intent.getIntExtra("position", -1),
                 intent.getBooleanExtra("syncView", false)
             )
+            IntentAction.seekReadAloudLocation -> seekToReadAloudLocation(
+                intent.getStringExtra("bookUrl").orEmpty(),
+                intent.getIntExtra("chapterIndex", -1),
+                intent.getIntExtra("position", -1),
+            )
 
             IntentAction.setTtsCastMode -> {
                 val bookUrl = intent.getStringExtra("bookUrl")
@@ -714,7 +886,7 @@ abstract class BaseReadAloudService : BaseService(),
                 }
             }
             IntentAction.prev -> prevChapter()
-            IntentAction.next -> nextChapter()
+            IntentAction.next -> skipToNextChapter()
             IntentAction.addTimer -> addTimer()
             IntentAction.setTimer -> setTimer(intent.getIntExtra("minute", 0))
             IntentAction.setTimerByChapter -> setTimerByChapter(intent.getIntExtra("chapter", 0))
@@ -723,8 +895,10 @@ abstract class BaseReadAloudService : BaseService(),
         return super.onStartCommand(intent, flags, startId)
     }
 
-    private fun stopReadAloud() {
+    protected fun stopReadAloud() {
+        chapterSwitchGeneration++
         pause = true
+        finishReadAloudDiagnostic()
         needResumeOnAudioFocusGain = false
         needResumeOnCallStateIdle = false
         lastTtsProgress = 0
@@ -734,12 +908,15 @@ abstract class BaseReadAloudService : BaseService(),
         pendingChapterSwitchIndex = null
         chapterLoadJob?.cancel()
         preloadNextTextChapterJob?.cancel()
+        TtsCacheManager.stopAutoPreload()
         playStop()
         postEvent(EventBus.ALOUD_STATE, Status.STOP)
         stopSelf()
     }
 
     private fun newReadAloud(play: Boolean, pageIndex: Int, startPos: Int) {
+        chapterSwitchGeneration++
+        finishReadAloudDiagnostic()
         playStop()
         pause = !play
         chapterLoadJob?.cancel()
@@ -751,7 +928,9 @@ abstract class BaseReadAloudService : BaseService(),
         val chapter = ReadBook.curTextChapter
             ?: textChapter?.takeIf { isActiveBook(book.bookUrl) }
             ?: return
-        chapterLoadJob = execute {
+        playbackDiagnostic.start(chapter.chapter.index).let(::logTrace)
+        traceReadAloud(ReadAloudTraceEvent.PLAY_REQUEST, chapterIndex = chapter.chapter.index)
+        chapterLoadJob = execute(start = CoroutineStart.LAZY) {
             if (book.readSimulating()) {
                 book.simulatedTotalChapterNum()
             } else {
@@ -763,13 +942,22 @@ abstract class BaseReadAloudService : BaseService(),
             loadActiveCover()
             prepareReadAloud(play = !pause, pageIndex = pageIndex, startPos = startPos)
         }.onError {
-            AppLog.put("启动朗读出错\n${it.localizedMessage}", it, true)
+            traceReadAloud(ReadAloudTraceEvent.CHAPTER_SWITCH_FAILED, chapterIndex = chapter.chapter.index)
+            AppLog.put("AppTag.BaseReadAloudService: 启动朗读出错")
+            finishReadAloudDiagnostic()
         }
+        chapterLoadJob?.start()
     }
 
     @SuppressLint("WakelockTimeout")
     open fun play() {
-        if (useWakeLock) {
+        traceReadAloud(
+            ReadAloudTraceEvent.PLAY_STATE_ACTIVE,
+            chapterIndex = textChapter?.chapter?.index,
+            paragraphIndex = nowSpeak,
+            characterOffset = paragraphStartPos,
+        )
+        if (useWakeLock && !wakeLock.isHeld) {
             wakeLock.acquire()
             wifiLock?.acquire()
         }
@@ -786,12 +974,20 @@ abstract class BaseReadAloudService : BaseService(),
 
     @CallSuper
     open fun pauseReadAloud(abandonFocus: Boolean = true) {
+        traceReadAloud(
+            ReadAloudTraceEvent.PAUSE,
+            chapterIndex = textChapter?.chapter?.index,
+            paragraphIndex = nowSpeak,
+            characterOffset = paragraphStartPos,
+        )
         if (useWakeLock) {
-            wakeLock.release()
-            wifiLock?.release()
+            if (wakeLock.isHeld) wakeLock.release()
+            wifiLock?.takeIf { it.isHeld }?.release()
         }
         pause = true
         if (abandonFocus) {
+            needResumeOnAudioFocusGain = false
+            needResumeOnCallStateIdle = false
             abandonFocus()
         }
         upReadAloudNotification()
@@ -807,7 +1003,18 @@ abstract class BaseReadAloudService : BaseService(),
         resumeReadAloudInternal()
     }
 
+    @SuppressLint("WakelockTimeout")
     private fun resumeReadAloudInternal() {
+        traceReadAloud(
+            ReadAloudTraceEvent.RESUME,
+            chapterIndex = textChapter?.chapter?.index,
+            paragraphIndex = nowSpeak,
+            characterOffset = paragraphStartPos,
+        )
+        if (pause && useWakeLock && !wakeLock.isHeld) {
+            wakeLock.acquire()
+            wifiLock?.acquire()
+        }
         pause = false
         needResumeOnAudioFocusGain = false
         needResumeOnCallStateIdle = false
@@ -919,6 +1126,10 @@ abstract class BaseReadAloudService : BaseService(),
 
     private fun prevP() {
         if (nowSpeak > 0) {
+            if (chapterAlreadyFinished) {
+                readAloudNumber = textChapter?.getParagraphs(readAloudByPage)
+                    ?.getOrNull(nowSpeak)?.chapterPosition ?: readAloudNumber
+            }
             playStop()
             do {
                 nowSpeak--
@@ -936,7 +1147,7 @@ abstract class BaseReadAloudService : BaseService(),
             }
             upTtsProgress(readAloudNumber + 1)
             updateActivePreviewText()
-            play()
+            if (pause) pageChanged = true else play()
         } else {
             changeChapter((sessionBook?.durChapterIndex ?: return) - 1, toLastParagraph = true)
         }
@@ -961,20 +1172,24 @@ abstract class BaseReadAloudService : BaseService(),
             }
             upTtsProgress(readAloudNumber + 1)
             updateActivePreviewText()
-            play()
+            if (pause) pageChanged = true else play()
         } else {
-            nextChapter()
+            skipToNextChapter()
         }
     }
 
     private fun setTimer(minute: Int) {
         timeMinute = minute
         chapterCount = 0 // 设置时间定时时清除章节定时
+        onChapterTimerChanged()
         doDs()
     }
 
     private fun setTimerByChapter(chapter: Int) {
         chapterCount = chapter
+        if (chapter > 0) TtsCacheManager.stopAutoPreload()
+        if (chapter == 1 && !chapterAlreadyFinished) preloadNextTextChapterJob?.cancel()
+        onChapterTimerChanged()
         timeMinute = 0 // 设置章节定时时清除时间定时
         doDs()
     }
@@ -1078,7 +1293,7 @@ abstract class BaseReadAloudService : BaseService(),
 
             override fun onSkipToNext() {
                 if (getPrefBoolean("mediaButtonPerNext", false)) {
-                    nextChapter()
+                    skipToNextChapter()
                 } else {
                     nextP()
                 }
@@ -1093,7 +1308,7 @@ abstract class BaseReadAloudService : BaseService(),
             }
 
             override fun onStop() {
-                stopSelf()
+                stopReadAloud()
             }
 
             override fun onCustomAction(action: String, extras: Bundle?) {
@@ -1182,6 +1397,15 @@ abstract class BaseReadAloudService : BaseService(),
         }
     }
 
+    @Volatile
+    private var openingNotice: Int? = null
+
+    protected fun showOpeningNotice(message: Int?) {
+        if (openingNotice == message) return
+        openingNotice = message
+        upReadAloudNotification()
+    }
+
     private fun upReadAloudNotification() {
         upNotificationJob = execute {
             try {
@@ -1210,7 +1434,7 @@ abstract class BaseReadAloudService : BaseService(),
             else -> getString(R.string.read_aloud_t)
         }
         nTitle += ": ${activeBookName ?: getString(R.string.read_aloud)}"
-        var nSubtitle = activeChapterTitle
+        var nSubtitle = openingNotice?.let { getString(it) } ?: activeChapterTitle
         if (nSubtitle.isNullOrBlank())
             nSubtitle = getString(R.string.read_aloud_s)
         val builder = NotificationCompat
@@ -1295,29 +1519,33 @@ abstract class BaseReadAloudService : BaseService(),
 
     abstract fun aloudServicePendingIntent(actionStr: String): PendingIntent?
 
-    open fun prevChapter() {
-        resumeReadAloudInternal()
-        changeChapter((sessionBook?.durChapterIndex ?: return) - 1, toLastParagraph = false)
+    protected open fun onChapterTimerChanged() = Unit
+
+    /** The active queue may have settled its last unit while waiting for the next chapter. */
+    protected open val chapterAlreadyFinished: Boolean get() = false
+
+    protected fun consumeChapterTimer(): Boolean {
+        if (chapterCount <= 0) return true
+        chapterCount--
+        postEvent(EventBus.READ_ALOUD_DS, timeMinute)
+        upReadAloudNotification()
+        if (chapterCount > 0) return true
+        traceReadAloud(ReadAloudTraceEvent.CHAPTER_TIMER_STOP, activeChapterIndex)
+        stopReadAloud()
+        return false
     }
 
+    open fun prevChapter() {
+        changeChapter((sessionBook?.durChapterIndex ?: return) - 1)
+    }
+
+    /** System TTS and ordinary Media3 completion; a user skip is not a completed chapter. */
     open fun nextChapter() {
-        AppLog.putDebug("${ReadBook.curTextChapter?.chapter?.title} 朗读结束跳转下一章并朗读")
-        resumeReadAloudInternal()
-        AppLog.putDebug("${activeChapterTitle} 朗读结束跳转下一章并朗读")
-        
-        // 检查章节定时：如果设置了章节定时，每次切换到下一章时减少计数
-        if (chapterCount > 0) {
-            chapterCount--
-            postEvent(EventBus.READ_ALOUD_DS, timeMinute) // 发送事件更新UI显示
-            upReadAloudNotification()
-            if (chapterCount == 0) {
-                // 章节计数达到0，停止朗读
-                stopReadAloud()
-                return
-            }
-        }
-        
-        changeChapter((sessionBook?.durChapterIndex ?: return) + 1, toLastParagraph = false)
+        if (consumeChapterTimer()) skipToNextChapter()
+    }
+
+    private fun skipToNextChapter() {
+        changeChapter((sessionBook?.durChapterIndex ?: return) + 1)
     }
 
     private fun initPhoneStateListener() {
@@ -1383,8 +1611,8 @@ abstract class BaseReadAloudService : BaseService(),
                 TelephonyManager.CALL_STATE_RINGING -> {
                     if (!pause) {
                         AppLog.put("来电响铃,暂停朗读")
-                        needResumeOnCallStateIdle = true
                         pauseReadAloud()
+                        needResumeOnCallStateIdle = true
                     } else {
                         AppLog.put("来电响铃")
                     }

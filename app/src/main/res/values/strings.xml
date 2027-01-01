@@ -3098,7 +3098,7 @@ Night: %5$s / %6$s / %7$s / %8$s</string>
     <string name="tts_cast_analyze_summary_count">%1$d chapters detected</string>
     <string name="tts_cast_analyze_action">Detect</string>
     <string name="tts_cast_reanalyze_action">Detect again</string>
-    <string name="tts_cast_analyze_done">%1$d new characters, %2$d dialogue lines matched</string>
+    <string name="tts_cast_analyze_done">This chapter: AI suggested speakers for %2$d lines; %3$d undecided. %1$d new characters.</string>
     <string name="tts_cast_analyze_nothing">This chapter has no dialogue to detect</string>
     <string name="tts_cast_analyze_failed">Detection failed, you can try again</string>
     <string name="tts_cast_analyze_skipped">This chapter could not be read and was skipped</string>
@@ -3331,7 +3331,7 @@ Night: %5$s / %6$s / %7$s / %8$s</string>
     <string name="tts_picker_cast_analyzing">Analyzing this chapter with the configured AI model…</string>
     <string name="tts_picker_cast_assign">Assign unconfigured voices</string>
     <string name="tts_picker_cast_assign_hint">Uses the built-in voice catalog and role gender to fill missing assignments, keeping voices you already chose.</string>
-    <string name="tts_picker_cast_partial">Added %1$d roles and attributed %2$d lines. %3$d batches failed; you can retry.</string>
+    <string name="tts_picker_cast_partial">This chapter: AI suggested speakers for %2$d lines; %3$d undecided. %1$d new characters. %4$d lines left to check; %5$d batches failed. Retry to continue.</string>
     <string name="tts_picker_cast_apply_requested">Update requested. The queue will be rebuilt from the current paragraph while keeping the pause state.</string>
     <string name="ai_binding_chat_summary">Use this model for chat and questions about selected text. Without an explicit selection, chat uses the first configured model.</string>
     <string name="ai_chat_new">New chat</string>
@@ -3756,7 +3756,7 @@ Night: %5$s / %6$s / %7$s / %8$s</string>
     <string name="ai_form_timeout_range">Enter an integer from 1 to 3600 seconds, or leave empty for the default</string>
     <string name="tts_cast_cache_match_hint">Dialogue attribution is reused only when the book, chapter text, source, analysis model and role reset match. Older chapter markers do not skip analysis.</string>
     <string name="tts_cast_analysis_superseded">Role settings changed during analysis. The outdated result was not applied; start analysis again.</string>
-    <string name="tts_cast_analysis_pending">Added %1$d roles and attributed %2$d lines. %3$d lines remain; run analysis again to continue. Completed batches are retained.</string>
+    <string name="tts_cast_analysis_pending">This chapter: AI suggested speakers for %2$d lines; %3$d undecided. %1$d new characters. %4$d lines left to check. Run again to continue.</string>
     <string name="tts_single_voice_title">Single voice for this book</string>
     <string name="tts_single_voice_hint">Changes only this book’s single voice for the current engine. Restore the default to follow the engine settings.</string>
     <string name="tts_single_voice_unsupported">This engine has no voice catalog. Switch to a script engine with available voices.</string>
@@ -3928,4 +3928,6 @@ Night: %5$s / %6$s / %7$s / %8$s</string>
     <string name="detail_html_theme_surface">Surface colour</string>
     <string name="detail_html_theme_text">Primary text colour</string>
     <string name="detail_html_theme_text_secondary">Secondary text colour</string>
+
+    <string name="tts_cast_analysis_cached">From cache: AI suggested speakers for %1$d lines; %2$d undecided.</string>
 </resources>

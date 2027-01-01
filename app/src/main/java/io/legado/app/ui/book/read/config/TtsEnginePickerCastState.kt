@@ -3,11 +3,14 @@ package io.legado.app.ui.book.read.config
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.legado.app.domain.gateway.TtsPickerCastGateway
+import io.legado.app.domain.model.TtsCastAiMode
+import io.legado.app.domain.model.TtsCastAiPermission
 import io.legado.app.domain.model.TtsPickerAnalysisResult
 import io.legado.app.domain.model.TtsPickerCast
 import io.legado.app.domain.model.TtsPickerCastChange
 import io.legado.app.domain.model.TtsPickerCastSnapshot
 import io.legado.app.domain.model.TtsPickerEngineKind
+import io.legado.app.domain.model.TtsPickerLocalAnalysisResult
 import io.legado.app.domain.model.TtsPickerSpeakerKind
 import io.legado.app.domain.model.TtsPickerVoice
 import io.legado.app.domain.model.TtsPickerVoiceUndo
@@ -32,7 +35,16 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-internal enum class TtsEnginePickerCastFeedback { NONE, SAVED, ANALYZED, NOTHING, UNAVAILABLE, FAILED, ENGINE_CHANGED, VOICE_UNDONE }
+internal enum class TtsEnginePickerCastFeedback {
+    NONE, SAVED, ANALYZED, NOTHING, UNAVAILABLE, FAILED, ENGINE_CHANGED, VOICE_UNDONE,
+    PERMISSION_SAVED, PERMISSION_FAILED,
+}
+
+internal sealed interface TtsCastAiDialog {
+    data class Confirm(val bookUrl: String, val mode: TtsCastAiMode, val shown: TtsCastAiPermission) : TtsCastAiDialog
+}
+
+internal enum class TtsEnginePickerLocalCastFeedback { NONE, ANALYZED, UNAVAILABLE, FAILED }
 internal data class TtsSpeakerEditorState(val oldName: String? = null, val name: String = "", val aliases: String = "")
 internal data class TtsEnginePickerCastApplied(val bookUrl: String, val enabled: Boolean)
 internal data class TtsEnginePickerSingleVoiceApplied(
@@ -46,16 +58,22 @@ internal data class TtsEnginePickerCastState(
     val loading: Boolean = true,
     val busy: Boolean = false,
     val analyzing: Boolean = false,
+    val localAnalyzing: Boolean = false,
+    val localFeedback: TtsEnginePickerLocalCastFeedback = TtsEnginePickerLocalCastFeedback.NONE,
+    val localResult: TtsPickerLocalAnalysisResult? = null,
+    val localError: String? = null,
     val cast: TtsPickerCast = TtsPickerCast(),
     val kind: TtsPickerEngineKind = TtsPickerEngineKind.SYSTEM,
     val voices: List<TtsPickerVoice> = emptyList(),
     val modelConfigured: Boolean = false,
     val modelName: String = "",
+    val aiPermission: TtsCastAiPermission = TtsCastAiPermission(),
     val feedback: TtsEnginePickerCastFeedback = TtsEnginePickerCastFeedback.NONE,
     val result: TtsPickerAnalysisResult? = null,
     val error: String? = null,
     val voiceTarget: TtsEnginePickerVoiceTarget? = null,
     val expandedSpeaker: String? = null,
+    val aiConfirmation: TtsCastAiDialog? = null,
     val clearConfirmation: Boolean = false,
     val speakerEditor: TtsSpeakerEditorState? = null,
     val engineKey: String = "",
@@ -73,13 +91,19 @@ private data class TtsEnginePickerCastRead(val request: TtsEnginePickerCastReque
 private data class TtsEnginePickerCastEdits(
     val busy: Boolean = false,
     val analyzing: Boolean = false,
+    val localAnalyzing: Boolean = false,
+    val localFeedback: TtsEnginePickerLocalCastFeedback = TtsEnginePickerLocalCastFeedback.NONE,
+    val localResult: TtsPickerLocalAnalysisResult? = null,
+    val localError: String? = null,
     val cast: TtsPickerCast? = null,
+    val aiPermission: TtsCastAiPermission? = null,
     val kind: TtsPickerEngineKind? = null,
     val feedback: TtsEnginePickerCastFeedback = TtsEnginePickerCastFeedback.NONE,
     val result: TtsPickerAnalysisResult? = null,
     val error: String? = null,
     val voiceTarget: TtsEnginePickerVoiceTarget? = null,
     val expandedSpeaker: String? = null,
+    val aiConfirmation: TtsCastAiDialog? = null,
     val clearConfirmation: Boolean = false,
     val speakerEditor: TtsSpeakerEditorState? = null,
     val voiceUndo: TtsPickerVoiceUndo? = null,
@@ -116,6 +140,7 @@ internal class TtsEnginePickerCastViewModel(private val gateway: TtsPickerCastGa
                     cast = snapshot.cast.copy(voiceUndo = null),
                     kind = snapshot.kind, voices = snapshot.voices,
                     modelConfigured = snapshot.modelConfigured, modelName = snapshot.modelName,
+                    aiPermission = snapshot.aiPermission,
                     engineKey = snapshot.engineKey, singleVoiceId = snapshot.singleVoiceId,
                     effectiveSingleVoiceId = snapshot.effectiveSingleVoiceId,
                     singleVoiceSupported = snapshot.singleVoiceSupported,
@@ -135,7 +160,10 @@ internal class TtsEnginePickerCastViewModel(private val gateway: TtsPickerCastGa
         val read = observed.state.takeIf { observed.request == request }
             ?: request?.let(::loadingState) ?: TtsEnginePickerCastState()
         read.copy(
-            busy = edit.busy, analyzing = edit.analyzing, cast = edit.cast ?: read.cast,
+            busy = edit.busy, analyzing = edit.analyzing, localAnalyzing = edit.localAnalyzing,
+            localFeedback = edit.localFeedback, localResult = edit.localResult, localError = edit.localError,
+            cast = edit.cast ?: read.cast,
+            aiPermission = edit.aiPermission ?: read.aiPermission,
             kind = edit.kind ?: read.kind,
             engineKey = if (edit.kind == TtsPickerEngineKind.BUILTIN) "builtin" else read.engineKey,
             singleVoiceId = edit.cast?.singleVoiceId ?: read.singleVoiceId,
@@ -144,6 +172,7 @@ internal class TtsEnginePickerCastViewModel(private val gateway: TtsPickerCastGa
                 ?: read.effectiveSingleVoiceId,
             feedback = edit.feedback, result = edit.result, error = edit.error ?: read.error,
             voiceTarget = edit.voiceTarget, expandedSpeaker = edit.expandedSpeaker,
+            aiConfirmation = edit.aiConfirmation,
             clearConfirmation = edit.clearConfirmation, speakerEditor = edit.speakerEditor,
             voiceUndo = edit.voiceUndo,
         )
@@ -167,8 +196,10 @@ internal class TtsEnginePickerCastViewModel(private val gateway: TtsPickerCastGa
         // 冷流重新订阅或外部保存后，以真实修订和引擎判定旧凭据是否仍有效。
         edits.update { old ->
             old.copy(
-                cast = if (old.busy || old.analyzing) old.cast else null,
-                kind = if (old.busy || old.analyzing) old.kind else null,
+                aiConfirmation = null,
+                aiPermission = if (old.busy) old.aiPermission else null,
+                cast = if (old.busy || old.analyzing || old.localAnalyzing) old.cast else null,
+                kind = if (old.busy || old.analyzing || old.localAnalyzing) old.kind else null,
                 voiceUndo = old.voiceUndo?.takeIf {
                     it.bookUrl == request.bookUrl && it.expectedEngineKey == snapshot.engineKey &&
                         it.expectedRevision == snapshot.cast.revision
@@ -184,7 +215,7 @@ internal class TtsEnginePickerCastViewModel(private val gateway: TtsPickerCastGa
         }
         val sameBook = current?.bookUrl == bookUrl
         // 已提交的是书级写入：同书推进只排队最新章，不能取消可能已落盘的保存。
-        if (sameBook && edits.value.busy && !edits.value.analyzing) {
+        if (sameBook && edits.value.busy && !edits.value.analyzing && !edits.value.localAnalyzing) {
             pendingChapterIndex = chapterIndex.takeUnless { it == current?.chapterIndex }
             return
         }
@@ -198,7 +229,8 @@ internal class TtsEnginePickerCastViewModel(private val gateway: TtsPickerCastGa
             latestRead = null
         }
         ++engineGeneration
-        edits.value = if (sameBook) edits.value.copy(busy = false, analyzing = false,
+        edits.value = if (sameBook) edits.value.copy(busy = false, analyzing = false, localAnalyzing = false, aiConfirmation = null,
+            localFeedback = TtsEnginePickerLocalCastFeedback.NONE, localResult = null, localError = null,
             feedback = TtsEnginePickerCastFeedback.NONE, result = null, error = null)
             else TtsEnginePickerCastEdits()
         requests.value = TtsEnginePickerCastRequest(bookUrl, chapterIndex, ++generation)
@@ -213,10 +245,70 @@ internal class TtsEnginePickerCastViewModel(private val gateway: TtsPickerCastGa
     }
     private fun reload(keepResult: Boolean = false, keepError: Boolean = false) {
         val request = requests.value ?: return
-        edits.update { it.copy(cast = if (keepResult) it.cast else null,
+        edits.update { it.copy(aiConfirmation = null, cast = if (keepResult) it.cast else null,
             kind = if (keepResult) it.kind else null, error = if (keepError) it.error else null) }
         requests.value = request.copy(generation = ++generation)
     }
+
+    /** 扩大用途要先展示本书接收方；收紧无需二次确认，分析中也允许。 */
+    fun setAiMode(bookUrl: String, mode: TtsCastAiMode, shown: TtsCastAiPermission) {
+        val request = requests.value ?: return
+        val current = state.value
+        if (bookUrl != request.bookUrl || bookUrl != current.bookUrl || bookUrl.isBlank() ||
+            edits.value.busy || edits.value.localAnalyzing || shown != current.aiPermission
+        ) return
+        if (mode == TtsCastAiMode.OFF || (shown.mode == TtsCastAiMode.AUTO && mode == TtsCastAiMode.MANUAL)) {
+            saveAiMode(request, mode, shown)
+        } else if (!isBusy() && !current.loading && current.modelConfigured && shown.targetId.isNotBlank() &&
+            latestRead?.request == request && mode != shown.mode
+        ) {
+            edits.update { it.copy(aiConfirmation = TtsCastAiDialog.Confirm(bookUrl, mode, shown)) }
+        }
+    }
+
+    /** null 只关闭弹窗；过期确认不能应用到新书、新接收方或另一次操作。 */
+    fun confirmAiMode(dialog: TtsCastAiDialog?) {
+        val pending = edits.value.aiConfirmation
+        if (dialog != null && dialog !== pending) return
+        edits.update { it.copy(aiConfirmation = null) }
+        val request = requests.value ?: return
+        val current = state.value
+        if (dialog !is TtsCastAiDialog.Confirm || isBusy() || current.loading || !current.modelConfigured ||
+            request.bookUrl != dialog.bookUrl || current.bookUrl != dialog.bookUrl || latestRead?.request != request ||
+            current.aiPermission != dialog.shown
+        ) return
+        saveAiMode(request, dialog.mode, dialog.shown)
+    }
+
+    private fun saveAiMode(request: TtsEnginePickerCastRequest, mode: TtsCastAiMode, shown: TtsCastAiPermission) {
+        if (edits.value.analyzing) {
+            // 先废弃旧回调再取消，避免旧 finally 解锁正在保存的选择。
+            ++engineGeneration
+            operationJob?.cancel()
+        }
+        val engineToken = engineGeneration
+        edits.update { it.copy(busy = true, analyzing = false, result = null, aiConfirmation = null, error = null,
+            feedback = TtsEnginePickerCastFeedback.NONE) }
+        operationJob = viewModelScope.launch {
+            try {
+                val saved = gateway.setCastAiMode(request.bookUrl, mode, shown)
+                coroutineContext.ensureActive()
+                if (!isCurrent(request, engineToken)) return@launch
+                edits.update { it.copy(aiPermission = saved, feedback = TtsEnginePickerCastFeedback.PERMISSION_SAVED) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (isCurrent(request, engineToken)) {
+                    logFailure("setCastAiMode", request, error)
+                    edits.update { it.copy(feedback = TtsEnginePickerCastFeedback.PERMISSION_FAILED) }
+                    refreshAfterOperation = true
+                }
+            } finally {
+                finish(request, engineToken)
+            }
+        }
+    }
+
     fun setEnabled(enabled: Boolean) = change(TtsPickerCastChange.Enabled(enabled))
     fun setKind(name: String, kind: TtsPickerSpeakerKind) = change(TtsPickerCastChange.SpeakerKind(name, kind))
     fun remove(name: String) = change(TtsPickerCastChange.RemoveSpeaker(name))
@@ -344,31 +436,68 @@ internal class TtsEnginePickerCastViewModel(private val gateway: TtsPickerCastGa
             }
         }
     }
+    /** 本地识别只补充书级名册；AI 结果、模型配置与多人开关各自保留。 */
+    fun analyzeLocal() {
+        val request = requests.value ?: return
+        if (isBusy() || state.value.loading) return
+        val engineToken = engineGeneration
+        edits.update { it.copy(localAnalyzing = true, localResult = null, localError = null,
+            localFeedback = TtsEnginePickerLocalCastFeedback.NONE, voiceUndo = null) }
+        operationJob = viewModelScope.launch {
+            try {
+                val analysis = gateway.discoverLocalChapter(request.bookUrl, request.chapterIndex)
+                coroutineContext.ensureActive()
+                if (!isCurrent(request, engineToken)) return@launch
+                edits.update { old ->
+                    old.copy(cast = analysis?.cast?.copy(voiceUndo = null) ?: old.cast,
+                        localResult = analysis?.result,
+                        localFeedback = if (analysis == null) TtsEnginePickerLocalCastFeedback.UNAVAILABLE
+                            else TtsEnginePickerLocalCastFeedback.ANALYZED)
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (isCurrent(request, engineToken)) {
+                    logFailure("discoverLocalChapter", request, error)
+                    edits.update { it.copy(localFeedback = TtsEnginePickerLocalCastFeedback.FAILED,
+                        localError = error.displayMessage()) }
+                }
+            } finally {
+                finish(request, engineToken)
+            }
+        }
+    }
+
     fun analyze(force: Boolean) {
         val request = requests.value ?: return
-        if (isBusy() || !state.value.modelConfigured) return
+        val current = state.value
+        val permission = current.aiPermission
+        if (isBusy() || current.loading || current.bookUrl != request.bookUrl || latestRead?.request != request ||
+            !current.modelConfigured || !permission.allows(automatic = false, enabled = current.cast.enabled)
+        ) return
         val engineToken = engineGeneration
         edits.update { it.copy(analyzing = true, error = null, result = null, voiceUndo = null) }
         operationJob = viewModelScope.launch {
             try {
-                val analysis = gateway.analyzeChapter(request.bookUrl, request.chapterIndex, force)
+                val analysis = gateway.analyzeChapter(request.bookUrl, request.chapterIndex, force, permission)
                 coroutineContext.ensureActive()
                 if (!isCurrent(request, engineToken)) return@launch
+                if (analysis == null) refreshAfterOperation = true
                 var updatedCast = analysis?.cast
                 val result = analysis?.result
-                val usableResult = result != null && !result.superseded &&
-                    (result.hasProgress || (result.complete && result.failedChunks == 0 && result.remainingLines == 0))
+                val usableResult = result != null && !result.superseded && result.assignedLines > 0 &&
+                    (result.resolvedLines > 0 || (result.complete && result.failedChunks == 0 && result.remainingLines == 0))
                 val supportsVoices = state.value.kind == TtsPickerEngineKind.BUILTIN ||
                     state.value.kind == TtsPickerEngineKind.SCRIPT
                 var modeChanged = false
                 if (analysis != null && usableResult && supportsVoices && state.value.voices.isNotEmpty() &&
-                    (result?.hasProgress == true || analysis.cast.speakers.isNotEmpty())) {
-                    val assigned = gateway.changeCast(request.bookUrl, TtsPickerCastChange.AssignVoices)
+                    analysis.cast.speakers.isNotEmpty()) {
+                    val assigned = gateway.changeCast(request.bookUrl, TtsPickerCastChange.AssignVoices, permission)
                     coroutineContext.ensureActive()
                     if (!isCurrent(request, engineToken)) return@launch
                     updatedCast = assigned
                     if (!assigned.enabled) {
-                        val enabled = gateway.changeCast(request.bookUrl, TtsPickerCastChange.Enabled(true))
+                        val enabled = gateway.changeCast(request.bookUrl, TtsPickerCastChange.Enabled(true), permission)
                         coroutineContext.ensureActive()
                         updatedCast = enabled
                         modeChanged = enabled.enabled != assigned.enabled
@@ -381,7 +510,10 @@ internal class TtsEnginePickerCastViewModel(private val gateway: TtsPickerCastGa
                                 analysis == null -> TtsEnginePickerCastFeedback.UNAVAILABLE
                                 result == null -> TtsEnginePickerCastFeedback.NOTHING
                                 result.superseded -> TtsEnginePickerCastFeedback.ANALYZED
-                                result.failedChunks > 0 && !result.hasProgress -> TtsEnginePickerCastFeedback.FAILED
+                                result.assignedLines == 0 && result.unknownLines == 0 && result.failedChunks > 0 ->
+                                    TtsEnginePickerCastFeedback.FAILED
+                                result.complete && result.assignedLines == 0 && result.unknownLines == 0 ->
+                                    TtsEnginePickerCastFeedback.NOTHING
                                 else -> TtsEnginePickerCastFeedback.ANALYZED
                             })
                     }
@@ -393,6 +525,8 @@ internal class TtsEnginePickerCastViewModel(private val gateway: TtsPickerCastGa
                     }
                 }
             } catch (error: CancellationException) {
+                // 外部收紧授权会取消分析子作用域，活跃页面需重新读取本书选择。
+                if (isCurrent(request, engineToken)) refreshAfterOperation = true
                 throw error
             } catch (error: Exception) {
                 if (isCurrent(request, engineToken)) onFailure("analyzeChapter", request, error)
@@ -401,19 +535,20 @@ internal class TtsEnginePickerCastViewModel(private val gateway: TtsPickerCastGa
             }
         }
     }
-    private fun isBusy(): Boolean = edits.value.busy || edits.value.analyzing
+    private fun isBusy(): Boolean = edits.value.busy || edits.value.analyzing || edits.value.localAnalyzing
     private fun isCurrent(request: TtsEnginePickerCastRequest, engineToken: Long): Boolean =
         requests.value == request && engineGeneration == engineToken
     private fun finish(request: TtsEnginePickerCastRequest, engineToken: Long) {
         if (isCurrent(request, engineToken)) {
-            edits.update { it.copy(busy = false, analyzing = false) }
+            edits.update { it.copy(busy = false, analyzing = false, localAnalyzing = false) }
             val chapterIndex = pendingChapterIndex
             pendingChapterIndex = null
             val refresh = refreshAfterOperation
             refreshAfterOperation = false
             if (chapterIndex != null) {
                 // 保留书级保存反馈和原始凭据，只丢弃旧章的分析结果。
-                edits.update { it.copy(result = null) }
+                edits.update { it.copy(result = null, localResult = null, localError = null,
+                    localFeedback = TtsEnginePickerLocalCastFeedback.NONE) }
                 requests.value = request.copy(chapterIndex = chapterIndex, generation = ++generation)
             } else if (refresh) {
                 reload(keepResult = true, keepError = edits.value.error != null)
@@ -432,7 +567,7 @@ internal class TtsEnginePickerCastViewModel(private val gateway: TtsPickerCastGa
         }
     }
     private fun logFailure(operation: String, request: TtsEnginePickerCastRequest, error: Throwable) {
-        logger.log(Level.WARNING, "operation=$operation bookUrl=${request.bookUrl} chapterIndex=${request.chapterIndex}", error)
+        logger.log(Level.WARNING, "operation=$operation chapterIndex=${request.chapterIndex} type=${error.javaClass.simpleName}")
     }
     private fun Throwable.displayMessage(): String = localizedMessage ?: javaClass.simpleName
 

@@ -1,7 +1,6 @@
 package io.legado.app.ui.book.read.config
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -10,13 +9,17 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +32,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
 import io.legado.app.R
 import io.legado.app.ui.theme.AppDimens
 import io.legado.app.ui.theme.composeActionShape
@@ -40,17 +44,19 @@ internal fun ReadAloudParameterModePanel(
     onMode: (Boolean) -> Unit,
     onEngine: () -> Unit,
 ) {
-    Column(
-        modifier = modifier.selectableGroup(),
-        verticalArrangement = Arrangement.spacedBy(AppDimens.manageActionSpacing),
+    Row(
+        modifier = modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(AppDimens.manageActionSpacing),
     ) {
         ReadAloudParameterChoice(
+            modifier = Modifier.weight(1f),
             label = stringResource(R.string.tts_parameters_v10_single),
             selected = !state.multiVoice,
             enabled = !state.submitting && !state.modeChanging,
             onSelect = { if (ReadAloudParameterRules.canSelectMode(state, false)) onMode(false) },
         )
         ReadAloudParameterChoice(
+            modifier = Modifier.weight(1f),
             label = stringResource(R.string.tts_parameters_v10_multi),
             selected = state.multiVoice,
             enabled = !state.submitting && !state.modeChanging && state.multiVoiceSupported,
@@ -63,19 +69,19 @@ internal fun ReadAloudParameterModePanel(
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
-    if (state.engineLabel.isNotBlank()) {
+    if (state.canChooseEngine) {
+        ReadAloudConfigEntry(
+            title = stringResource(R.string.tts_parameters_v10_engine),
+            summary = state.engineLabel,
+            enabled = !state.submitting && !state.modeChanging,
+            onClick = onEngine,
+        )
+    } else if (state.engineLabel.isNotBlank()) {
         Text(
             stringResource(R.string.tts_parameters_v10_current_engine, state.engineLabel),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface,
         )
-    }
-    if (state.canChooseEngine) {
-        TextButton(
-            onClick = onEngine,
-            enabled = !state.submitting && !state.modeChanging,
-            modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget),
-        ) { Text(stringResource(R.string.tts_parameters_v10_engine)) }
     }
 }
 
@@ -154,13 +160,24 @@ internal fun ReadAloudParameterSpeedPanel(
         )
         Switch(checked = draft.followsSystemSpeed, onCheckedChange = null, enabled = !state.submitting)
     }
-    Text(text = valueLabel, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+    val manual = !state.submitting && !draft.followsSystemSpeed
+    ReadAloudStepValue(
+        label = label,
+        valueLabel = valueLabel,
+        value = effectiveProgress,
+        range = 0..ReadAloudParameterRules.MAX_SPEED_PROGRESS,
+        enabled = manual,
+        onChange = {
+            onDraft(draft.copy(speedProgress = it))
+            onCommit()
+        },
+    )
     Slider(
         value = effectiveProgress.coerceIn(0, ReadAloudParameterRules.MAX_SPEED_PROGRESS).toFloat(),
         onValueChange = { if (sliderGuard.preview()) onDraft(draft.previewSpeed(it)) },
         onValueChangeFinished = sliderGuard::finish,
         interactionSource = sliderGuard.interactionSource,
-        enabled = !state.submitting && !draft.followsSystemSpeed,
+        enabled = manual,
         valueRange = 0f..ReadAloudParameterRules.MAX_SPEED_PROGRESS.toFloat(),
         steps = ReadAloudParameterRules.MAX_SPEED_PROGRESS - 1,
         modifier = modifier.fillMaxWidth().sizeIn(minHeight = AppDimens.bookInfoTouchTarget)
@@ -172,4 +189,34 @@ internal fun ReadAloudParameterSpeedPanel(
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+}
+
+/** 与滑条共用同一整数刻度；一次点击只提交相邻一档。 */
+@Composable
+internal fun ReadAloudStepValue(
+    label: String,
+    valueLabel: String,
+    value: Int,
+    range: IntRange,
+    enabled: Boolean,
+    onChange: (Int) -> Unit,
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(
+            enabled = enabled && value > range.first,
+            onClick = { onChange(value - 1) },
+            modifier = Modifier.sizeIn(minWidth = AppDimens.bookInfoTouchTarget, minHeight = AppDimens.bookInfoTouchTarget),
+        ) {
+            Icon(Icons.Default.Remove, contentDescription = stringResource(R.string.reduce) + " " + label)
+        }
+        Text(valueLabel, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurface)
+        IconButton(
+            enabled = enabled && value < range.last,
+            onClick = { onChange(value + 1) },
+            modifier = Modifier.sizeIn(minWidth = AppDimens.bookInfoTouchTarget, minHeight = AppDimens.bookInfoTouchTarget),
+        ) {
+            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.plus) + " " + label)
+        }
+    }
 }

@@ -1,14 +1,19 @@
 package io.legado.app.ui.book.read.config
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -19,6 +24,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -27,6 +34,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import io.legado.app.R
 import io.legado.app.ui.theme.AppDimens
+import io.legado.app.ui.theme.composeActionShape
 
 @Composable
 internal fun ReadAloudParameterTimerPanel(
@@ -39,17 +47,19 @@ internal fun ReadAloudParameterTimerPanel(
     onCommitChapters: () -> Unit,
     onSaveDefault: () -> Unit,
 ) {
-    Column(
-        modifier = modifier.selectableGroup(),
-        verticalArrangement = Arrangement.spacedBy(AppDimens.manageActionSpacing),
+    Row(
+        modifier = modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(AppDimens.manageActionSpacing),
     ) {
         ReadAloudParameterChoice(
+            modifier = Modifier.weight(1f),
             label = stringResource(R.string.tts_parameters_v10_minutes),
             selected = draft.timerUnit == ReadAloudParameterTimerUnit.MINUTES,
             enabled = !state.submitting,
             onSelect = { onDraft(draft.copy(timerUnit = ReadAloudParameterTimerUnit.MINUTES)) },
         )
         ReadAloudParameterChoice(
+            modifier = Modifier.weight(1f),
             label = stringResource(R.string.tts_parameters_v10_chapters),
             selected = draft.timerUnit == ReadAloudParameterTimerUnit.CHAPTERS,
             enabled = !state.submitting,
@@ -113,6 +123,12 @@ private fun ReadAloudParameterMinutesForm(
         keyboardActions = KeyboardActions(onDone = { onCommit() }),
         modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget),
     )
+    ReadAloudTimerPresets(
+        values = listOf(0, 15, 30, 60),
+        unit = R.string.tts_parameters_v10_minutes_value,
+        enabled = !state.submitting,
+        onFill = { onDraft(draft.copy(minutesInput = it.toString())) },
+    )
     Slider(
         value = (minutes ?: 0).toFloat(),
         onValueChange = { if (sliderGuard.preview()) onDraft(draft.previewMinutes(it)) },
@@ -125,16 +141,18 @@ private fun ReadAloudParameterMinutesForm(
             .readAloudParameterSliderGesture(sliderGuard)
             .semantics { contentDescription = label; stateDescription = valueLabel },
     )
-    Button(
-        onClick = onCommit,
-        enabled = !state.submitting,
-        modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget),
-    ) { Text(stringResource(R.string.tts_parameters_v10_apply)) }
-    TextButton(
-        onClick = onSaveDefault,
-        enabled = !state.submitting,
-        modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget),
-    ) { Text(stringResource(R.string.tts_parameters_v10_save_default)) }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(AppDimens.manageActionSpacing)) {
+        TextButton(
+            onClick = onSaveDefault,
+            enabled = !state.submitting,
+            modifier = Modifier.weight(1f).heightIn(min = AppDimens.bookInfoTouchTarget),
+        ) { Text(stringResource(R.string.tts_parameters_v10_save_default)) }
+        Button(
+            onClick = onCommit,
+            enabled = !state.submitting,
+            modifier = Modifier.weight(1f).heightIn(min = AppDimens.bookInfoTouchTarget),
+        ) { Text(stringResource(R.string.tts_parameters_v10_apply)) }
+    }
     Text(
         stringResource(R.string.tts_parameters_v10_default_hint, state.defaultTimerMinutes),
         style = MaterialTheme.typography.bodySmall,
@@ -167,9 +185,43 @@ private fun ReadAloudParameterChaptersForm(
         keyboardActions = KeyboardActions(onDone = { onCommit() }),
         modifier = modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget),
     )
+    ReadAloudTimerPresets(
+        values = listOf(0, 1, 3, 5).filter { it <= state.remainingChapters },
+        unit = R.string.tts_settings_preload_count,
+        enabled = !state.submitting,
+        onFill = { onDraft(draft.copy(chaptersInput = it.toString())) },
+    )
     Button(
         onClick = onCommit,
         enabled = !state.submitting,
         modifier = Modifier.fillMaxWidth().heightIn(min = AppDimens.bookInfoTouchTarget),
     ) { Text(stringResource(R.string.tts_parameters_v10_apply)) }
+}
+
+/** 快捷数字只填写当前输入框，和手输一样需点应用。 */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReadAloudTimerPresets(
+    values: List<Int>,
+    unit: Int,
+    enabled: Boolean,
+    onFill: (Int) -> Unit,
+) {
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
+        verticalArrangement = Arrangement.spacedBy(AppDimens.bookInfoSmallSpacing),
+    ) {
+        values.forEach { value ->
+            OutlinedButton(
+                onClick = { keyboard?.hide(); focus.clearFocus(); onFill(value) },
+                enabled = enabled,
+                modifier = Modifier.sizeIn(minWidth = AppDimens.bookInfoTouchTarget, minHeight = AppDimens.bookInfoTouchTarget),
+                shape = composeActionShape(),
+                contentPadding = PaddingValues(horizontal = AppDimens.manageActionSpacing),
+            ) { Text(stringResource(unit, value)) }
+        }
+    }
 }

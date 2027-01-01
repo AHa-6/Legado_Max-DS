@@ -23,6 +23,14 @@ import io.legado.app.domain.model.TtsPickerCastChange
 import io.legado.app.domain.model.TtsPickerVoiceUndo
 import io.legado.app.domain.gateway.ReadAloudPlayerGateway
 import io.legado.app.databinding.ActivityReadAloudBinding
+import io.legado.app.help.ai.TtsCastAttributionStore
+import io.legado.app.help.ai.TtsCastAnalyzer
+import io.legado.app.help.ai.TtsCastChapterIdentity
+import io.legado.app.help.ai.TtsCastManualAttributionUndo
+import io.legado.app.help.ai.TtsCastManualChapterIdentity
+import io.legado.app.help.ai.TtsCastManualKind
+import io.legado.app.help.ai.TtsCastManualOverride
+import io.legado.app.help.ai.TtsCastSegmentKey
 import io.legado.app.help.ai.TtsCastStore
 import io.legado.app.help.config.AppConfig
 import io.legado.app.help.tts.TtsCacheManager
@@ -44,11 +52,19 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** 播放器的 ViewBinding/服务桥：Compose 只展示快照，所有播放意图仍交给既有服务。 */
 class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false),
     SpeakEngineDialog.CallBack, ReadAloudSingleVoiceChangeCallback {
+
+    private data class PlayerTranscriptSnapshot(
+        val paragraphs: List<ReadAloudPlayerParagraph>,
+        val manualIdentity: TtsCastManualChapterIdentity?,
+        val speakers: List<io.legado.app.data.entities.ai.TtsCastSpeaker>,
+    )
 
     override val binding by viewBinding(ActivityReadAloudBinding::inflate)
     private var playerState by mutableStateOf(ReadAloudPlayerState())
@@ -60,9 +76,13 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
     private var textGeneration = 0L
     private var sessionGeneration = 0L
     private var tocBookUrl: String? = null
+    private var restoredTextBookUrl: String? = null
     private var ready = false
     private val voiceUndo = ReadAloudPlayerVoiceUndo()
     private var voiceUndoSnackbar: Snackbar? = null
+    private var manualCorrectionUndo: TtsCastManualAttributionUndo? = null
+    private var manualCorrectionSnackbar: Snackbar? = null
+    private val manualCorrectionMutex = Mutex()
     private val voiceGateway: TtsPickerCastGateway by lazy {
         TtsPickerRepository(appDb.bookDao, appDb.bookChapterDao, appDb.httpTTSDao, appDb, currentBook)
     }
@@ -99,9 +119,14 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
 
     override fun onActivityCreated(savedInstanceState: Bundle?) {
         val page = savedInstanceState?.getString("readAloudPlayerPage")
+        val restoredTextChapter = savedInstanceState?.getInt("readAloudPlayerTextChapter", -1) ?: -1
+        val followsPlayback = savedInstanceState?.getBoolean("readAloudPlayerTextFollows", true) ?: true
         tocBookUrl = savedInstanceState?.getString("readAloudPlayerTocBook")
-        playerState = playerState.copy(page = ReadAloudPlayerPage.entries.firstOrNull { it.name == page }
-            ?: ReadAloudPlayerPage.COVER)
+        restoredTextBookUrl = savedInstanceState?.getString("readAloudPlayerTextBook")
+        playerState = playerState.copy(
+            page = ReadAloudPlayerPage.entries.firstOrNull { it.name == page } ?: ReadAloudPlayerPage.COVER,
+            textView = ReadAloudPlayerTextViewState(restoredTextChapter, followsPlayback),
+        )
         ready = true
         binding.composePlayer.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
         binding.composePlayer.setContent {
@@ -134,6 +159,9 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("readAloudPlayerPage", playerState.page.name)
         outState.putString("readAloudPlayerTocBook", tocBookUrl)
+        outState.putString("readAloudPlayerTextBook", playerState.bookUrl)
+        outState.putInt("readAloudPlayerTextChapter", playerState.textView.chapterIndex)
+        outState.putBoolean("readAloudPlayerTextFollows", playerState.textView.followsPlayback)
         super.onSaveInstanceState(outState)
     }
 
@@ -144,6 +172,7 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
         val chapterIndex = if (active) BaseReadAloudService.activeChapterIndex else readerBook?.durChapterIndex ?: -1
         val key = bookUrl to chapterIndex
         val changed = sessionKey != key
+        val bookChanged = playerState.bookUrl != bookUrl
         voiceUndo.bindBook(bookUrl)
         if (voiceUndo.receipt == null) dismissVoiceUndoSnackbar()
         val fallback = readerBook?.takeIf { it.bookUrl == bookUrl }
@@ -153,6 +182,23 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
         val preview = if (active) BaseReadAloudService.activePreviewText.orEmpty() else {
             ReadBook.curTextChapter?.getParagraphs(false)
                 ?.firstOrNull { ReadBook.durChapterPos in it.chapterIndices }?.text.orEmpty()
+        }
+        // 重建只恢复同书的浏览状态；真实换书仍使用当前播放章。
+        val restoreTextView = bookUrl.isNotBlank() && restoredTextBookUrl == bookUrl &&
+            playerState.textView.chapterIndex >= 0
+        if (bookUrl.isNotBlank()) restoredTextBookUrl = null
+        val textView = when {
+            bookChanged && !restoreTextView -> ReadAloudPlayerTextViewState(chapterIndex = chapterIndex)
+            playerState.textView.followsPlayback -> playerState.textView.onPlaybackChapterChanged(chapterIndex)
+            playerState.textView.chapterIndex < 0 -> ReadAloudPlayerTextViewState(chapterIndex = chapterIndex)
+            else -> playerState.textView
+        }
+        val textTargetChanged = bookChanged || textView.chapterIndex != playerState.textView.chapterIndex
+        if (textTargetChanged) {
+            clearManualCorrectionUndo()
+            textKey = null
+            textGeneration++
+            textJob?.cancel()
         }
         playerState = playerState.copy(
             bookUrl = bookUrl,
@@ -164,6 +210,13 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
             chapterCount = if (active && BaseReadAloudService.activeChapterSize > 0) BaseReadAloudService.activeChapterSize
                 else if (changed) 0 else playerState.chapterCount,
             chapterTitle = if (active) BaseReadAloudService.activeChapterTitle.orEmpty() else knownBook?.durChapterTitle.orEmpty(),
+            hasActiveSession = active,
+            textView = textView,
+            textChapterTitle = if (textTargetChanged) {
+                if (textView.chapterIndex == chapterIndex) {
+                    if (active) BaseReadAloudService.activeChapterTitle.orEmpty() else knownBook?.durChapterTitle.orEmpty()
+                } else ""
+            } else playerState.textChapterTitle,
             previewText = preview.trim(),
             progress = matchingProgress,
             canSeek = active && !playerState.modeChanging && matchingProgress != null &&
@@ -175,17 +228,17 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
             followsSystemSpeed = AppConfig.ttsFlowSys,
             timerMinutes = BaseReadAloudService.timeMinute.coerceAtLeast(0),
             timerChapters = BaseReadAloudService.chapterCount.coerceAtLeast(0),
-            paragraphs = if (changed) emptyList() else playerState.paragraphs,
-            textLoading = if (changed) false else playerState.textLoading,
-            textFailed = if (changed) false else playerState.textFailed,
+            paragraphs = if (textTargetChanged) emptyList() else playerState.paragraphs,
+            currentSegmentKey = if (textTargetChanged) null else playerState.currentSegmentKey,
+            manualAttributionIdentity = if (textTargetChanged) null else playerState.manualAttributionIdentity,
+            castSpeakers = if (textTargetChanged) emptyList() else playerState.castSpeakers,
+            textLoading = if (textTargetChanged) false else playerState.textLoading,
+            textFailed = if (textTargetChanged) false else playerState.textFailed,
         )
         updateCurrentParagraph()
         if (changed) {
             currentBook = knownBook
             sessionKey = key
-            textKey = null
-            textGeneration++
-            textJob?.cancel()
         }
         if (bookUrl.isBlank()) {
             currentBook = null
@@ -220,8 +273,8 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
                     voiceUndo.observe(bookUrl, session.selectionEngineKey, session.engineKey)
                     if (voiceUndo.receipt == null) dismissVoiceUndoSnackbar()
                     updateCurrentParagraph()
-                    // 封面页也需要当前段的相邻段落；正文页复用同一份章节读取结果。
-                    loadChapterText()
+                    // 封面页也需要当前段的相邻段落；正文页返回时同步回填角色名册与纠正。
+                    loadChapterText(force = forceSettings && playerState.page == ReadAloudPlayerPage.TEXT)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -234,7 +287,7 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
 
     private fun loadChapterText(force: Boolean = false) {
         val book = currentBook?.takeIf { it.bookUrl == playerState.bookUrl } ?: return
-        val chapterIndex = playerState.chapterIndex.takeIf { it >= 0 } ?: return
+        val chapterIndex = playerState.textView.chapterIndex.takeIf { it >= 0 } ?: return
         val key = book.bookUrl to chapterIndex
         if (!force && textKey == key) return
         textKey = key
@@ -243,23 +296,61 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
         playerState = playerState.copy(textLoading = true, textFailed = false)
         textJob = lifecycleScope.launch {
             try {
-                val paragraphs = readAloudPlayerParagraphs(
+                val chapter = readAloudPlayerTextChapter(
                     playerGateway, book.bookUrl, chapterIndex, book.toReadAloudHint(),
                 )
-                if (sessionKey != key || textGeneration != generation) return@launch
-                // 空正文允许手动重读，但不让每次进度通知都启动同一条失败查询。
-                if (paragraphs.isEmpty()) textKey = null
+                if (playerState.bookUrl != key.first || playerState.textView.chapterIndex != key.second ||
+                    textGeneration != generation
+                ) return@launch
+                val transcript = withContext(Dispatchers.IO) {
+                    val sourceParagraphs = chapter?.paragraphs.orEmpty()
+                    if (chapter == null) {
+                        PlayerTranscriptSnapshot(emptyList(), null, emptyList())
+                    } else {
+                        val config = TtsCastStore.get(book.bookUrl)
+                        val sourceIdentity = book.origin
+                        val automaticIdentity = TtsCastChapterIdentity.create(
+                            book.bookUrl, chapterIndex, sourceParagraphs.map { it.text },
+                            sourceIdentity, TtsCastAnalyzer.modelFingerprint(), config.attributionRevision,
+                        )
+                        val manualIdentity = TtsCastManualChapterIdentity.create(
+                            book.bookUrl, chapterIndex, sourceParagraphs.map { it.text }, sourceIdentity,
+                        )
+                        val automatic = if (config.enabled) TtsCastAttributionStore.read(automaticIdentity) else null
+                        val manual = if (config.enabled) TtsCastAttributionStore.readManual(manualIdentity) else null
+                        PlayerTranscriptSnapshot(
+                            readAloudPlayerTranscript(
+                                sourceParagraphs, config, automatic, automaticIdentity, manual, manualIdentity,
+                                playerState.voiceLabel,
+                            ),
+                            manualIdentity,
+                            config.speakers,
+                        )
+                    }
+                }
+                if (playerState.bookUrl != key.first || playerState.textView.chapterIndex != key.second ||
+                    textGeneration != generation
+                ) return@launch
+                if (manualCorrectionUndo?.identity != transcript.manualIdentity) clearManualCorrectionUndo()
+                // Empty text may be retried; avoid repeating the same failed query on each progress event.
+                if (transcript.paragraphs.isEmpty()) textKey = null
                 playerState = playerState.copy(
-                    paragraphs = paragraphs,
+                    textChapterTitle = chapter?.title?.takeIf { it.isNotBlank() }
+                        ?: playerState.chapterTitle.takeIf { playerState.textView.chapterIndex == playerState.chapterIndex }.orEmpty(),
+                    paragraphs = transcript.paragraphs,
+                    manualAttributionIdentity = transcript.manualIdentity,
+                    castSpeakers = transcript.speakers,
                     textLoading = false,
-                    textFailed = paragraphs.isEmpty(),
+                    textFailed = transcript.paragraphs.isEmpty(),
                 )
                 updateCurrentParagraph()
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
                 AppLog.put("AppTag.ReadAloudPlayer: load chapter text failed", error)
-                if (sessionKey == key && textGeneration == generation) {
+                if (playerState.bookUrl == key.first && playerState.textView.chapterIndex == key.second &&
+                    textGeneration == generation
+                ) {
                     textKey = null
                     playerState = playerState.copy(textLoading = false, textFailed = true)
                 }
@@ -270,7 +361,15 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
     private fun updateCurrentParagraph() {
         playerState = playerState.copy(
             currentParagraph = readAloudPlayerCurrentParagraph(
-                playerState.paragraphs, playerState.progress, playerState.previewText,
+                playerState.paragraphs,
+                playerState.progress,
+                playerState.previewText,
+                playerState.textView.chapterIndex,
+            ),
+            currentSegmentKey = readAloudPlayerCurrentSegment(
+                playerState.paragraphs,
+                playerState.progress,
+                playerState.textView.chapterIndex,
             ),
         )
     }
@@ -284,6 +383,24 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
             }
             is ReadAloudPlayerAction.SelectMode -> changeMode(action.multiVoice)
             is ReadAloudPlayerAction.Seek -> seek(action.target)
+            is ReadAloudPlayerAction.BrowseTextChapter -> browseTextChapter(action.chapterIndex)
+            ReadAloudPlayerAction.StopFollowingText -> {
+                playerState = playerState.copy(
+                    textView = playerState.textView.copy(followsPlayback = false),
+                )
+            }
+            ReadAloudPlayerAction.ReturnToPlaybackText -> returnTextToPlayback()
+            is ReadAloudPlayerAction.PlayFromTextParagraph -> {
+                if (action.chapterIndex == playerState.textView.chapterIndex &&
+                    playerState.paragraphs.any { it.id == action.paragraphIndex } &&
+                    !ReadAloud.startFromLocation(
+                        this, playerState.bookUrl, action.chapterIndex, action.paragraphIndex,
+                    )
+                ) {
+                    toastOnUi(R.string.read_aloud_player_book_changed)
+                }
+            }
+            is ReadAloudPlayerAction.CorrectDialogueAttribution -> correctDialogueAttribution(action)
             is Command -> when (action) {
                 Command.MINIMIZE -> finish()
                 Command.MORE -> showMore()
@@ -318,6 +435,41 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
         }
     }
 
+    private fun browseTextChapter(chapterIndex: Int) {
+        if (chapterIndex !in 0 until playerState.chapterCount || chapterIndex == playerState.textView.chapterIndex) return
+        clearManualCorrectionUndo()
+        playerState = playerState.copy(
+            textView = playerState.textView.browseTo(chapterIndex),
+            textChapterTitle = "",
+            paragraphs = emptyList(),
+            currentParagraph = -1,
+            currentSegmentKey = null,
+            manualAttributionIdentity = null,
+            castSpeakers = emptyList(),
+            textLoading = false,
+            textFailed = false,
+        )
+        loadChapterText(force = true)
+    }
+
+    private fun returnTextToPlayback() {
+        val chapterIndex = playerState.chapterIndex.takeIf { it >= 0 } ?: return
+        val changed = playerState.textView.chapterIndex != chapterIndex
+        if (changed) clearManualCorrectionUndo()
+        playerState = playerState.copy(
+            textView = playerState.textView.returnToPlayback(chapterIndex),
+            textChapterTitle = playerState.chapterTitle,
+            paragraphs = if (changed) emptyList() else playerState.paragraphs,
+            currentSegmentKey = if (changed) null else playerState.currentSegmentKey,
+            manualAttributionIdentity = if (changed) null else playerState.manualAttributionIdentity,
+            castSpeakers = if (changed) emptyList() else playerState.castSpeakers,
+            textLoading = if (changed) false else playerState.textLoading,
+            textFailed = if (changed) false else playerState.textFailed,
+        )
+        updateCurrentParagraph()
+        if (changed) loadChapterText(force = true)
+    }
+
     private fun seek(target: ReadAloudPlayerSeek) {
         val latest = BaseReadAloudService.readAloudProgress ?: return
         if (!playerState.canSeek || target.bookUrl != BaseReadAloudService.activeBookUrl ||
@@ -331,6 +483,107 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
             return
         }
         ReadAloud.seekToProgress(this, target.snapshot.chapterIndex, target.position, syncView = true)
+    }
+
+    private fun correctDialogueAttribution(action: ReadAloudPlayerAction.CorrectDialogueAttribution) {
+        val bookUrl = playerState.bookUrl
+        if (bookUrl.isBlank() || currentBook?.bookUrl != bookUrl ||
+            action.identity != playerState.manualAttributionIdentity ||
+            action.identity.chapterIndex != playerState.textView.chapterIndex ||
+            playerState.paragraphs.none { paragraph -> paragraph.segments.any { it.key == action.key && it.key.dialogueIndex >= 0 } }
+        ) return
+        val current = playerState.paragraphs.asSequence().flatMap { it.segments.asSequence() }
+            .singleOrNull { it.key == action.key } ?: return
+        if ((action.override == null && current.manualKind == null) ||
+            (action.override != null && current.manualKind == action.override.kind &&
+                (action.override.kind != TtsCastManualKind.SPEAKER || current.speakerName == action.override.speakerName))
+        ) return
+        lifecycleScope.launch {
+            manualCorrectionMutex.withLock {
+                if (bookUrl != playerState.bookUrl || action.identity != playerState.manualAttributionIdentity) return@withLock
+                try {
+                    val receipt = withContext(Dispatchers.IO) {
+                        val override = action.override
+                        if (action.createSpeaker) {
+                            val name = override?.speakerName?.trim()
+                                ?: throw IllegalArgumentException("角色名称不能为空")
+                            require(override.kind == TtsCastManualKind.SPEAKER &&
+                                name.length in 1..80 && name.none(Char::isISOControl)) { "角色名称无效" }
+                            val config = TtsCastStore.get(bookUrl)
+                            if (config.speakers.none { it.name == name }) {
+                                TtsCastStore.editSpeaker(bookUrl, null, name, emptyList())
+                            }
+                        }
+                        TtsCastAttributionStore.updateManual(action.identity, action.key, override)
+                    }
+                    if (receipt != null && bookUrl == playerState.bookUrl &&
+                        action.identity == playerState.manualAttributionIdentity && !isFinishing
+                    ) {
+                        showManualCorrectionUndo(receipt)
+                        loadChapterText(force = true)
+                    }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    AppLog.put("AppTag.ReadAloudPlayer: save sentence correction failed", error)
+                    if (bookUrl == playerState.bookUrl && action.identity == playerState.manualAttributionIdentity) {
+                        toastOnUi(R.string.read_aloud_player_speaker_save_failed)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showManualCorrectionUndo(receipt: TtsCastManualAttributionUndo) {
+        clearManualCorrectionUndo()
+        manualCorrectionUndo = receipt
+        val snackbar = Snackbar.make(binding.root, R.string.read_aloud_player_speaker_saved, Snackbar.LENGTH_LONG)
+            .setAction(R.string.tts_picker_voice_undo) { undoManualCorrection(receipt) }
+        manualCorrectionSnackbar = snackbar
+        snackbar.addCallback(object : Snackbar.Callback() {
+            override fun onDismissed(transientBottomBar: Snackbar?, event: Int) {
+                if (manualCorrectionSnackbar === snackbar) {
+                    manualCorrectionSnackbar = null
+                    if (manualCorrectionUndo === receipt) manualCorrectionUndo = null
+                }
+            }
+        })
+        snackbar.show()
+    }
+
+    private fun dismissManualCorrectionSnackbar() {
+        val snackbar = manualCorrectionSnackbar
+        manualCorrectionSnackbar = null
+        snackbar?.dismiss()
+    }
+
+    private fun clearManualCorrectionUndo() {
+        manualCorrectionUndo = null
+        dismissManualCorrectionSnackbar()
+    }
+
+    private fun undoManualCorrection(receipt: TtsCastManualAttributionUndo) {
+        if (manualCorrectionUndo !== receipt) return
+        manualCorrectionUndo = null
+        dismissManualCorrectionSnackbar()
+        lifecycleScope.launch {
+            manualCorrectionMutex.withLock {
+                try {
+                    val undone = withContext(Dispatchers.IO) { TtsCastAttributionStore.undoManual(receipt) }
+                    if (!undone) {
+                        toastOnUi(R.string.read_aloud_player_speaker_undo_expired)
+                    } else if (playerState.manualAttributionIdentity == receipt.identity && !isFinishing) {
+                        loadChapterText(force = true)
+                        Snackbar.make(binding.root, R.string.read_aloud_player_speaker_undone, Snackbar.LENGTH_SHORT).show()
+                    }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    AppLog.put("AppTag.ReadAloudPlayer: undo sentence correction failed", error)
+                    toastOnUi(R.string.read_aloud_player_speaker_undo_expired)
+                }
+            }
+        }
     }
 
     private fun changeMode(enabled: Boolean) {
@@ -484,6 +737,7 @@ class ReadAloudActivity : BaseActivity<ActivityReadAloudBinding>(imageBg = false
 
     override fun onDestroy() {
         clearVoiceUndo()
+        clearManualCorrectionUndo()
         super.onDestroy()
     }
 

@@ -105,6 +105,8 @@ object TtsCastUnitPlanner {
         startOffset: Int = 0,
         attribution: TtsCastChapterAttribution? = null,
         identity: TtsCastChapterIdentity? = null,
+        manualAttribution: TtsCastManualChapterAttribution? = null,
+        manualIdentity: TtsCastManualChapterIdentity? = null,
         speakFilter: (String) -> String,
     ): List<TtsCastUnit> {
         if (paragraphs.isEmpty()) return emptyList()
@@ -119,8 +121,10 @@ object TtsCastUnitPlanner {
         }
         // 即使从半章续读，也先看前文，保留连续对白的说话人上下文。
         val split = TtsDialogueSplitter.splitChapter(paragraphs, config)
-        val assigned = if (attribution != null && identity != null)
+        val autoAssigned = if (attribution != null && identity != null)
             attribution.applyTo(split, config, identity) else split
+        val assigned = if (manualAttribution != null && manualIdentity != null)
+            manualAttribution.applyTo(autoAssigned, config, manualIdentity) else autoAssigned
         val segmentsByParagraph = assigned.groupBy { it.paragraphIndex }
         val output = mutableListOf<TtsCastUnit>()
         paragraphs.forEachIndexed { index, paragraph ->
@@ -165,18 +169,12 @@ object TtsCastUnitPlanner {
     }
 
     /**
-     * 把切分好的片段落地成单元。
+     * 把切分好的原文片段落地成单元。
      *
-     * 关键难点是**偏移定位**：切分器返回的片段是 trim 过的，
-     * 原文里可能带引号、前后空白。这里用「顺序查找」逐个定位：
-     * 从上一个片段结束的位置往后找，找到就记下偏移，找不到就退化成
-     * 「不精确但顺序正确」的累加偏移。
-     *
-     * 为什么不用 indexOf 全局搜：同一句话在一段里可能重复出现
-     * （「“好。”“好。”」），全局搜会让第二句定位到第一句的位置，
-     * 播放时进度会往回跳。
+     * 每个片段都必须带有可验证的原文段内起点；遇到缺失、错位或越界时，
+     * 退回整段播放，不使用合成文本长度或累加游标猜测原文位置。
      */
-    private fun expandSegments(
+    internal fun expandSegments(
         text: String,
         segments: List<TtsCastSegment>,
         config: TtsCastConfig,
@@ -186,25 +184,28 @@ object TtsCastUnitPlanner {
     ): List<TtsCastUnit> {
         val units = mutableListOf<TtsCastUnit>()
         var cursor = 0
-        segments.forEachIndexed { index, segment ->
+        for ((index, segment) in segments.withIndex()) {
             val speakText = speakFilter(segment.text)
-            val exact = segment.charStartInParagraph.takeIf { it >= cursor &&
-                it + segment.text.length <= text.length && text.startsWith(segment.text, it) }
-            val located = exact ?: locate(text, segment.text, cursor)
-            val charStart = located ?: cursor
-            if (located != null) {
-                cursor = located + segment.text.length
+            val located = segment.charStartInParagraph.takeIf { start ->
+                start >= cursor && start >= 0 && start + segment.text.length <= text.length &&
+                    text.startsWith(segment.text, start)
             }
+            // 切分片段无法回到原文时，退回整段朗读，不能用游标伪造字符坐标。
+            // 这样宁可暂时失去分角色拆分，也不把错误位置写进续读和归属缓存。
+            if (located == null) {
+                return singleUnit(text, config, paragraphIndex, startOffset, speakFilter)
+            }
+            cursor = located + segment.text.length
             // 落在起始偏移之前、且整块都在的片段直接跳过（续读场景）
-            val segmentEnd = charStart + segment.text.length
+            val segmentEnd = located + segment.text.length
             if (segmentEnd <= startOffset) {
-                return@forEachIndexed
+                continue
             }
             // 部分重叠：从片段中间开始
-            val cut = (startOffset - charStart).coerceAtLeast(0)
+            val cut = (startOffset - located).coerceAtLeast(0)
             val body = if (cut > 0) segment.text.substring(cut) else segment.text
             if (body.isBlank() || speakText.isBlank()) {
-                return@forEachIndexed
+                continue
             }
             val isLast = index == segments.lastIndex
             units.add(
@@ -216,7 +217,7 @@ object TtsCastUnitPlanner {
                         config.fallbackVoice(TtsSpeakerKind.UNKNOWN)
                     } else config.voiceFor(segment.speaker),
                     paragraphIndex = paragraphIndex,
-                    charStartInParagraph = charStart + cut,
+                    charStartInParagraph = located + cut,
                     // 最后一块才算段尾。中间的块不推进段落光标，
                     // 否则播放到第二块就会把进度记成「整段已读完」
                     paragraphEnd = isLast,
@@ -229,14 +230,6 @@ object TtsCastUnitPlanner {
         // 末尾可能是过滤掉的标点片段，仍由最后一个可播放单元结算段落。
         units[units.lastIndex] = units.last().copy(paragraphEnd = true)
         return units
-    }
-
-    /** 从 [from] 开始找 [needle] 的位置；找不到返回 null。 */
-    private fun locate(text: String, needle: String, from: Int): Int? {
-        if (needle.isEmpty()) return null
-        if (from > text.length) return null
-        val index = text.indexOf(needle, from)
-        return if (index >= 0) index else null
     }
 
     /**

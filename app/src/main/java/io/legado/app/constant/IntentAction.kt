@@ -16,6 +16,7 @@ object IntentAction {
     const val upTtsSpeechRate = "upTtsSpeechRate"
     const val upTtsProgress = "upTtsProgress"
     const val seekReadAloudProgress = "seekReadAloudProgress"
+    const val seekReadAloudLocation = "seekReadAloudLocation"
     const val setTtsCastMode = "setTtsCastMode"
     const val adjustProgress = "adjustProgress"
     const val setSpeed = "setSpeed"

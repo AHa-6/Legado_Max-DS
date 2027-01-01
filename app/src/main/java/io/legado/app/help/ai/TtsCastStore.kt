@@ -3,6 +3,7 @@ package io.legado.app.help.ai
 import io.legado.app.constant.PreferKey
 import io.legado.app.data.entities.ai.TtsCastConfig
 import io.legado.app.data.entities.ai.TtsCastSpeaker
+import io.legado.app.data.entities.ai.TtsCastSpeakerMatch
 import io.legado.app.data.entities.ai.TtsSpeakerKind
 import io.legado.app.domain.model.TtsBookVoicePolicy
 import io.legado.app.utils.GSON
@@ -38,6 +39,15 @@ internal data class TtsCastVoiceChange(
     val engineKey: String,
     val previousVoiceId: String,
 )
+internal data class TtsCastSpeakerMergeUndo(
+    val expectedRevision: Long,
+    val source: TtsCastSpeaker,
+    val targetBefore: TtsCastSpeaker,
+    val mergedTarget: TtsCastSpeaker,
+    val sourceIndex: Int,
+    val targetIndex: Int,
+)
+internal data class TtsCastSpeakerMergeChange(val config: TtsCastConfig, val undo: TtsCastSpeakerMergeUndo)
 
 /**
  * Store 的同步核心；生产单例与内存测试共用同一实现，持久化边界仅由构造参数提供。
@@ -235,6 +245,51 @@ open class TtsCastConfigStore internal constructor(
         return next
     }
 
+    /**
+     * 合并本地规则识别出的角色。
+     *
+     * 本地入口可以重复执行，不能像 AI 批次那样每次把同一章的出现次数继续相加。
+     * 已有角色保留人工音色、别名和人工性别；只有原来未知的性别才接受本地规则的提示。
+     */
+    @Synchronized
+    fun mergeLocalSpeakers(bookUrl: String, incoming: List<TtsCastSpeaker>): TtsCastConfig {
+        if (incoming.isEmpty()) return get(bookUrl)
+        val current = get(bookUrl)
+        val merged = current.speakers.toMutableList()
+        var changed = false
+        incoming.forEach { candidate ->
+            val index = when (val match = TtsCastConfig(speakers = merged).resolveSpeaker(candidate.name)) {
+                is TtsCastSpeakerMatch.Unique -> merged.indexOfFirst { it.name == match.speaker.name }
+                TtsCastSpeakerMatch.Ambiguous -> return@forEach
+                TtsCastSpeakerMatch.None -> -1
+            }
+            if (index < 0) {
+                merged += candidate.copy(voiceId = "", kindManuallySet = false)
+                changed = true
+                return@forEach
+            }
+            val old = merged[index]
+            val guessedKind = if (!old.kindManuallySet && old.kind == TtsSpeakerKind.UNKNOWN &&
+                candidate.kind != TtsSpeakerKind.UNKNOWN
+            ) candidate.kind else old.kind
+            val next = old.copy(
+                kind = guessedKind,
+                aliases = (old.aliases + candidate.aliases).distinct().filter { it != old.name },
+                occurrenceCount = maxOf(old.occurrenceCount, candidate.occurrenceCount),
+            )
+            if (next != old) {
+                merged[index] = next
+                changed = true
+            }
+        }
+        if (!changed) return current
+        val next = current.copy(speakers = merged.sortedByDescending { it.occurrenceCount })
+        save(bookUrl, next)
+        // 持久化成功才让正在进行的 AI 分析放弃旧快照，避免迟到结果回写。
+        edited(bookUrl)
+        return next
+    }
+
     /** 手工修正姓名或别名时保留音色；旧姓名成为别名以兼容已有对白归因。 */
     @Synchronized
     fun editSpeaker(bookUrl: String, oldName: String?, name: String, aliases: List<String>): TtsCastConfig {
@@ -252,6 +307,108 @@ open class TtsCastConfigStore internal constructor(
         val next = current.copy(speakers = if (previous == null) current.speakers + nextSpeaker
             else current.speakers.map { if (it.name == oldName) nextSpeaker else it })
         save(bookUrl, next)
+        return next
+    }
+
+    /** 将同书来源角色并入目标角色；冲突先拒绝，成功后旧姓名通过别名继续解析。 */
+    @Synchronized
+    fun mergeSpeaker(bookUrl: String, sourceName: String, targetName: String): TtsCastConfig =
+        mergeSpeakerWithUndo(bookUrl, sourceName, targetName).config
+
+    /** 与合并同锁捕获恢复快照；修订用于拒绝覆盖后续编辑。 */
+    @Synchronized
+    internal fun mergeSpeakerWithUndo(
+        bookUrl: String,
+        sourceName: String,
+        targetName: String,
+    ): TtsCastSpeakerMergeChange {
+        require(bookUrl.isNotBlank()) { "书籍标识不能为空" }
+        require(sourceName.isNotBlank() && targetName.isNotBlank()) { "角色名称不能为空" }
+        require(sourceName != targetName) { "来源角色与目标角色不能相同" }
+        val current = get(bookUrl)
+        val sourceIndex = current.speakers.indexOfFirst { it.name == sourceName }
+        val targetIndex = current.speakers.indexOfFirst { it.name == targetName }
+        val source = current.speakers.singleOrNull { it.name == sourceName }
+            ?: throw IllegalArgumentException("来源角色不存在或不唯一")
+        val target = current.speakers.singleOrNull { it.name == targetName }
+            ?: throw IllegalArgumentException("目标角色不存在或不唯一")
+
+        val transferredAliases = (listOf(source.name) + source.aliases)
+            .filter { it.isNotBlank() && it != target.name }
+            .distinct()
+        val otherSpeakers = current.speakers.filter { it.name != source.name && it.name != target.name }
+        require(transferredAliases.none { alias ->
+            otherSpeakers.any { it.name == alias || alias in it.aliases }
+        }) { "来源角色名称或别名与其他角色冲突" }
+        require(source.voiceId.isBlank() || target.voiceId.isBlank() || source.voiceId == target.voiceId) {
+            "角色固定音色冲突，无法合并"
+        }
+        require(!source.kindManuallySet || !target.kindManuallySet || source.kind == target.kind) {
+            "角色手动类型冲突，无法合并"
+        }
+
+        val mergedTarget = target.copy(
+            aliases = (target.aliases + transferredAliases).distinct().filter { it != target.name },
+            kind = when {
+                target.kindManuallySet -> target.kind
+                source.kindManuallySet -> source.kind
+                target.kind != TtsSpeakerKind.UNKNOWN -> target.kind
+                else -> source.kind
+            },
+            voiceId = target.voiceId.takeIf { it.isNotBlank() } ?: source.voiceId,
+            occurrenceCount = (target.occurrenceCount.toLong() + source.occurrenceCount)
+                .coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt(),
+            kindManuallySet = target.kindManuallySet || source.kindManuallySet,
+        )
+        val next = current.copy(speakers = current.speakers.mapNotNull { speaker ->
+            when (speaker.name) {
+                source.name -> null
+                target.name -> mergedTarget
+                else -> speaker
+            }
+        })
+        save(bookUrl, next)
+        // 成功后使正在进行的分析放弃旧名册；冲突路径不会更改修订或持久化。
+        edited(bookUrl)
+        return TtsCastSpeakerMergeChange(
+            config = next,
+            undo = TtsCastSpeakerMergeUndo(
+                expectedRevision = voiceRevisions[bookUrl] ?: 0L,
+                source = source,
+                targetBefore = target,
+                mergedTarget = mergedTarget,
+                sourceIndex = sourceIndex,
+                targetIndex = targetIndex,
+            ),
+        )
+    }
+
+    /** 仅当合并后没有其他保存时恢复原角色与排序；否则不覆盖新修改。 */
+    @Synchronized
+    internal fun restoreSpeakerMergeIfCurrent(
+        bookUrl: String,
+        undo: TtsCastSpeakerMergeUndo,
+    ): TtsCastConfig? {
+        require(bookUrl.isNotBlank()) { "书籍标识不能为空" }
+        if ((voiceRevisions[bookUrl] ?: 0L) != undo.expectedRevision) return null
+        val current = get(bookUrl)
+        if (undo.source.name == undo.targetBefore.name || undo.mergedTarget.name != undo.targetBefore.name) return null
+        if (undo.sourceIndex == undo.targetIndex ||
+            undo.sourceIndex !in 0..current.speakers.size || undo.targetIndex !in 0..current.speakers.size
+        ) return null
+        if (current.speakers.any { it.name == undo.source.name }) return null
+        if (current.speakers.singleOrNull { it.name == undo.mergedTarget.name } != undo.mergedTarget) return null
+
+        val restoredSpeakers = current.speakers.filterNot { it.name == undo.mergedTarget.name }.toMutableList()
+        listOf(
+            undo.sourceIndex to undo.source,
+            undo.targetIndex to undo.targetBefore,
+        ).sortedBy { it.first }.forEach { (index, speaker) ->
+            restoredSpeakers.add(index, speaker)
+        }
+        val next = current.copy(speakers = restoredSpeakers)
+        save(bookUrl, next)
+        edited(bookUrl)
         return next
     }
 
@@ -349,7 +506,10 @@ open class TtsCastConfigStore internal constructor(
     /** 标记分析进度时重新读取最新配置，保留分析期间的手动音色修改。 */
     @Synchronized
     fun markChapterAnalyzed(bookUrl: String, chapterIndex: Int): TtsCastConfig {
-        val next = get(bookUrl).withChapterAnalyzed(chapterIndex)
+        val current = get(bookUrl)
+        // 重分析同一章时没有配置变更，不做空保存使仍有效的书级撤销凭据失效。
+        if (current.isChapterAnalyzed(chapterIndex)) return current
+        val next = current.withChapterAnalyzed(chapterIndex)
         save(bookUrl, next)
         return next
     }
