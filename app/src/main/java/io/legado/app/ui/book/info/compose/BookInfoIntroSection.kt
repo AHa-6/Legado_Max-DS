@@ -60,7 +60,7 @@ internal fun BookInfoIntroSection(
                     .heightIn(min = AppDimens.bookInfoClassicIntroMinHeight),
                 style = MaterialTheme.typography.bodyMedium.copy(
                     fontSize = fontSize,
-                    lineHeight = fontSize * AppDimens.CLASSIC_INTRO_LINE_HEIGHT + extraLineHeight,
+                    lineHeight = (fontSize.value * AppDimens.CLASSIC_INTRO_LINE_HEIGHT + extraLineHeight.value).sp,
                     letterSpacing = 0.sp,
                 ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
