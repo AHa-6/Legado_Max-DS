@@ -4,14 +4,17 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
+import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.ProgressBar
+import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AppCompatActivity
 import androidx.collection.LruCache
 import androidx.compose.animation.core.Animatable
@@ -57,12 +60,14 @@ import io.legado.app.utils.startActivity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+
+private const val TAG = "AppTag.ExploreUseWeb"
 
 /**
  * `useweb` 内容的进程内高度缓存。
@@ -147,6 +152,7 @@ internal fun ExploreUseWebContent(
                 val pooled = WebViewPool.acquire(context, Scope.INLINE)
                 val view = pooled.realWebView
                 var transition: Job? = null
+                val renderGone = CompletableDeferred<Unit>()
                 fun resize(firstDraw: Boolean) {
                     if (!controller.ownsWebView(container, view)) return
                     val measured = view.layoutParams?.height ?: return
@@ -174,8 +180,20 @@ internal fun ExploreUseWebContent(
                     ensureActive()
                     if (!controller.ownsWebView(container, view)) return@LaunchedEffect
                 }
-                bindExploreWebView(container, view, source, content, target, loading, ::resize)
-                awaitCancellation()
+                bindExploreWebView(
+                    container, view, source, content, target, loading, ::resize,
+                    onRenderGone = { brokenView ->
+                        val discarded = controller.discardWebView(container, brokenView)
+                        if (discarded) {
+                            transition?.cancel()
+                            renderGone.complete(Unit)
+                        }
+                        discarded
+                    },
+                )
+                // 故障后结束本次装载任务，释放其持有的实例；重新展开/刷新才创建新网页。
+                renderGone.await()
+                height.snapTo(0f)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -198,6 +216,7 @@ private fun bindExploreWebView(
     initialHeight: Int,
     loading: ProgressBar,
     onHeightMeasured: (Boolean) -> Unit,
+    onRenderGone: (WebView) -> Boolean,
 ) {
     val activity = container.activity
     prepareForInlineContent(webView, initialHeight)
@@ -205,6 +224,7 @@ private fun bindExploreWebView(
     webView.visibility = View.INVISIBLE
     webView.webViewClient = ExploreInlineWebViewClient(
         container, activity, content.injection, loading, currentInlineContentGeneration(webView), onHeightMeasured,
+        onRenderGone,
     )
     installInlineContentRefitOnTouch(webView) { onHeightMeasured(false) }
     webView.addJavascriptInterface(WebCacheManager, nameCache)
@@ -233,9 +253,30 @@ private class ExploreInlineWebViewClient(
     private val loadingIndicator: ProgressBar,
     private val generation: Long,
     private val onHeightMeasured: (Boolean) -> Unit,
+    private val onRenderGone: (WebView) -> Boolean,
 ) : WebViewClient() {
+    private var renderProcessGone = false
+
     private fun isCurrent(webView: WebView): Boolean =
-        currentInlineContentGeneration(webView) == generation && webView.parent === container
+        !renderProcessGone && currentInlineContentGeneration(webView) == generation && webView.parent === container
+
+    // 该回调由 Android 8.0+ 分发；旧系统保留原来的网页装载路径。
+    @RequiresApi(Build.VERSION_CODES.O)
+    override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+        if (renderProcessGone) return true
+        val current = isCurrent(view)
+        renderProcessGone = true
+        if (onRenderGone(view) && current) {
+            loadingIndicator.visibility = View.GONE
+            runCatching {
+                activity?.findViewById<View>(android.R.id.content)
+                    ?.longSnackbar(R.string.explore_web_render_gone)
+            }
+        }
+        val crashed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail.didCrash()
+        AppLog.put("$TAG: 发现网页渲染进程退出（crashed=$crashed）")
+        return true
+    }
 
     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
         if (view == null || !isCurrent(view)) return true

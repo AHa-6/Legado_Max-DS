@@ -258,6 +258,16 @@ class ExploreKindsController(
         activeWebViews.remove(container)?.pooled?.let(::releasePooledWebView)
     }
 
+    /** 只摘除故障实例的持有，不清掉同一容器后来绑定的新网页，也不走正常归还。 */
+    internal fun discardWebView(container: FrameLayout, view: WebView): Boolean {
+        val owned = activeWebViews[container]?.pooled?.realWebView === view
+        if (owned) {
+            activeWebViews.remove(container)
+        }
+        WebViewPool.discardAfterRenderProcessGone(view)
+        return owned
+    }
+
     fun pauseWebViews() {
         activeWebViews.values.forEach { it.pooled.realWebView.onPause() }
         saveInfoMaps()

@@ -3338,4 +3338,5 @@
     <string name="detail_html_theme_surface">表面色</string>
     <string name="detail_html_theme_text">主要文字色</string>
     <string name="detail_html_theme_text_secondary">次要文字色</string>
+    <string name="explore_web_render_gone">發現網頁異常，請收合後重新展開，或重新整理發現頁。</string>
 </resources>

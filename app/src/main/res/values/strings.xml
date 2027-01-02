@@ -3928,4 +3928,5 @@ Night: %5$s / %6$s / %7$s / %8$s</string>
     <string name="detail_html_theme_surface">Surface colour</string>
     <string name="detail_html_theme_text">Primary text colour</string>
     <string name="detail_html_theme_text_secondary">Secondary text colour</string>
+    <string name="explore_web_render_gone">The discovery web page stopped unexpectedly. Collapse and reopen it, or refresh discovery.</string>
 </resources>

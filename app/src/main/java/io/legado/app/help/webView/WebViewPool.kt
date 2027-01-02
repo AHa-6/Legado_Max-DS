@@ -244,6 +244,25 @@ object WebViewPool {
         }
     }
 
+    /**
+     * 渲染进程退出后的实例不可复用，只移除指定实例并销毁。
+     * 先推进代次让挂起的内联测量失效；不能再 stopLoading 或加载空白页重置它。
+     */
+    @Synchronized
+    fun discardAfterRenderProcessGone(webView: WebView) {
+        inUsePool.entries.removeAll { (_, pooled) ->
+            (pooled.realWebView === webView).also { matched ->
+                if (matched) pooled.isInUse = false
+            }
+        }
+        idlePools.values.forEach { idle ->
+            idle.removeAll { it.realWebView === webView }
+        }
+        nextInlineContentGeneration(webView)
+        runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
+        runCatching { webView.destroy() }
+    }
+
     fun release(pooledWebView: PooledWebView) {
         if (inUsePool.remove(pooledWebView.id) == null) {
             // 不在使用池中，直接销毁

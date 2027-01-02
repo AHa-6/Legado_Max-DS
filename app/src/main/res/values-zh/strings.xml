@@ -3911,4 +3911,5 @@
     <string name="detail_html_theme_surface">表面色</string>
     <string name="detail_html_theme_text">主要文字色</string>
     <string name="detail_html_theme_text_secondary">次要文字色</string>
+    <string name="explore_web_render_gone">发现网页异常，请收起后重新展开，或刷新发现页。</string>
 </resources>
